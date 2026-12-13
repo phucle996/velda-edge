@@ -389,7 +389,7 @@ fn run_validate(input: ValidateInput) -> ValidateOutput {
         compressed_size_bytes: compressed.len(),
         native_code_bytes: image.native_code_bytes(),
         rodata_bytes: image.module.total_rodata_bytes,
-        linear_memory_bytes: inst.arena.linear_len,
+        linear_memory_bytes: inst.arena.current_linear_len,
         aot_compile_ms: aot_ms,
         wasm_zstd_base64: Some(z_b64),
     }

@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
+
 use http::StatusCode;
 use http::header::{HeaderName, HeaderValue};
 use velda_container::{
-    ACTION_CONTINUE, BakedEtpTable, BodyMode, ContainerFailMode, ContainerHostCtx, ContainerImage,
-    ContainerLimits, ContainerTrap, HeaderMode, OP_RESPOND, PHASE_PRE_UPSTREAM, RequestInput,
-    SliceStart, SliceStep, VELDA_ABI_VERSION, VeldaMeta, embed_velda_meta_section, push_uleb128,
+    ACTION_CONTINUE, BakedEnvTable, BakedEtpTable, BodyMode, ContainerFailMode, ContainerHostCtx,
+    ContainerImage, ContainerLimits, ContainerPool, ContainerTrap, HeaderMode, OP_RESPOND,
+    PHASE_PRE_UPSTREAM, RequestInput, SliceStart, SliceStep, VELDA_ABI_VERSION, VeldaMeta,
+    WASM_PAGE_SIZE, embed_velda_meta_section, push_uleb128,
 };
 use velda_core::{Action, Body, HeaderWorkspace, HttpMethod, RequestState};
 
@@ -429,4 +432,236 @@ fn etp_call_fiber_yield() {
         }
         other => panic!("expected Respond, got {other:?}"),
     }
+}
+
+#[test]
+fn memory_grow_and_oom_kill() {
+    let grow_body: &[u8] = &[0x00, 0x20, 0, 0x40, 0x00, 0x1A, 0x3F, 0x00, 0x0B];
+    let wasm = build_minimal_module(grow_body, Some(4096), None);
+    let limits = ContainerLimits {
+        max_memory_bytes: (2 * WASM_PAGE_SIZE) as u32,
+        ..ContainerLimits::default()
+    };
+    let img = ContainerImage::from_wasm(&wasm, limits).unwrap();
+    let mut host = ContainerHostCtx::new(img.meta(), std::ptr::null_mut());
+
+    for use_vm in [false, true] {
+        let mut inst = img.instantiate().unwrap();
+        let mut fuel = 10_000;
+        let call = |inst: &mut velda_container::ContainerInstance,
+                    host: &mut ContainerHostCtx,
+                    delta: u64,
+                    fuel: &mut u64| {
+            if use_vm {
+                img.exec_raw_vm(
+                    &mut inst.arena,
+                    host,
+                    img.module.export_handle,
+                    &[delta],
+                    fuel,
+                )
+            } else {
+                img.exec_raw(
+                    &mut inst.arena,
+                    host,
+                    img.module.export_handle,
+                    &[delta],
+                    fuel,
+                )
+            }
+        };
+
+        assert_eq!(call(&mut inst, &mut host, 0, &mut fuel).unwrap(), Some(1));
+        assert_eq!(call(&mut inst, &mut host, 1, &mut fuel).unwrap(), Some(2));
+        assert_eq!(inst.arena.current_memory_pages, 2);
+        assert_eq!(inst.arena.current_linear_len, 2 * WASM_PAGE_SIZE);
+        assert_eq!(inst.arena.linear_mem()[WASM_PAGE_SIZE], 0);
+
+        let err = call(&mut inst, &mut host, 1, &mut fuel).unwrap_err();
+        assert!(matches!(
+            err,
+            ContainerTrap::OutOfMemory {
+                current_bytes: 131_072,
+                requested_bytes: 196_608,
+                limit_bytes: 131_072,
+                ..
+            }
+        ));
+    }
+
+    let oom_log_body: &[u8] = &[
+        0x01, 0x01, 0x7F, 0x20, 0, 0x28, 0x02, 64, 0x22, 1, 0x41, 16, 0x41, 6, 0xFC, 0x0A, 0x00,
+        0x00, 0x20, 0, 0x41, 6, 0x36, 0x02, 72, 0x41, 2, 0x40, 0x00, 0x1A, 0x41, 0, 0x0B,
+    ];
+    let wasm_log = build_minimal_module(oom_log_body, Some(4096), None);
+    let img_log = ContainerImage::from_wasm(&wasm_log, limits).unwrap();
+    let mut inst_log = img_log.instantiate().unwrap();
+    let state = RequestState::new(77);
+    let mut headers = HeaderWorkspace::default();
+    let mut req_body = Body::Empty;
+    let input = RequestInput {
+        state: &state,
+        phase: PHASE_PRE_UPSTREAM,
+        method: HttpMethod::Get,
+        status: 0,
+        path: b"/oom",
+        query: b"",
+        client_ip: b"127.0.0.1",
+        fail_mode: ContainerFailMode::FailClosed,
+        fuel_limit: 50_000,
+        need_start_ns: false,
+        emit_log_store: false,
+        capture_logs: true,
+    };
+
+    let out = inst_log.execute_http(&img_log, &input, &mut headers, &mut req_body, None);
+    assert!(matches!(
+        out.telemetry.trap,
+        Some(ContainerTrap::OutOfMemory {
+            current_bytes: 65_536,
+            requested_bytes: 196_608,
+            limit_bytes: 131_072,
+            ..
+        })
+    ));
+    assert!(
+        out.logs.iter().any(|l| l.contains("x-test")),
+        "guest logs before OOM must be flushed: {:?}",
+        out.logs
+    );
+    assert!(
+        out.logs
+            .iter()
+            .any(|l| l.contains("[velda-oom] OOMKilled:")),
+        "host OOMKilled log line must be emitted: {:?}",
+        out.logs
+    );
+    assert_eq!(inst_log.arena.current_memory_pages, 1);
+}
+
+#[test]
+fn memory_region_containment() {
+    let load_body: &[u8] = &[0x00, 0x20, 0, 0x2D, 0x00, 0x00, 0x0B];
+    let store_body: &[u8] = &[0x00, 0x20, 0, 0x41, 0x2A, 0x3A, 0x00, 0x00, 0x41, 0, 0x0B];
+    let limits = ContainerLimits {
+        max_memory_bytes: (4 * WASM_PAGE_SIZE) as u32,
+        max_log_bytes: 4096,
+        ..ContainerLimits::default()
+    };
+    let mut env = BTreeMap::new();
+    env.insert("JWT_SECRET".to_string(), "s3cr3t-only-here".to_string());
+    let baked_env = BakedEnvTable::build(&env, None).unwrap();
+
+    let img_load =
+        ContainerImage::from_wasm(&build_minimal_module(load_body, Some(4096), None), limits)
+            .unwrap();
+    let img_store =
+        ContainerImage::from_wasm(&build_minimal_module(store_body, Some(4096), None), limits)
+            .unwrap();
+    let mut host = ContainerHostCtx::new(img_load.meta(), std::ptr::null_mut());
+
+    for use_vm in [false, true] {
+        let mut il = img_load.instantiate_with_env(baked_env.as_bytes()).unwrap();
+        let mut is = img_store
+            .instantiate_with_env(baked_env.as_bytes())
+            .unwrap();
+        let cur_end = il.arena.current_linear_len as u64;
+        let log_off = il.arena.log_buf_off as u64;
+        let log_end = il.arena.log_buf_end as u64;
+        let env_off = il.arena.env_buf_off as u64;
+        let ro_end = il.arena.ro_tail_end as u64;
+        let vstack_off = il.arena.value_stack_off as u64;
+
+        let run = |img: &ContainerImage,
+                   inst: &mut velda_container::ContainerInstance,
+                   host: &mut ContainerHostCtx,
+                   addr: u64| {
+            let mut fuel = 10_000;
+            if use_vm {
+                img.exec_raw_vm(
+                    &mut inst.arena,
+                    host,
+                    img.module.export_handle,
+                    &[addr],
+                    &mut fuel,
+                )
+            } else {
+                img.exec_raw(
+                    &mut inst.arena,
+                    host,
+                    img.module.export_handle,
+                    &[addr],
+                    &mut fuel,
+                )
+            }
+        };
+
+        assert!(matches!(
+            run(&img_load, &mut il, &mut host, cur_end),
+            Err(ContainerTrap::OutOfBoundsMemory { .. })
+        ));
+        assert!(matches!(
+            run(&img_load, &mut il, &mut host, log_off - 1),
+            Err(ContainerTrap::OutOfBoundsMemory { .. })
+        ));
+        assert!(matches!(
+            run(&img_store, &mut is, &mut host, cur_end),
+            Err(ContainerTrap::OutOfBoundsMemory { .. })
+        ));
+        assert!(matches!(
+            run(&img_store, &mut is, &mut host, log_off - 1),
+            Err(ContainerTrap::OutOfBoundsMemory { .. })
+        ));
+
+        assert!(run(&img_store, &mut is, &mut host, log_off).is_ok());
+        assert!(run(&img_store, &mut is, &mut host, log_end - 1).is_ok());
+        assert!(matches!(
+            run(&img_store, &mut is, &mut host, log_end),
+            Err(ContainerTrap::OutOfBoundsMemory { .. })
+        ));
+
+        assert_eq!(
+            run(&img_load, &mut il, &mut host, env_off).unwrap(),
+            Some(1)
+        );
+        assert!(matches!(
+            run(&img_store, &mut is, &mut host, env_off),
+            Err(ContainerTrap::OutOfBoundsMemory { .. })
+        ));
+        assert!(matches!(
+            run(&img_load, &mut il, &mut host, ro_end),
+            Err(ContainerTrap::OutOfBoundsMemory { .. })
+        ));
+        assert!(matches!(
+            run(&img_load, &mut il, &mut host, vstack_off),
+            Err(ContainerTrap::OutOfBoundsMemory { .. })
+        ));
+    }
+}
+
+#[test]
+fn pool_evicts_uncompleted_lease() {
+    let wasm = build_minimal_module(&[0x00, 0x41, 0, 0x0B], Some(4096), None);
+    let img = ContainerImage::from_wasm(&wasm, ContainerLimits::default()).unwrap();
+    let pool = ContainerPool::new_with_lanes(1, 2, 60_000).unwrap();
+    let mut creates = 0usize;
+
+    {
+        let _trapped_lease = pool
+            .acquire(|| {
+                creates += 1;
+                img.instantiate()
+            })
+            .unwrap();
+    }
+    {
+        let mut fresh = pool
+            .acquire(|| {
+                creates += 1;
+                img.instantiate()
+            })
+            .unwrap();
+        fresh.mark_completed();
+    }
+    assert_eq!(creates, 2);
 }

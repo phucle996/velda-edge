@@ -218,7 +218,7 @@ impl ContainerPool {
     pub fn with_hot_slot<R>(
         &self,
         instantiate: impl FnOnce() -> Result<ContainerInstance, ContainerError>,
-        f: impl FnOnce(&mut ContainerInstance) -> R,
+        f: impl FnOnce(&mut ContainerInstance) -> (R, bool),
     ) -> Result<R, ContainerError> {
         let idx = self.shared.pool_id as usize;
         let generation = self.shared.generation;
@@ -253,20 +253,24 @@ impl ContainerPool {
         }
 
         let mut inst = instance.unwrap();
-        let out = f(&mut inst);
-        let now_ms = coarse_millis();
-        HOT_SLOTS.with(|cell| {
-            let mut slots = cell.borrow_mut();
-            if let Some(Some(slot)) = slots.get_mut(idx)
-                && slot.generation == generation
-                && slot.idle.is_none()
-            {
-                slot.idle = Some(PooledInstance {
-                    instance: inst,
-                    last_used_ms: now_ms,
-                });
-            }
-        });
+        let (out, keep) = f(&mut inst);
+        if keep {
+            let now_ms = coarse_millis();
+            HOT_SLOTS.with(|cell| {
+                let mut slots = cell.borrow_mut();
+                if let Some(Some(slot)) = slots.get_mut(idx)
+                    && slot.generation == generation
+                    && slot.idle.is_none()
+                {
+                    slot.idle = Some(PooledInstance {
+                        instance: inst,
+                        last_used_ms: now_ms,
+                    });
+                }
+            });
+        } else {
+            drop(inst);
+        }
         Ok(out)
     }
 
@@ -438,12 +442,12 @@ impl ContainerLease {
 
 impl Drop for ContainerLease {
     fn drop(&mut self) {
-        let mut inst = self.instance.take();
-        if !self.completed
-            && let Some(ref mut i) = inst
-        {
-            i.abort_http_slice();
-        }
+        let mut inst = if self.completed {
+            self.instance.take()
+        } else {
+            drop(self.instance.take());
+            None
+        };
         let now_ms = coarse_millis();
         let idx = self.shared.pool_id as usize;
         let generation = self.shared.generation;

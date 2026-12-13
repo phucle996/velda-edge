@@ -403,8 +403,10 @@ impl ContainerInstance {
                     ETP_ERR_OUTPUT_TOO_SMALL
                 } else {
                     let start = out_ptr as usize;
-                    let end = start + bytes.len();
-                    if end <= self.arena.writable_len {
+                    let end = start.saturating_add(bytes.len());
+                    if start >= self.arena.rodata_end as usize
+                        && end <= self.arena.current_linear_len
+                    {
                         self.arena.linear_mem_mut()[start..end].copy_from_slice(bytes);
                         self.arena.mark_dirty_range(start, bytes.len());
                         bytes.len() as i32
@@ -457,7 +459,7 @@ impl ContainerInstance {
             },
             telemetry: ContainerTelemetry {
                 fuel_limit,
-                linear_memory_bytes: self.arena.linear_len,
+                linear_memory_bytes: self.arena.current_linear_len,
                 rodata_bytes: image.module.total_rodata_bytes,
                 trap: Some(ContainerTrap::HostTrap { code }),
                 ..Default::default()
@@ -502,13 +504,14 @@ impl ContainerInstance {
             (0, false)
         };
 
-        let start_ns = if written_log > 0 || input.need_start_ns {
+        let is_oom = matches!(call_res, Err(ContainerTrap::OutOfMemory { .. }));
+        let start_ns = if written_log > 0 || is_oom || input.need_start_ns {
             velda_core::clock::fast_to_unix_nanos(t0)
         } else {
             0
         };
 
-        let logs = if written_log > 0 {
+        let mut logs = if written_log > 0 {
             let raw_log = &self.arena.linear_mem()[log_buf_off..log_buf_off + written_log];
             flush_container_logs(
                 raw_log,
@@ -532,7 +535,7 @@ impl ContainerInstance {
             header_writes,
             etp_calls,
             dirty_pages,
-            linear_memory_bytes: self.arena.linear_len,
+            linear_memory_bytes: self.arena.current_linear_len,
             rodata_bytes: image.module.total_rodata_bytes,
             log_bytes: written_log as u32,
             log_truncated,
@@ -543,6 +546,26 @@ impl ContainerInstance {
             Ok(val) => val.unwrap_or(0) as u32 as i32,
             Err(trap) => {
                 telemetry.trap = Some(trap);
+                if let ContainerTrap::OutOfMemory {
+                    current_bytes,
+                    requested_bytes,
+                    limit_bytes,
+                    func_idx,
+                } = trap
+                {
+                    let oom_msg = format!(
+                        "[velda-oom] OOMKilled: requested {requested_bytes} bytes (current={current_bytes}, limit={limit_bytes}, func={func_idx})\n"
+                    );
+                    let oom_lines = flush_container_logs(
+                        oom_msg.as_bytes(),
+                        start_ns,
+                        input.state.request_id,
+                        false,
+                        input.emit_log_store,
+                        input.capture_logs,
+                    );
+                    logs.extend(oom_lines);
+                }
                 self.abort_http_slice();
                 return ContainerOutcome {
                     action: fail_action(input.fail_mode, input.phase),

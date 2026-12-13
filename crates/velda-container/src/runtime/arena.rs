@@ -16,20 +16,26 @@ fn fiber_owner_id() -> OwnerId {
 }
 
 use crate::abi::env::wipe_bytes;
-use crate::error::ContainerError;
+use crate::error::{ContainerError, ContainerTrap};
 use crate::limits::{ContainerLimits, VALUE_STACK_SLOTS, WASM_PAGE_SIZE};
 use crate::wasm::decode::{DataSegment, GlobalDef};
 
 pub struct ContainerArena {
     region: ArenaRegion,
+    pub initial_memory_pages: u32,
+    pub max_memory_pages: u32,
+    pub current_memory_pages: u32,
     pub module_linear_len: usize,
+    pub current_linear_len: usize,
+    pub max_linear_len: usize,
     pub log_buf_off: usize,
     pub log_buf_cap: usize,
-    pub writable_len: usize,
+    pub log_buf_end: usize,
     pub env_buf_off: usize,
     pub env_buf_len: usize,
     pub etp_buf_off: usize,
     pub etp_buf_len: usize,
+    pub ro_tail_end: usize,
     pub ro_tail_cap: usize,
     pub linear_len: usize,
     pub rodata_end: u32,
@@ -49,8 +55,10 @@ pub struct ContainerArena {
 unsafe impl Send for ContainerArena {}
 
 impl ContainerArena {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         initial_pages: u32,
+        max_pages: u32,
         rodata_end: u32,
         limits: &ContainerLimits,
         globals: &[GlobalDef],
@@ -58,29 +66,42 @@ impl ContainerArena {
         baked_env: &[u8],
         baked_etp: &[u8],
     ) -> Result<Self, ContainerError> {
+        let effective_max_pages = max_pages.max(initial_pages);
         let module_linear_len = (initial_pages as usize)
             .checked_mul(WASM_PAGE_SIZE)
             .ok_or_else(|| ContainerError::Memory("linear memory byte size overflow".into()))?;
+        let max_linear_len = (effective_max_pages as usize)
+            .checked_mul(WASM_PAGE_SIZE)
+            .ok_or_else(|| ContainerError::Memory("max linear memory byte size overflow".into()))?;
         let log_buf_cap = limits.max_log_bytes as usize;
-        let log_buf_off = module_linear_len;
-        let writable_len = module_linear_len
+        let log_buf_off = max_linear_len;
+        let log_buf_end = log_buf_off
             .checked_add(log_buf_cap)
             .ok_or_else(|| ContainerError::Memory("log buffer byte size overflow".into()))?;
-        let env_buf_off = writable_len;
+        let env_buf_off = log_buf_end;
         let env_buf_len = baked_env.len();
         let etp_buf_off = env_buf_off
             .checked_add(env_buf_len.next_multiple_of(4))
             .ok_or_else(|| ContainerError::Memory("etp buffer offset overflow".into()))?;
         let etp_buf_len = baked_etp.len();
-        let ro_tail_used = (etp_buf_off - writable_len)
-            .checked_add(etp_buf_len)
-            .ok_or_else(|| ContainerError::Memory("ro tail size overflow".into()))?;
+        let ro_tail_end = if etp_buf_len > 0 {
+            etp_buf_off
+                .checked_add(etp_buf_len)
+                .ok_or_else(|| ContainerError::Memory("etp buffer end overflow".into()))?
+        } else if env_buf_len > 0 {
+            env_buf_off
+                .checked_add(env_buf_len)
+                .ok_or_else(|| ContainerError::Memory("env buffer end overflow".into()))?
+        } else {
+            log_buf_end
+        };
+        let ro_tail_used = ro_tail_end - log_buf_end;
         let ro_tail_cap = if ro_tail_used > 0 {
             ro_tail_used.next_multiple_of(PAGE_SIZE)
         } else {
             0
         };
-        let linear_len = writable_len
+        let linear_len = log_buf_end
             .checked_add(ro_tail_cap)
             .ok_or_else(|| ContainerError::Memory("ro tail byte size overflow".into()))?;
         let value_stack_slots = VALUE_STACK_SLOTS;
@@ -133,19 +154,25 @@ impl ContainerArena {
 
         let initial_globals: Box<[u64]> = globals.iter().map(|g| g.init.to_u64()).collect();
         let live_globals = initial_globals.clone();
-        let writable_os_pages = writable_len.div_ceil(PAGE_SIZE);
+        let writable_os_pages = log_buf_end.div_ceil(PAGE_SIZE);
         let bitmap_words = writable_os_pages.div_ceil(64).max(1);
 
         Ok(Self {
             region,
+            initial_memory_pages: initial_pages,
+            max_memory_pages: effective_max_pages,
+            current_memory_pages: initial_pages,
             module_linear_len,
+            current_linear_len: module_linear_len,
+            max_linear_len,
             log_buf_off,
             log_buf_cap,
-            writable_len,
+            log_buf_end,
             env_buf_off,
             env_buf_len,
             etp_buf_off,
             etp_buf_len,
+            ro_tail_end,
             ro_tail_cap,
             linear_len,
             rodata_end,
@@ -160,6 +187,26 @@ impl ContainerArena {
             initial_passive_data: passive_data.clone().into_boxed_slice(),
             passive_data: passive_data.into_boxed_slice(),
         })
+    }
+
+    #[inline]
+    pub fn grow_memory_pages(&mut self, delta: u32, func_idx: u32) -> Result<u32, ContainerTrap> {
+        let old_pages = self.current_memory_pages;
+        if delta == 0 {
+            return Ok(old_pages);
+        }
+        let new_pages = (old_pages as u64) + (delta as u64);
+        if new_pages > self.max_memory_pages as u64 {
+            return Err(ContainerTrap::OutOfMemory {
+                current_bytes: self.current_linear_len as u32,
+                requested_bytes: new_pages.saturating_mul(WASM_PAGE_SIZE as u64),
+                limit_bytes: self.max_linear_len as u32,
+                func_idx,
+            });
+        }
+        self.current_memory_pages = new_pages as u32;
+        self.current_linear_len = (new_pages as usize) * WASM_PAGE_SIZE;
+        Ok(old_pages)
     }
 
     #[inline(always)]
@@ -207,10 +254,10 @@ impl ContainerArena {
 
     #[inline(always)]
     pub fn mark_dirty_range(&mut self, addr: usize, len: usize) {
-        if len == 0 || addr >= self.writable_len {
+        if len == 0 || addr >= self.log_buf_end {
             return;
         }
-        let end = addr.saturating_add(len).min(self.writable_len);
+        let end = addr.saturating_add(len).min(self.log_buf_end);
         let first_page = addr / PAGE_SIZE;
         let last_page = (end - 1) / PAGE_SIZE;
         for page in first_page..=last_page {
@@ -224,6 +271,8 @@ impl ContainerArena {
     }
 
     pub fn reset_after_trap(&mut self) {
+        self.current_memory_pages = self.initial_memory_pages;
+        self.current_linear_len = self.module_linear_len;
         self.globals.copy_from_slice(&self.initial_globals);
         for (dst, src) in self
             .passive_data
@@ -236,8 +285,8 @@ impl ContainerArena {
         }
 
         let ro_end = self.rodata_end as usize;
-        let writable_len = self.writable_len;
-        let mem = &mut self.region.as_mut_slice()[..writable_len];
+        let log_buf_end = self.log_buf_end;
+        let mem = &mut self.region.as_mut_slice()[..log_buf_end];
         for (word_idx, (word, init_word)) in self
             .dirty_bitmap
             .iter_mut()
@@ -251,7 +300,7 @@ impl ContainerArena {
                 bits &= bits - 1;
                 let page = (word_idx << 6) + tz;
                 let start = (page * PAGE_SIZE).max(ro_end);
-                let end = ((page + 1) * PAGE_SIZE).min(writable_len);
+                let end = ((page + 1) * PAGE_SIZE).min(log_buf_end);
                 if start < end {
                     mem[start..end].fill(0);
                 }
@@ -260,7 +309,7 @@ impl ContainerArena {
         for (off, bytes) in &self.mutable_segments {
             let start = *off as usize;
             let end = start + bytes.len();
-            if end <= writable_len {
+            if end <= self.module_linear_len {
                 mem[start..end].copy_from_slice(bytes);
             }
         }
@@ -281,7 +330,7 @@ impl ContainerArena {
 impl Drop for ContainerArena {
     fn drop(&mut self) {
         let ro_end = self.rodata_end as usize;
-        let writable_len = self.writable_len;
+        let log_buf_end = self.log_buf_end;
         let mem = self.region.as_mut_slice();
         for (word_idx, (word, init_word)) in self
             .dirty_bitmap
@@ -296,7 +345,7 @@ impl Drop for ContainerArena {
                 bits &= bits - 1;
                 let page = (word_idx << 6) + tz;
                 let start = (page * PAGE_SIZE).max(ro_end);
-                let end = ((page + 1) * PAGE_SIZE).min(writable_len);
+                let end = ((page + 1) * PAGE_SIZE).min(log_buf_end);
                 if start < end {
                     wipe_bytes(&mut mem[start..end]);
                 }
@@ -305,6 +354,10 @@ impl Drop for ContainerArena {
         if self.env_buf_len > 0 {
             let end = self.env_buf_off + self.env_buf_len;
             wipe_bytes(&mut mem[self.env_buf_off..end]);
+        }
+        if self.etp_buf_len > 0 {
+            let end = self.etp_buf_off + self.etp_buf_len;
+            wipe_bytes(&mut mem[self.etp_buf_off..end]);
         }
     }
 }

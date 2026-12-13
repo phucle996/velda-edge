@@ -270,13 +270,32 @@ impl ContainerWorker {
             inst.execute_http(&self.image, &input, &mut req.headers, &mut req.body, None)
         };
         if let Some(trap) = outcome.telemetry.trap {
-            tracing::warn!(
-                container = %self.id,
-                trap = ?trap,
-                fuel_used = outcome.telemetry.fuel_used,
-                etp_calls = outcome.telemetry.etp_calls,
-                "container execution trapped; evicting instance from pool"
-            );
+            if let velda_container::ContainerTrap::OutOfMemory {
+                current_bytes,
+                requested_bytes,
+                limit_bytes,
+                func_idx,
+            } = trap
+            {
+                tracing::error!(
+                    container = %self.id,
+                    current_bytes,
+                    requested_bytes,
+                    limit_bytes,
+                    func_idx,
+                    fuel_used = outcome.telemetry.fuel_used,
+                    etp_calls = outcome.telemetry.etp_calls,
+                    "OOMKilled: container exceeded max_memory_bytes; evicting instance from pool"
+                );
+            } else {
+                tracing::warn!(
+                    container = %self.id,
+                    trap = ?trap,
+                    fuel_used = outcome.telemetry.fuel_used,
+                    etp_calls = outcome.telemetry.etp_calls,
+                    "container execution trapped; evicting instance from pool"
+                );
+            }
         } else if self.reset_memory_on_reuse {
             if let Err(e) = lease.instance_mut().reset_dirty_memory(&self.image) {
                 tracing::warn!(

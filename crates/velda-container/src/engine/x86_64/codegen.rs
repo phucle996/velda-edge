@@ -1,12 +1,13 @@
 use super::asm::CodeBuf;
 use super::{
-    NativeModule, OFF_CALL_DEPTH, OFF_DIRTY_BITMAP, OFF_FUEL, OFF_GLOBALS_PTR, OFF_GUEST_RSP,
-    OFF_HOST_TRAMPOLINE, OFF_LBASE, OFF_MAX_CALL_DEPTH, OFF_MEM_BASE, OFF_MEM_LEN, OFF_RODATA_END,
+    NativeModule, OFF_CALL_DEPTH, OFF_CURRENT_LINEAR_LEN, OFF_DIRTY_BITMAP, OFF_FUEL,
+    OFF_GLOBALS_PTR, OFF_GUEST_RSP, OFF_HOST_TRAMPOLINE, OFF_LBASE, OFF_LOG_BUF_END,
+    OFF_LOG_BUF_OFF, OFF_MAX_CALL_DEPTH, OFF_MEM_BASE, OFF_RO_TAIL_END, OFF_RODATA_END,
     OFF_STACK_LIMIT, OFF_TABLE_LEN, OFF_TABLE_PTRS, OFF_TABLE_TYPES, OFF_TOTAL_FUEL_REM,
     OFF_TRAMPOLINE_RSP, OFF_TRAP_ARG0, OFF_TRAP_ARG1, OFF_TRAP_FUNC, OFF_TRAP_KIND, OFF_VSP,
-    OFF_WRITABLE_LEN, SlowOp, TRAP_CALL_DEPTH, TRAP_DIV_BY_ZERO, TRAP_INDIRECT_TYPE,
-    TRAP_INDIRECT_UNDEF, TRAP_INT_OVERFLOW, TRAP_OOB_MEMORY, TRAP_OUT_OF_FUEL, TRAP_RODATA_WRITE,
-    TRAP_STACK_OVERFLOW, TRAP_UNREACHABLE,
+    SlowOp, TRAP_CALL_DEPTH, TRAP_DIV_BY_ZERO, TRAP_INDIRECT_TYPE, TRAP_INDIRECT_UNDEF,
+    TRAP_INT_OVERFLOW, TRAP_OOB_MEMORY, TRAP_OUT_OF_FUEL, TRAP_RODATA_WRITE, TRAP_STACK_OVERFLOW,
+    TRAP_UNREACHABLE,
 };
 use crate::error::ContainerError;
 use crate::wasm::decode::HostFuncId;
@@ -509,17 +510,25 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                     };
                     cb.pop_vsp_rax();
                     cb.emit_effective_addr_rax(off);
-                    // lea rdx, [rax + width]; cmp rdx, [rbx + OFF_MEM_LEN]; jbe ok
                     cb.emit(&[0x48, 0x8D, 0x50, width as u8, 0x48, 0x3B, 0x93]);
-                    cb.emit_i32(OFF_MEM_LEN);
-                    let j_ok = cb.jcc_rel32(0x86);
+                    cb.emit_i32(OFF_CURRENT_LINEAR_LEN);
+                    let j_ok_fast = cb.jcc_rel32(0x86);
+                    cb.emit(&[0x48, 0x3B, 0x83]);
+                    cb.emit_i32(OFF_LOG_BUF_OFF);
+                    let j_oob = cb.jcc_rel32(0x82);
+                    cb.emit(&[0x48, 0x3B, 0x93]);
+                    cb.emit_i32(OFF_RO_TAIL_END);
+                    let j_ok_aux = cb.jcc_rel32(0x86);
+                    let oob = cb.pos();
+                    cb.patch_rel32(j_oob, oob);
                     cb.mov_rbx_disp32_rax(OFF_TRAP_ARG0);
                     cb.emit(&[0x48, 0xC7, 0x83]);
                     cb.emit_i32(OFF_TRAP_ARG1);
                     cb.emit_i32(width as i32);
                     cb.emit_trap_jump(trap_exit, TRAP_OOB_MEMORY, func_idx, None);
                     let ok = cb.pos();
-                    cb.patch_rel32(j_ok, ok);
+                    cb.patch_rel32(j_ok_fast, ok);
+                    cb.patch_rel32(j_ok_aux, ok);
                     // Load from [r12 + rax] into rax
                     match op {
                         Op::I32Load(_) | Op::F32Load(_) | Op::I64Load32U(_) => {
@@ -591,17 +600,25 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                         let ro_ok = cb.pos();
                         cb.patch_rel32(j_ro, ro_ok);
                     }
-                    // lea rdx, [rax + width]; cmp rdx, [rbx + OFF_WRITABLE_LEN]; jbe ok
                     cb.emit(&[0x48, 0x8D, 0x50, width as u8, 0x48, 0x3B, 0x93]);
-                    cb.emit_i32(OFF_WRITABLE_LEN);
-                    let j_ok = cb.jcc_rel32(0x86);
+                    cb.emit_i32(OFF_CURRENT_LINEAR_LEN);
+                    let j_ok_fast = cb.jcc_rel32(0x86);
+                    cb.emit(&[0x48, 0x3B, 0x83]);
+                    cb.emit_i32(OFF_LOG_BUF_OFF);
+                    let j_oob = cb.jcc_rel32(0x82);
+                    cb.emit(&[0x48, 0x3B, 0x93]);
+                    cb.emit_i32(OFF_LOG_BUF_END);
+                    let j_ok_log = cb.jcc_rel32(0x86);
+                    let oob = cb.pos();
+                    cb.patch_rel32(j_oob, oob);
                     cb.mov_rbx_disp32_rax(OFF_TRAP_ARG0);
                     cb.emit(&[0x48, 0xC7, 0x83]);
                     cb.emit_i32(OFF_TRAP_ARG1);
                     cb.emit_i32(width as i32);
                     cb.emit_trap_jump(trap_exit, TRAP_OOB_MEMORY, func_idx, None);
                     let ok = cb.pos();
-                    cb.patch_rel32(j_ok, ok);
+                    cb.patch_rel32(j_ok_fast, ok);
+                    cb.patch_rel32(j_ok_log, ok);
 
                     match width {
                         1 => cb.emit(&[0x41, 0x88, 0x0C, 0x04]), // mov [r12 + rax], cl
@@ -638,16 +655,12 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                 }
 
                 Op::MemorySize => {
-                    cb.bytes.push(0xB8);
-                    cb.emit_u32(module.initial_memory_pages);
+                    cb.emit(&[0x48, 0x8B, 0x83]);
+                    cb.emit_i32(OFF_CURRENT_LINEAR_LEN);
+                    cb.emit(&[0x48, 0xC1, 0xE8, 16]);
                     cb.push_vsp_rax();
                 }
-                Op::MemoryGrow => {
-                    // Discard delta and push u32::MAX (-1i32)
-                    cb.emit(&[0x49, 0x83, 0xED, 0x08, 0xB8]);
-                    cb.emit_u32(u32::MAX);
-                    cb.push_vsp_rax();
-                }
+                Op::MemoryGrow => cb.emit_slow_call(SlowOp::MemoryGrow, 0, func_idx, trap_exit),
                 Op::MemoryCopy => cb.emit_slow_call(SlowOp::MemoryCopy, 0, func_idx, trap_exit),
                 Op::MemoryFill => cb.emit_slow_call(SlowOp::MemoryFill, 0, func_idx, trap_exit),
                 Op::MemoryInit(s) => cb.emit_slow_call(SlowOp::MemoryInit, s, func_idx, trap_exit),

@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const CONTAINER_ACTION_BUCKETS: usize = 3;
-pub const CONTAINER_TRAP_BUCKETS: usize = 13;
+pub const CONTAINER_TRAP_BUCKETS: usize = 14;
 pub const CONTAINER_DUR_BUCKETS: usize = 8;
 
 pub const CONTAINER_ACTION_CONTINUE: u8 = 0;

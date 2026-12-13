@@ -1,7 +1,8 @@
-use crate::abi::host::{ContainerHostCtx, HostDispatch};
+use crate::abi::host::{ContainerHostCtx, HostDispatch, HostMemBounds};
 use crate::error::ContainerTrap;
 use crate::limits::MAX_CALL_DEPTH;
 use crate::runtime::arena::ContainerArena;
+use crate::wasm::decode::HostFuncId;
 use crate::wasm::validate::{BranchTarget, Op, ValidatedModule};
 
 #[derive(Clone, Copy, Default)]
@@ -46,7 +47,9 @@ impl VmSliceState {
 
 #[inline(always)]
 fn check_load(
-    mem: &[u8],
+    current_linear_len: usize,
+    log_buf_off: usize,
+    ro_tail_end: usize,
     base: u32,
     offset: u32,
     width: usize,
@@ -54,20 +57,24 @@ fn check_load(
 ) -> Result<usize, ContainerTrap> {
     let addr = (base as u64) + (offset as u64);
     let end = addr + (width as u64);
-    if end > mem.len() as u64 {
-        return Err(ContainerTrap::OutOfBoundsMemory {
-            addr,
-            width: width as u32,
-            mem_len: mem.len() as u32,
-            func_idx,
-        });
+    if end <= current_linear_len as u64 || (addr >= log_buf_off as u64 && end <= ro_tail_end as u64)
+    {
+        return Ok(addr as usize);
     }
-    Ok(addr as usize)
+    Err(ContainerTrap::OutOfBoundsMemory {
+        addr,
+        width: width as u32,
+        mem_len: current_linear_len as u32,
+        func_idx,
+    })
 }
 
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 fn check_store(
-    mem_len: usize,
+    current_linear_len: usize,
+    log_buf_off: usize,
+    log_buf_end: usize,
     rodata_end: u32,
     base: u32,
     offset: u32,
@@ -83,15 +90,16 @@ fn check_store(
         });
     }
     let end = addr + (width as u64);
-    if end > mem_len as u64 {
-        return Err(ContainerTrap::OutOfBoundsMemory {
-            addr,
-            width: width as u32,
-            mem_len: mem_len as u32,
-            func_idx,
-        });
+    if end <= current_linear_len as u64 || (addr >= log_buf_off as u64 && end <= log_buf_end as u64)
+    {
+        return Ok(addr as usize);
     }
-    Ok(addr as usize)
+    Err(ContainerTrap::OutOfBoundsMemory {
+        addr,
+        width: width as u32,
+        mem_len: current_linear_len as u32,
+        func_idx,
+    })
 }
 
 #[inline(always)]
@@ -311,22 +319,29 @@ pub(crate) fn start_vm_slice(
 ) -> Result<(VmSliceState, VmSliceResult), ContainerTrap> {
     let num_imports = module.host_imports.len() as u32;
     let max_slots = arena.value_stack_slots;
-    let rodata_end = module.rodata_end;
-    let writable_len = arena.writable_len;
+    let bounds = HostMemBounds {
+        rodata_end: module.rodata_end,
+        current_linear_len: arena.current_linear_len,
+        log_buf_off: arena.log_buf_off,
+        ro_tail_end: arena.ro_tail_end,
+    };
 
     if entry_func < num_imports {
+        let hid = module.host_imports[entry_func as usize];
         let mut hargs = [0u32; 5];
         for (i, &a) in args.iter().take(5).enumerate() {
             hargs[i] = a as u32;
         }
-        let res = match host.dispatch(
-            module.host_imports[entry_func as usize],
-            arena.linear_mem_mut(),
-            rodata_end,
-            writable_len,
-            hargs,
-        )? {
-            HostDispatch::Return(v) => v,
+        let res = match host.dispatch(hid, arena.linear_mem_mut(), bounds, hargs)? {
+            HostDispatch::Return(v) => {
+                if hid == HostFuncId::HeaderGet
+                    && let Some(n) = v
+                    && n > 0
+                {
+                    arena.mark_dirty_range(hargs[2] as usize, n as usize);
+                }
+                v
+            }
             HostDispatch::PendingEtp(_) => Some(crate::abi::etp::ETP_ERR_DISABLED),
         };
         let st = VmSliceState {
@@ -405,7 +420,10 @@ fn run_vm_loop(
     let max_slots = arena.value_stack_slots;
     let rodata_end = module.rodata_end;
     let linear_len = arena.linear_len;
-    let writable_len = arena.writable_len;
+    let mut current_linear_len = arena.current_linear_len;
+    let log_buf_off = arena.log_buf_off;
+    let log_buf_end = arena.log_buf_end;
+    let ro_tail_end = arena.ro_tail_end;
 
     let frames = &mut state.frames;
     let mut depth = state.depth;
@@ -543,8 +561,17 @@ fn run_vm_loop(
                     }
                     // SAFETY: `linear_ptr` is disjoint from `stack_ptr`.
                     let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
-                    match host.dispatch(hid, mem, rodata_end, writable_len, hargs)? {
+                    let bounds = HostMemBounds {
+                        rodata_end,
+                        current_linear_len,
+                        log_buf_off,
+                        ro_tail_end,
+                    };
+                    match host.dispatch(hid, mem, bounds, hargs)? {
                         HostDispatch::Return(Some(rv)) => {
+                            if hid == HostFuncId::HeaderGet && rv > 0 {
+                                arena.mark_dirty_range(hargs[2] as usize, rv as usize);
+                            }
                             push!((rv as u32) as u64);
                         }
                         HostDispatch::Return(None) => {}
@@ -620,8 +647,17 @@ fn run_vm_loop(
                         *slot = unsafe { *stack_ptr.add(sp + i) } as u32;
                     }
                     let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
-                    match host.dispatch(hid, mem, rodata_end, writable_len, hargs)? {
+                    let bounds = HostMemBounds {
+                        rodata_end,
+                        current_linear_len,
+                        log_buf_off,
+                        ro_tail_end,
+                    };
+                    match host.dispatch(hid, mem, bounds, hargs)? {
                         HostDispatch::Return(Some(rv)) => {
+                            if hid == HostFuncId::HeaderGet && rv > 0 {
+                                arena.mark_dirty_range(hargs[2] as usize, rv as usize);
+                            }
                             push!((rv as u32) as u64);
                         }
                         HostDispatch::Return(None) => {}
@@ -706,149 +742,325 @@ fn run_vm_loop(
 
             Op::I32Load(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    4,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 4, cur_func_idx)?;
                 let v = u32::from_le_bytes(mem[a..a + 4].try_into().unwrap());
                 push!(v as u64);
             }
             Op::I64Load(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    8,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 8, cur_func_idx)?;
                 let v = u64::from_le_bytes(mem[a..a + 8].try_into().unwrap());
                 push!(v);
             }
             Op::F32Load(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    4,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 4, cur_func_idx)?;
                 let v = u32::from_le_bytes(mem[a..a + 4].try_into().unwrap());
                 push!(v as u64);
             }
             Op::F64Load(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    8,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 8, cur_func_idx)?;
                 let v = u64::from_le_bytes(mem[a..a + 8].try_into().unwrap());
                 push!(v);
             }
             Op::I32Load8S(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    1,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 1, cur_func_idx)?;
                 push!(((mem[a] as i8) as i32 as u32) as u64);
             }
             Op::I32Load8U(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    1,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 1, cur_func_idx)?;
                 push!(mem[a] as u64);
             }
             Op::I32Load16S(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    2,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 2, cur_func_idx)?;
                 let v = i16::from_le_bytes([mem[a], mem[a + 1]]) as i32;
                 push!((v as u32) as u64);
             }
             Op::I32Load16U(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    2,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 2, cur_func_idx)?;
                 push!(u16::from_le_bytes([mem[a], mem[a + 1]]) as u64);
             }
             Op::I64Load8S(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    1,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 1, cur_func_idx)?;
                 push!(((mem[a] as i8) as i64) as u64);
             }
             Op::I64Load8U(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    1,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 1, cur_func_idx)?;
                 push!(mem[a] as u64);
             }
             Op::I64Load16S(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    2,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 2, cur_func_idx)?;
                 push!((i16::from_le_bytes([mem[a], mem[a + 1]]) as i64) as u64);
             }
             Op::I64Load16U(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    2,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 2, cur_func_idx)?;
                 push!(u16::from_le_bytes([mem[a], mem[a + 1]]) as u64);
             }
             Op::I64Load32S(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    4,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 4, cur_func_idx)?;
                 let v = i32::from_le_bytes(mem[a..a + 4].try_into().unwrap()) as i64;
                 push!(v as u64);
             }
             Op::I64Load32U(off) => {
                 let base_addr = pop!() as u32;
+                let a = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    base_addr,
+                    off,
+                    4,
+                    cur_func_idx,
+                )?;
                 let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let a = check_load(mem, base_addr, off, 4, cur_func_idx)?;
                 push!(u32::from_le_bytes(mem[a..a + 4].try_into().unwrap()) as u64);
             }
 
             Op::I32Store(off) | Op::F32Store(off) => {
                 let val = pop!() as u32;
                 let base_addr = pop!() as u32;
-                let a = check_store(writable_len, rodata_end, base_addr, off, 4, cur_func_idx)?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
+                let a = check_store(
+                    current_linear_len,
+                    log_buf_off,
+                    log_buf_end,
+                    rodata_end,
+                    base_addr,
+                    off,
+                    4,
+                    cur_func_idx,
+                )?;
+                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
                 mem[a..a + 4].copy_from_slice(&val.to_le_bytes());
                 arena.mark_dirty_range(a, 4);
             }
             Op::I64Store(off) | Op::F64Store(off) => {
                 let val = pop!();
                 let base_addr = pop!() as u32;
-                let a = check_store(writable_len, rodata_end, base_addr, off, 8, cur_func_idx)?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
+                let a = check_store(
+                    current_linear_len,
+                    log_buf_off,
+                    log_buf_end,
+                    rodata_end,
+                    base_addr,
+                    off,
+                    8,
+                    cur_func_idx,
+                )?;
+                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
                 mem[a..a + 8].copy_from_slice(&val.to_le_bytes());
                 arena.mark_dirty_range(a, 8);
             }
             Op::I32Store8(off) | Op::I64Store8(off) => {
                 let val = pop!() as u8;
                 let base_addr = pop!() as u32;
-                let a = check_store(writable_len, rodata_end, base_addr, off, 1, cur_func_idx)?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
+                let a = check_store(
+                    current_linear_len,
+                    log_buf_off,
+                    log_buf_end,
+                    rodata_end,
+                    base_addr,
+                    off,
+                    1,
+                    cur_func_idx,
+                )?;
+                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
                 mem[a] = val;
                 arena.mark_dirty_range(a, 1);
             }
             Op::I32Store16(off) | Op::I64Store16(off) => {
                 let val = pop!() as u16;
                 let base_addr = pop!() as u32;
-                let a = check_store(writable_len, rodata_end, base_addr, off, 2, cur_func_idx)?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
+                let a = check_store(
+                    current_linear_len,
+                    log_buf_off,
+                    log_buf_end,
+                    rodata_end,
+                    base_addr,
+                    off,
+                    2,
+                    cur_func_idx,
+                )?;
+                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
                 mem[a..a + 2].copy_from_slice(&val.to_le_bytes());
                 arena.mark_dirty_range(a, 2);
             }
             Op::I64Store32(off) => {
                 let val = pop!() as u32;
                 let base_addr = pop!() as u32;
-                let a = check_store(writable_len, rodata_end, base_addr, off, 4, cur_func_idx)?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
+                let a = check_store(
+                    current_linear_len,
+                    log_buf_off,
+                    log_buf_end,
+                    rodata_end,
+                    base_addr,
+                    off,
+                    4,
+                    cur_func_idx,
+                )?;
+                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
                 mem[a..a + 4].copy_from_slice(&val.to_le_bytes());
                 arena.mark_dirty_range(a, 4);
             }
 
-            Op::MemorySize => push!(module.initial_memory_pages as u64),
+            Op::MemorySize => push!(arena.current_memory_pages as u64),
             Op::MemoryGrow => {
-                let _delta = pop!();
-                push!(u32::MAX as u64);
+                let delta = pop!() as u32;
+                let old_pages = arena.grow_memory_pages(delta, cur_func_idx)?;
+                current_linear_len = arena.current_linear_len;
+                push!(old_pages as u64);
             }
             Op::MemoryCopy => {
                 let len = pop!() as u32 as usize;
                 let src = pop!() as u32;
                 let dst = pop!() as u32;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
-                let s = check_load(mem, src, 0, len, cur_func_idx)?;
-                let d = check_store(writable_len, rodata_end, dst, 0, len, cur_func_idx)?;
+                let s = check_load(
+                    current_linear_len,
+                    log_buf_off,
+                    ro_tail_end,
+                    src,
+                    0,
+                    len,
+                    cur_func_idx,
+                )?;
+                let d = check_store(
+                    current_linear_len,
+                    log_buf_off,
+                    log_buf_end,
+                    rodata_end,
+                    dst,
+                    0,
+                    len,
+                    cur_func_idx,
+                )?;
                 if len > 0 {
+                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
                     mem.copy_within(s..s + len, d);
                     arena.mark_dirty_range(d, len);
                 }
@@ -857,9 +1069,18 @@ fn run_vm_loop(
                 let len = pop!() as u32 as usize;
                 let val = pop!() as u8;
                 let dst = pop!() as u32;
-                let d = check_store(writable_len, rodata_end, dst, 0, len, cur_func_idx)?;
+                let d = check_store(
+                    current_linear_len,
+                    log_buf_off,
+                    log_buf_end,
+                    rodata_end,
+                    dst,
+                    0,
+                    len,
+                    cur_func_idx,
+                )?;
                 if len > 0 {
-                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
+                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
                     mem[d..d + len].fill(val);
                     arena.mark_dirty_range(d, len);
                 }
@@ -889,9 +1110,18 @@ fn run_vm_loop(
                         func_idx: cur_func_idx,
                     });
                 }
-                let d = check_store(writable_len, rodata_end, dst, 0, len, cur_func_idx)?;
+                let d = check_store(
+                    current_linear_len,
+                    log_buf_off,
+                    log_buf_end,
+                    rodata_end,
+                    dst,
+                    0,
+                    len,
+                    cur_func_idx,
+                )?;
                 if len > 0 {
-                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
+                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
                     mem[d..d + len].copy_from_slice(&seg_bytes[src..src_end]);
                     arena.mark_dirty_range(d, len);
                 }

@@ -51,6 +51,15 @@ pub enum ContainerTrap {
     IndirectCallTypeMismatch { func_idx: u32 },
     #[error("hostcall trapped with code {code}")]
     HostTrap { code: i32 },
+    #[error(
+        "out of memory: container requested {requested_bytes} bytes (current={current_bytes}, limit={limit_bytes}, func={func_idx})"
+    )]
+    OutOfMemory {
+        current_bytes: u32,
+        requested_bytes: u64,
+        limit_bytes: u32,
+        func_idx: u32,
+    },
 }
 
 impl ContainerTrap {
@@ -69,6 +78,7 @@ impl ContainerTrap {
             Self::IndirectCallUndefined { .. } => 10,
             Self::IndirectCallTypeMismatch { .. } => 11,
             Self::HostTrap { .. } => 12,
+            Self::OutOfMemory { .. } => 13,
         }
     }
 
@@ -87,6 +97,7 @@ impl ContainerTrap {
             Self::IndirectCallUndefined { .. } => "indirect_call_undefined",
             Self::IndirectCallTypeMismatch { .. } => "indirect_call_type_mismatch",
             Self::HostTrap { .. } => "host_trap",
+            Self::OutOfMemory { .. } => "out_of_memory",
         }
     }
 }

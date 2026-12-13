@@ -101,6 +101,7 @@ impl ContainerImage {
     ) -> Result<ContainerInstance, ContainerError> {
         let mut arena = ContainerArena::new(
             self.module.initial_memory_pages,
+            self.module.max_memory_pages,
             self.module.rodata_end,
             &self.module.limits,
             &self.module.globals,
@@ -154,10 +155,10 @@ impl ContainerImage {
         let end = arena_ptr.checked_add(arena_len).ok_or_else(|| {
             ContainerError::Validation("velda_arena_ptr + velda_arena_len overflow".into())
         })?;
-        if end > arena.module_linear_len {
+        if end > arena.current_linear_len {
             return Err(ContainerError::Validation(format!(
                 "guest arena [{arena_ptr}..{end}) exceeds module linear memory {}",
-                arena.module_linear_len
+                arena.current_linear_len
             )));
         }
         if (arena_ptr as u32) < self.module.rodata_end {

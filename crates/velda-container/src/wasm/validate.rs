@@ -246,6 +246,7 @@ pub struct ValidatedModule {
     pub table: Box<[Option<u32>]>,
     pub data: Box<[DataSegment]>,
     pub initial_memory_pages: u32,
+    pub max_memory_pages: u32,
     pub rodata_end: u32,
     pub total_rodata_bytes: u32,
     pub total_wasm_code_bytes: u32,
@@ -316,6 +317,10 @@ fn validate_decoded_with_default(
             limits.max_memory_bytes,
         )));
     }
+    let max_memory_pages = match mem.max_pages {
+        Some(m) => m.min(max_allowed_pages).max(mem.initial_pages),
+        None => max_allowed_pages,
+    };
     let linear_bytes = (mem.initial_pages as usize) * WASM_PAGE_SIZE;
 
     let mut total_data_bytes: usize = 0;
@@ -582,6 +587,7 @@ fn validate_decoded_with_default(
         table: table.into_boxed_slice(),
         data: decoded.data,
         initial_memory_pages: mem.initial_pages,
+        max_memory_pages,
         rodata_end,
         total_rodata_bytes: total_data_bytes as u32,
         total_wasm_code_bytes: total_code_bytes as u32,

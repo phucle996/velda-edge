@@ -5,7 +5,7 @@ pub use codegen::compile_x86_64;
 
 use std::mem::offset_of;
 
-use crate::abi::host::{ContainerHostCtx, HostDispatch};
+use crate::abi::host::{ContainerHostCtx, HostDispatch, HostMemBounds};
 use crate::engine::vm::{
     wasm_f32_max, wasm_f32_min, wasm_f64_max, wasm_f64_min, wasm_i32_trunc_f32_s,
     wasm_i32_trunc_f32_u, wasm_i32_trunc_f64_s, wasm_i32_trunc_f64_u, wasm_i64_trunc_f32_s,
@@ -13,6 +13,7 @@ use crate::engine::vm::{
 };
 use crate::error::ContainerTrap;
 use crate::runtime::arena::ContainerArena;
+use crate::wasm::decode::HostFuncId;
 use crate::wasm::validate::ValidatedModule;
 
 pub(super) const TRAP_OUT_OF_FUEL: u32 = 1;
@@ -27,6 +28,7 @@ pub(super) const TRAP_STACK_OVERFLOW: u32 = 9;
 pub(super) const TRAP_INDIRECT_UNDEF: u32 = 10;
 pub(super) const TRAP_INDIRECT_TYPE: u32 = 11;
 pub(super) const TRAP_HOST: u32 = 12;
+pub(super) const TRAP_OUT_OF_MEMORY: u32 = 13;
 
 #[repr(C)]
 pub(crate) struct NativeExecCtx {
@@ -34,7 +36,11 @@ pub(crate) struct NativeExecCtx {
     guest_rsp: usize,
     mem_base: *mut u8,
     mem_len: u64,
-    writable_len: u64,
+    current_linear_len: u64,
+    max_linear_len: u64,
+    log_buf_off: u64,
+    log_buf_end: u64,
+    ro_tail_end: u64,
     rodata_end: u64,
     vsp: *mut u64,
     lbase: *mut u64,
@@ -61,8 +67,10 @@ pub(crate) struct NativeExecCtx {
 pub(super) const OFF_TRAMPOLINE_RSP: i32 = offset_of!(NativeExecCtx, trampoline_rsp) as i32;
 pub(super) const OFF_GUEST_RSP: i32 = offset_of!(NativeExecCtx, guest_rsp) as i32;
 pub(super) const OFF_MEM_BASE: i32 = offset_of!(NativeExecCtx, mem_base) as i32;
-pub(super) const OFF_MEM_LEN: i32 = offset_of!(NativeExecCtx, mem_len) as i32;
-pub(super) const OFF_WRITABLE_LEN: i32 = offset_of!(NativeExecCtx, writable_len) as i32;
+pub(super) const OFF_CURRENT_LINEAR_LEN: i32 = offset_of!(NativeExecCtx, current_linear_len) as i32;
+pub(super) const OFF_LOG_BUF_OFF: i32 = offset_of!(NativeExecCtx, log_buf_off) as i32;
+pub(super) const OFF_LOG_BUF_END: i32 = offset_of!(NativeExecCtx, log_buf_end) as i32;
+pub(super) const OFF_RO_TAIL_END: i32 = offset_of!(NativeExecCtx, ro_tail_end) as i32;
 pub(super) const OFF_RODATA_END: i32 = offset_of!(NativeExecCtx, rodata_end) as i32;
 pub(super) const OFF_VSP: i32 = offset_of!(NativeExecCtx, vsp) as i32;
 pub(super) const OFF_LBASE: i32 = offset_of!(NativeExecCtx, lbase) as i32;
@@ -158,6 +166,7 @@ pub(super) enum SlowOp {
     MemoryFill = 81,
     MemoryInit = 82,
     DataDrop = 83,
+    MemoryGrow = 84,
 }
 
 fn record_trap_in_ctx(ctx: &mut NativeExecCtx, trap: ContainerTrap) {
@@ -222,6 +231,17 @@ fn record_trap_in_ctx(ctx: &mut NativeExecCtx, trap: ContainerTrap) {
             ctx.trap_kind = TRAP_HOST;
             ctx.trap_arg0 = code as u64;
         }
+        ContainerTrap::OutOfMemory {
+            current_bytes,
+            requested_bytes,
+            func_idx,
+            ..
+        } => {
+            ctx.trap_kind = TRAP_OUT_OF_MEMORY;
+            ctx.trap_func = func_idx;
+            ctx.trap_arg0 = current_bytes as u64;
+            ctx.trap_arg1 = requested_bytes;
+        }
     }
 }
 
@@ -255,10 +275,18 @@ extern "C" fn native_host_trampoline(
     // SAFETY: `ctx.host_ctx` and `ctx.mem_base..mem_len` are valid for the duration of this call.
     let host = unsafe { &mut *ctx.host_ctx };
     let mem = unsafe { std::slice::from_raw_parts_mut(ctx.mem_base, ctx.mem_len as usize) };
-    let ro_end = ctx.rodata_end as u32;
-    let writable_len = ctx.writable_len as usize;
-    match host.dispatch(host_id, mem, ro_end, writable_len, args) {
+    let bounds = HostMemBounds {
+        rodata_end: ctx.rodata_end as u32,
+        current_linear_len: ctx.current_linear_len as usize,
+        log_buf_off: ctx.log_buf_off as usize,
+        ro_tail_end: ctx.ro_tail_end as usize,
+    };
+    match host.dispatch(host_id, mem, bounds, args) {
         Ok(HostDispatch::Return(Some(rv))) => {
+            if host_id == HostFuncId::HeaderGet && rv > 0 {
+                // SAFETY: `ctx.arena_ptr` points to the active `ContainerArena` for this call.
+                unsafe { &mut *ctx.arena_ptr }.mark_dirty_range(args[2] as usize, rv as usize);
+            }
             // SAFETY: Caller has space for 1 return value on the value stack.
             unsafe {
                 *ctx.vsp = (rv as u32) as u64;
@@ -465,13 +493,16 @@ extern "C" fn native_slow_trampoline(
                 let len = pop(&mut vsp) as u32 as usize;
                 let src = pop(&mut vsp) as u32 as u64;
                 let dst = pop(&mut vsp) as u32 as u64;
-                let mem_len = ctx.mem_len;
+                let cur_len = ctx.current_linear_len;
                 let ro_end = ctx.rodata_end;
-                if src + (len as u64) > mem_len {
+                let src_end = src + (len as u64);
+                let src_ok =
+                    src_end <= cur_len || (src >= ctx.log_buf_off && src_end <= ctx.ro_tail_end);
+                if !src_ok {
                     return Err(ContainerTrap::OutOfBoundsMemory {
                         addr: src,
                         width: len as u32,
-                        mem_len: mem_len as u32,
+                        mem_len: cur_len as u32,
                         func_idx,
                     });
                 }
@@ -482,11 +513,14 @@ extern "C" fn native_slow_trampoline(
                         func_idx,
                     });
                 }
-                if dst + (len as u64) > ctx.writable_len {
+                let dst_end = dst + (len as u64);
+                let dst_ok =
+                    dst_end <= cur_len || (dst >= ctx.log_buf_off && dst_end <= ctx.log_buf_end);
+                if !dst_ok {
                     return Err(ContainerTrap::OutOfBoundsMemory {
                         addr: dst,
                         width: len as u32,
-                        mem_len: ctx.writable_len as u32,
+                        mem_len: cur_len as u32,
                         func_idx,
                     });
                 }
@@ -503,6 +537,7 @@ extern "C" fn native_slow_trampoline(
                 let len = pop(&mut vsp) as u32 as usize;
                 let val = pop(&mut vsp) as u8;
                 let dst = pop(&mut vsp) as u32 as u64;
+                let cur_len = ctx.current_linear_len;
                 let ro_end = ctx.rodata_end;
                 if dst < ro_end {
                     return Err(ContainerTrap::ReadOnlyMemoryWrite {
@@ -511,11 +546,14 @@ extern "C" fn native_slow_trampoline(
                         func_idx,
                     });
                 }
-                if dst + (len as u64) > ctx.writable_len {
+                let dst_end = dst + (len as u64);
+                let dst_ok =
+                    dst_end <= cur_len || (dst >= ctx.log_buf_off && dst_end <= ctx.log_buf_end);
+                if !dst_ok {
                     return Err(ContainerTrap::OutOfBoundsMemory {
                         addr: dst,
                         width: len as u32,
-                        mem_len: ctx.writable_len as u32,
+                        mem_len: cur_len as u32,
                         func_idx,
                     });
                 }
@@ -529,6 +567,7 @@ extern "C" fn native_slow_trampoline(
                 let len = pop(&mut vsp) as u32 as usize;
                 let src = pop(&mut vsp) as u32 as usize;
                 let dst = pop(&mut vsp) as u32 as u64;
+                let cur_len = ctx.current_linear_len;
                 let ro_end = ctx.rodata_end;
                 let arena = unsafe { &mut *ctx.arena_ptr };
                 let seg_len = arena
@@ -559,11 +598,14 @@ extern "C" fn native_slow_trampoline(
                         func_idx,
                     });
                 }
-                if dst + (len as u64) > ctx.writable_len {
+                let dst_end = dst + (len as u64);
+                let dst_ok =
+                    dst_end <= cur_len || (dst >= ctx.log_buf_off && dst_end <= ctx.log_buf_end);
+                if !dst_ok {
                     return Err(ContainerTrap::OutOfBoundsMemory {
                         addr: dst,
                         width: len as u32,
-                        mem_len: ctx.writable_len as u32,
+                        mem_len: cur_len as u32,
                         func_idx,
                     });
                 }
@@ -580,6 +622,14 @@ extern "C" fn native_slow_trampoline(
                 if let Some(slot) = arena.passive_data.get_mut(imm as usize) {
                     *slot = None;
                 }
+            }
+            84 => {
+                let delta = pop(&mut vsp) as u32;
+                // SAFETY: `ctx.arena_ptr` uniquely borrows the active `ContainerArena` for this call.
+                let arena = unsafe { &mut *ctx.arena_ptr };
+                let old_pages = arena.grow_memory_pages(delta, func_idx)?;
+                ctx.current_linear_len = arena.current_linear_len as u64;
+                push(&mut vsp, old_pages as u64);
             }
             _ => unreachable!(),
         }
@@ -676,7 +726,11 @@ impl NativeModule {
         let max_slots = arena.value_stack_slots;
         let rodata_end = module.rodata_end as u64;
         let mem_len = arena.linear_len as u64;
-        let writable_len = arena.writable_len as u64;
+        let current_linear_len = arena.current_linear_len as u64;
+        let max_linear_len = arena.max_linear_len as u64;
+        let log_buf_off = arena.log_buf_off as u64;
+        let log_buf_end = arena.log_buf_end as u64;
+        let ro_tail_end = arena.ro_tail_end as u64;
         let mem_base = arena.linear_ptr_mut();
         let stack_base = arena.value_stack_mut().as_mut_ptr();
         // SAFETY: `stack_base` spans `max_slots` u64 elements.
@@ -704,7 +758,11 @@ impl NativeModule {
             guest_rsp: 0,
             mem_base,
             mem_len,
-            writable_len,
+            current_linear_len,
+            max_linear_len,
+            log_buf_off,
+            log_buf_end,
+            ro_tail_end,
             rodata_end,
             vsp: vsp_init,
             lbase: stack_base,
@@ -770,7 +828,11 @@ impl NativeModule {
         let max_slots = arena.value_stack_slots;
         let rodata_end = module.rodata_end as u64;
         let mem_len = arena.linear_len as u64;
-        let writable_len = arena.writable_len as u64;
+        let current_linear_len = arena.current_linear_len as u64;
+        let max_linear_len = arena.max_linear_len as u64;
+        let log_buf_off = arena.log_buf_off as u64;
+        let log_buf_end = arena.log_buf_end as u64;
+        let ro_tail_end = arena.ro_tail_end as u64;
         let mem_base = arena.linear_ptr_mut();
         let guest_rsp = arena.ensure_fiber_stack_top();
         let stack_base = arena.value_stack_mut().as_mut_ptr();
@@ -804,7 +866,11 @@ impl NativeModule {
                 guest_rsp,
                 mem_base,
                 mem_len,
-                writable_len,
+                current_linear_len,
+                max_linear_len,
+                log_buf_off,
+                log_buf_end,
+                ro_tail_end,
                 rodata_end,
                 vsp: vsp_init,
                 lbase: stack_base,
@@ -871,6 +937,7 @@ impl NativeModule {
         state.ctx.fuel = state.ctx.fuel.saturating_add(grant);
         state.ctx.host_ctx = host as *mut ContainerHostCtx;
         state.ctx.arena_ptr = arena as *mut ContainerArena;
+        state.ctx.current_linear_len = arena.current_linear_len as u64;
 
         // SAFETY: `state.ctx.guest_rsp` points to the live suspended frame on `arena.fiber_stack`.
         let resume: extern "C" fn(*mut NativeExecCtx) -> u32 =
@@ -904,7 +971,7 @@ fn decode_trap(ctx: &NativeExecCtx) -> ContainerTrap {
         TRAP_OOB_MEMORY => ContainerTrap::OutOfBoundsMemory {
             addr: ctx.trap_arg0,
             width: ctx.trap_arg1 as u32,
-            mem_len: ctx.mem_len as u32,
+            mem_len: ctx.current_linear_len as u32,
             func_idx: ctx.trap_func,
         },
         TRAP_RODATA_WRITE => ContainerTrap::ReadOnlyMemoryWrite {
@@ -937,6 +1004,12 @@ fn decode_trap(ctx: &NativeExecCtx) -> ContainerTrap {
             func_idx: ctx.trap_func,
         },
         TRAP_INDIRECT_TYPE => ContainerTrap::IndirectCallTypeMismatch {
+            func_idx: ctx.trap_func,
+        },
+        TRAP_OUT_OF_MEMORY => ContainerTrap::OutOfMemory {
+            current_bytes: ctx.trap_arg0 as u32,
+            requested_bytes: ctx.trap_arg1,
+            limit_bytes: ctx.max_linear_len as u32,
             func_idx: ctx.trap_func,
         },
         _ => ContainerTrap::HostTrap {

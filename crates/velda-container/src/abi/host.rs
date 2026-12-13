@@ -28,6 +28,28 @@ pub struct ContainerTelemetry {
     pub trap: Option<ContainerTrap>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct HostMemBounds {
+    pub rodata_end: u32,
+    pub current_linear_len: usize,
+    pub log_buf_off: usize,
+    pub ro_tail_end: usize,
+}
+
+impl HostMemBounds {
+    #[inline(always)]
+    fn readable_slice<'a>(&self, mem: &'a [u8], ptr: u32, len: u32) -> Option<&'a [u8]> {
+        let start = ptr as usize;
+        let end = start.checked_add(len as usize)?;
+        if end <= self.current_linear_len || (start >= self.log_buf_off && end <= self.ro_tail_end)
+        {
+            mem.get(start..end)
+        } else {
+            None
+        }
+    }
+}
+
 pub enum HostDispatch {
     Return(Option<i32>),
     PendingEtp(PendingEtpCall),
@@ -87,8 +109,7 @@ impl ContainerHostCtx {
         &mut self,
         id: HostFuncId,
         mem: &mut [u8],
-        rodata_end: u32,
-        writable_len: usize,
+        bounds: HostMemBounds,
         args: [u32; 5],
     ) -> Result<HostDispatch, ContainerTrap> {
         self.host_calls = self.host_calls.saturating_add(1);
@@ -99,11 +120,7 @@ impl ContainerHostCtx {
                     return Ok(HostDispatch::Return(Some(-2)));
                 }
                 let [name_ptr, name_len, out_ptr, out_cap, _] = args;
-                let n_start = name_ptr as usize;
-                let Some(n_end) = n_start.checked_add(name_len as usize) else {
-                    return Ok(HostDispatch::Return(Some(-3)));
-                };
-                let Some(name_slice) = mem.get(n_start..n_end) else {
+                let Some(name_slice) = bounds.readable_slice(mem, name_ptr, name_len) else {
                     return Ok(HostDispatch::Return(Some(-3)));
                 };
                 let mut name_buf = [0u8; 128];
@@ -124,10 +141,10 @@ impl ContainerHostCtx {
                     return Ok(HostDispatch::Return(Some(-1)));
                 };
                 let copy_len = val.len().min(out_cap as usize);
-                if copy_len > 0 && out_ptr < rodata_end {
+                if copy_len > 0 && out_ptr < bounds.rodata_end {
                     return Err(ContainerTrap::ReadOnlyMemoryWrite {
                         addr: out_ptr,
-                        rodata_end,
+                        rodata_end: bounds.rodata_end,
                         func_idx: u32::MAX,
                     });
                 }
@@ -135,7 +152,7 @@ impl ContainerHostCtx {
                 let Some(o_end) = o_start.checked_add(copy_len) else {
                     return Ok(HostDispatch::Return(Some(-3)));
                 };
-                if o_end > writable_len {
+                if o_end > bounds.current_linear_len {
                     return Ok(HostDispatch::Return(Some(-3)));
                 }
                 let Some(dst) = mem.get_mut(o_start..o_end) else {
@@ -150,16 +167,10 @@ impl ContainerHostCtx {
                     return Ok(HostDispatch::Return(Some(-2)));
                 }
                 let [name_ptr, name_len, val_ptr, val_len, _] = args;
-                let Some(n_end) = (name_ptr as usize).checked_add(name_len as usize) else {
+                let Some(name_slice) = bounds.readable_slice(mem, name_ptr, name_len) else {
                     return Ok(HostDispatch::Return(Some(-3)));
                 };
-                let Some(name_slice) = mem.get(name_ptr as usize..n_end) else {
-                    return Ok(HostDispatch::Return(Some(-3)));
-                };
-                let Some(v_end) = (val_ptr as usize).checked_add(val_len as usize) else {
-                    return Ok(HostDispatch::Return(Some(-3)));
-                };
-                let Some(val_slice) = mem.get(val_ptr as usize..v_end) else {
+                let Some(val_slice) = bounds.readable_slice(mem, val_ptr, val_len) else {
                     return Ok(HostDispatch::Return(Some(-3)));
                 };
                 let Ok(name) = HeaderName::from_bytes(name_slice) else {
@@ -182,10 +193,7 @@ impl ContainerHostCtx {
                     return Ok(HostDispatch::Return(Some(-2)));
                 }
                 let [name_ptr, name_len, _, _, _] = args;
-                let Some(n_end) = (name_ptr as usize).checked_add(name_len as usize) else {
-                    return Ok(HostDispatch::Return(Some(-3)));
-                };
-                let Some(name_slice) = mem.get(name_ptr as usize..n_end) else {
+                let Some(name_slice) = bounds.readable_slice(mem, name_ptr, name_len) else {
                     return Ok(HostDispatch::Return(Some(-3)));
                 };
                 let Ok(name) = HeaderName::from_bytes(name_slice) else {
@@ -213,17 +221,13 @@ impl ContainerHostCtx {
                 if req_len as usize > MAX_ETP_REQUEST_BYTES {
                     return Ok(HostDispatch::Return(Some(ETP_ERR_MALFORMED_REQUEST)));
                 }
-                let r_start = req_ptr as usize;
-                let Some(r_end) = r_start.checked_add(req_len as usize) else {
+                let Some(req_slice) = bounds.readable_slice(mem, req_ptr, req_len) else {
                     return Ok(HostDispatch::Return(Some(ETP_ERR_INVALID_MEMORY)));
                 };
-                let Some(req_slice) = mem.get(r_start..r_end) else {
-                    return Ok(HostDispatch::Return(Some(ETP_ERR_INVALID_MEMORY)));
-                };
-                if out_cap > 0 && out_ptr < rodata_end {
+                if out_cap > 0 && out_ptr < bounds.rodata_end {
                     return Err(ContainerTrap::ReadOnlyMemoryWrite {
                         addr: out_ptr,
-                        rodata_end,
+                        rodata_end: bounds.rodata_end,
                         func_idx: u32::MAX,
                     });
                 }
@@ -231,7 +235,7 @@ impl ContainerHostCtx {
                 let Some(o_end) = o_start.checked_add(out_cap as usize) else {
                     return Ok(HostDispatch::Return(Some(ETP_ERR_INVALID_MEMORY)));
                 };
-                if o_end > writable_len {
+                if o_end > bounds.current_linear_len {
                     return Ok(HostDispatch::Return(Some(ETP_ERR_INVALID_MEMORY)));
                 }
                 self.etp_calls = self.etp_calls.saturating_add(1);

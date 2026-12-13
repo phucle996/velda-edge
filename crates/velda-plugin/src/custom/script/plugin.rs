@@ -197,7 +197,34 @@ impl CustomScriptPlugin {
                 }
             },
         };
-        lease.mark_completed();
+        if let Some(trap) = outcome.telemetry.trap {
+            if let velda_container::ContainerTrap::OutOfMemory {
+                current_bytes,
+                requested_bytes,
+                limit_bytes,
+                func_idx,
+            } = trap
+            {
+                tracing::error!(
+                    plugin = %self.id,
+                    current_bytes,
+                    requested_bytes,
+                    limit_bytes,
+                    func_idx,
+                    fuel_used = outcome.telemetry.fuel_used,
+                    "OOMKilled: script container exceeded max_memory_bytes; evicting instance"
+                );
+            } else {
+                tracing::warn!(
+                    plugin = %self.id,
+                    trap = ?trap,
+                    fuel_used = outcome.telemetry.fuel_used,
+                    "script container trapped; evicting instance"
+                );
+            }
+        } else {
+            lease.mark_completed();
+        }
 
         self.record_outcome_observability(&input, &outcome);
         outcome.action
@@ -335,7 +362,11 @@ impl CustomScriptPlugin {
     ) -> ContainerOutcome {
         let outcome = match self.pool.with_hot_slot(
             || self.image.instantiate_with_env(self.baked_env.as_bytes()),
-            |inst| inst.execute_http(&self.image, input, headers, body, out_status),
+            |inst| {
+                let out = inst.execute_http(&self.image, input, headers, body, out_status);
+                let keep = out.telemetry.trap.is_none();
+                (out, keep)
+            },
         ) {
             Ok(outcome) => outcome,
             Err(_) => ContainerOutcome {
