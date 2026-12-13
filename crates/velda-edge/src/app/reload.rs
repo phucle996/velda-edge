@@ -265,7 +265,7 @@ pub async fn apply_reload(
                     )?;
                     tls_changed = true;
                 }
-                "etp" | "etp.bin" => {
+                "etp" => {
                     config.etps = load_etps(&rdir_stage1)?;
                     etps_changed = true;
                 }
@@ -507,7 +507,6 @@ pub async fn apply_reload(
 mod tests {
     use super::*;
     use crate::runtime::new_shared_runtime;
-    use std::collections::HashMap;
     use tempfile::tempdir;
     use velda_sync::domain::listener::{
         ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
@@ -530,7 +529,6 @@ mod tests {
             },
             application: ListenerApplicationConfig {
                 protocol: "http1".into(),
-                version: None,
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: Default::default(),
@@ -564,10 +562,7 @@ mod tests {
 
         let notif = SyncNotification {
             manifest_revision: Some(42),
-            bin_path: "runtime/listeners.bin".into(),
             changed_domains: vec!["listeners".into(), "tls".into()],
-            domain_revisions: HashMap::new(),
-            domain_bins: HashMap::new(),
         };
 
         let outcome = apply_reload(&shared, runtime_dir, &notif, None)
@@ -657,10 +652,7 @@ mod tests {
         let shared = new_shared_runtime(Runtime::empty());
         let notif1 = SyncNotification {
             manifest_revision: Some(1),
-            bin_path: "runtime/etp.bin".into(),
             changed_domains: vec!["etp".into()],
-            domain_revisions: HashMap::new(),
-            domain_bins: HashMap::new(),
         };
         apply_reload(&shared, runtime_dir, &notif1, None)
             .await
@@ -702,10 +694,7 @@ mod tests {
 
         let notif2 = SyncNotification {
             manifest_revision: Some(2),
-            bin_path: "runtime/etp.bin".into(),
-            changed_domains: vec!["etp.bin".into()],
-            domain_revisions: HashMap::new(),
-            domain_bins: HashMap::new(),
+            changed_domains: vec!["etp".into()],
         };
         let outcome = apply_reload(&shared, runtime_dir, &notif2, None)
             .await

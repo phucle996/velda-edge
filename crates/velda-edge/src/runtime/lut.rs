@@ -120,7 +120,6 @@ mod tests {
                 container: String::new(),
                 etp: String::new(),
                 session_affinity: None,
-                plugins: vec![],
                 phase_plugins: Default::default(),
             },
             RouteConfig {
@@ -136,7 +135,6 @@ mod tests {
                 container: String::new(),
                 etp: String::new(),
                 session_affinity: None,
-                plugins: vec![],
                 phase_plugins: Default::default(),
             },
         ];

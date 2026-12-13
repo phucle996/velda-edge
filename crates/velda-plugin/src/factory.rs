@@ -208,56 +208,6 @@ pub fn instantiate_plugin(
     }
 }
 
-pub fn build_route_plugin_plan(
-    route_id: &str,
-    route_plugin_ids: &[String],
-    arena: &Arc<PluginArena>,
-    route_protocol: ProtocolFamily,
-    _route_streaming: StreamingMode,
-) -> Result<RoutePluginPlan, PluginError> {
-    let mut pre_route_list: Vec<u8> = Vec::new();
-    let mut pre_upstream_list: Vec<u8> = Vec::new();
-    let mut post_response_list: Vec<u8> = Vec::new();
-
-    for plugin_id in route_plugin_ids {
-        let idx = arena
-            .index_of(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.clone()))?;
-        let plugin = &arena.plugins[idx as usize];
-
-        let supported = plugin.supported_protocols();
-        if !supported.supports_family(route_protocol) {
-            return Err(PluginError::ProtocolMismatch {
-                plugin_id: plugin_id.clone(),
-                route_id: route_id.to_string(),
-                route_protocol,
-                supported,
-            });
-        }
-
-        match plugin {
-            LoadedPlugin::PreRoute(_) => pre_route_list.push(idx),
-            LoadedPlugin::PreUpstream(_) | LoadedPlugin::Custom(_) => pre_upstream_list.push(idx),
-            LoadedPlugin::PostResponse(_) => post_response_list.push(idx),
-            LoadedPlugin::Background(_) => {
-                return Err(PluginError::PhaseMismatch {
-                    plugin_id: plugin_id.clone(),
-                    expected: "traffic phase (pre_route, pre_upstream, or post_response)".into(),
-                    actual: "background".into(),
-                });
-            }
-        }
-    }
-
-    finalize_route_plan(
-        route_id,
-        arena,
-        pre_route_list,
-        pre_upstream_list,
-        post_response_list,
-    )
-}
-
 pub fn build_route_plugin_plan_phased(
     route_id: &str,
     pre_route_ids: &[String],
@@ -650,14 +600,11 @@ mod tests {
             .unwrap(),
         );
 
-        let plan = build_route_plugin_plan(
+        let plan = build_route_plugin_plan_phased(
             "route-1",
-            &[
-                "jwt-main".into(),
-                "ip-b".into(),
-                "ip-a".into(),
-                "cors".into(),
-            ],
+            &["ip-b".into(), "ip-a".into()],
+            &["jwt-main".into()],
+            &["cors".into()],
             &arena,
             ProtocolFamily::Http,
             StreamingMode::DISABLED,
@@ -696,17 +643,21 @@ mod tests {
         assert_eq!(bg_spec.plane, TaskPlane::Shadow);
         assert_eq!(bg_spec.weight, 35);
 
-        let missing = build_route_plugin_plan(
+        let missing = build_route_plugin_plan_phased(
             "route-1",
             &["unknown".into()],
+            &[],
+            &[],
             &arena,
             ProtocolFamily::Http,
             StreamingMode::DISABLED,
         );
         assert!(matches!(missing, Err(PluginError::NotFound(_))));
 
-        let mismatch = build_route_plugin_plan(
+        let mismatch = build_route_plugin_plan_phased(
             "route-grpc",
+            &[],
+            &[],
             &["cors".into()],
             &arena,
             ProtocolFamily::Grpc,

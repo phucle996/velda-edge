@@ -9,7 +9,6 @@ fn cfg(id: &str, addr: &str, transport_proto: &str, app_proto: &str) -> Listener
         },
         application: ListenerApplicationConfig {
             protocol: app_proto.into(),
-            version: None,
             streaming: velda_core::StreamingMode::DISABLED,
         },
         tls: Default::default(),
@@ -31,7 +30,7 @@ fn parse_and_validate() {
             "id": "http",
             "address": " 0.0.0.0:80 ",
             "transport": { "protocol": "TCP" },
-            "application": { "protocol": "HTTP1", "version": "1.1", "streaming": [] },
+            "application": { "protocol": "HTTP1", "streaming": [] },
             "tls": { "enabled": false },
             "telemetry_sampling": { "rate": 1.0 },
             "http1": { "max_body_size": 10485760, "max_header_size": 65536, "idle_timeout_ms": 30000 }
@@ -43,7 +42,6 @@ fn parse_and_validate() {
     assert_eq!(listeners[0].address, "0.0.0.0:80");
     assert_eq!(listeners[0].transport.protocol, "tcp");
     assert_eq!(listeners[0].application.protocol, "http1");
-    assert_eq!(listeners[0].application.version.as_deref(), Some("1.1"));
     assert_eq!(
         listeners[0].http1.as_ref().unwrap().max_header_size,
         Some(65536)
@@ -262,23 +260,13 @@ fn alt_svc_validation() {
     let mut listeners = parse_listeners(json.as_bytes()).unwrap();
     validate_listeners(&mut listeners).unwrap();
 
-    let h1_alt = listeners[0]
-        .http1
-        .as_ref()
-        .unwrap()
-        .effective_alt_svc()
-        .unwrap();
+    let h1_alt = listeners[0].http1.as_ref().unwrap().alt_svc.unwrap();
     assert_eq!(
         h1_alt.to_header_value_string(),
         "h3=\":8443\"; ma=3600; persist=1"
     );
 
-    let h2_alt = listeners[0]
-        .http2
-        .as_ref()
-        .unwrap()
-        .effective_alt_svc()
-        .unwrap();
+    let h2_alt = listeners[0].http2.as_ref().unwrap().alt_svc.unwrap();
     assert_eq!(h2_alt.to_header_value_string(), "h3=\":443\"; ma=86400");
 
     let bad_port = r#"{

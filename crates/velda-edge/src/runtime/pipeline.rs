@@ -507,13 +507,8 @@ fn resolve_alt_svc_header(listener: &ListenerConfig) -> Option<http::HeaderValue
     let alt_svc = listener
         .http1
         .as_ref()
-        .and_then(|h1| h1.effective_alt_svc())
-        .or_else(|| {
-            listener
-                .http2
-                .as_ref()
-                .and_then(|h2| h2.effective_alt_svc())
-        })?;
+        .and_then(|h1| h1.alt_svc)
+        .or_else(|| listener.http2.as_ref().and_then(|h2| h2.alt_svc))?;
     let s = alt_svc.to_header_value_string();
     http::HeaderValue::from_str(&s).ok()
 }
@@ -602,7 +597,7 @@ mod tests {
         id: &str,
         transport: &str,
         app: &str,
-        version: Option<&str>,
+        _version: Option<&str>,
         tls: bool,
     ) -> ListenerConfig {
         ListenerConfig {
@@ -613,7 +608,6 @@ mod tests {
             },
             application: ListenerApplicationConfig {
                 protocol: app.into(),
-                version: version.map(String::from),
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: ListenerTlsConfig { enabled: tls },

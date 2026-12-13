@@ -29,7 +29,6 @@ export interface User {
   avatar_etag?: string;
   totp_enabled?: boolean;
   role: string;
-  roles: string[];
   manageable?: boolean;
   permissions: string[];
   enabled: boolean;

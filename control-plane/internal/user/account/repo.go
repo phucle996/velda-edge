@@ -68,20 +68,13 @@ func (r *Repository) GetUserAuthState(ctx context.Context, userID string) (*User
 	if err != nil {
 		return nil, errx.Internal("decrypt user auth state", err)
 	}
-	var secret string
-	if rec.TOTPSecret != "" {
-		secret, err = r.secrets.Open(rec.TOTPSecret)
-		if err != nil {
-			return nil, errx.Internal("decrypt totp secret", err)
-		}
-	}
 	hashes := rec.TOTPRecoveryHashes
 	if hashes == nil {
 		hashes = []string{}
 	}
 	return &UserAuthState{
 		PasswordHash:   rec.PasswordHash,
-		TOTPSecret:     secret,
+		TOTPSecret:     rec.TOTPSecret,
 		TOTPEnabled:    rec.TOTPEnabled,
 		RecoveryHashes: hashes,
 	}, nil
@@ -176,14 +169,13 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error)
 		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
 		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
 		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
-		Roles: []string{}, Permissions: []string{}, Enabled: uRec.Enabled,
+		Permissions: []string{}, Enabled: uRec.Enabled,
 		MustChangePassword: uRec.MustChangePassword, CreatedAt: uCreated, UpdatedAt: uUpdated,
 	}
 	if ro := roles[uRec.RoleID]; ro != nil {
 		lvl := ro.Level
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
-		u.Roles = []string{ro.Name}
 		if len(ro.Permissions) > 0 {
 			u.Permissions = append([]string(nil), ro.Permissions...)
 		}
@@ -280,14 +272,13 @@ func (r *Repository) UpdateProfile(ctx context.Context, userID, firstName, lastN
 		ID: userID, Username: rec.Username, FirstName: rec.FirstName, LastName: rec.LastName,
 		Email: rec.Email, Phone: rec.Phone, Department: rec.Department, Bio: rec.Bio,
 		HasAvatar: rec.AvatarETag != "", AvatarETag: rec.AvatarETag, TOTPEnabled: rec.TOTPEnabled,
-		Roles: []string{}, Permissions: []string{}, Enabled: rec.Enabled,
+		Permissions: []string{}, Enabled: rec.Enabled,
 		MustChangePassword: rec.MustChangePassword, CreatedAt: createdAt, UpdatedAt: updatedAt,
 	}
 	if ro := roles[rec.RoleID]; ro != nil {
 		lvl := ro.Level
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
-		u.Roles = []string{ro.Name}
 		if len(ro.Permissions) > 0 {
 			u.Permissions = append([]string(nil), ro.Permissions...)
 		}

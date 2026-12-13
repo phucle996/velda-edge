@@ -9,7 +9,7 @@ use crate::SyncError;
 
 pub use velda_plugin::PluginConfig;
 
-const CURRENT_COMPILER_VERSION: u32 = 2;
+pub const CURRENT_COMPILER_VERSION: u32 = 2;
 const TAG_PLUGINS: [u8; 8] = *b"PLUGINS\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +150,12 @@ pub fn compile_plugins_to_binary(
 pub fn unpack_plugins_bundle_from_binary(
     bytes: &[u8],
 ) -> Result<(DomainHeader, CompiledPluginsBundle), SyncError> {
-    unpack_vlda_artifact("plugins", TAG_PLUGINS, None, bytes)
+    unpack_vlda_artifact(
+        "plugins",
+        TAG_PLUGINS,
+        Some(CURRENT_COMPILER_VERSION),
+        bytes,
+    )
 }
 
 pub fn unpack_plugins_from_binary(

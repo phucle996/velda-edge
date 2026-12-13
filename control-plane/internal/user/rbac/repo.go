@@ -52,7 +52,7 @@ func (r *Repository) CreateUser(ctx context.Context, id, username, passHash stri
 		return nil, errx.Internal("insert user", err)
 	}
 	u := user.User{
-		ID: id, Username: rec.Username, Roles: []string{},
+		ID: id, Username: rec.Username,
 		Enabled: rec.Enabled, MustChangePassword: rec.MustChangePassword,
 		CreatedAt: createdAt, UpdatedAt: updatedAt,
 	}
@@ -60,7 +60,6 @@ func (r *Repository) CreateUser(ctx context.Context, id, username, passHash stri
 		lvl := ro.Level
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
-		u.Roles = []string{ro.Name}
 	}
 	return &u, nil
 }
@@ -124,14 +123,13 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error)
 		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
 		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
 		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
-		Roles: []string{}, Enabled: uRec.Enabled, MustChangePassword: uRec.MustChangePassword,
+		Enabled: uRec.Enabled, MustChangePassword: uRec.MustChangePassword,
 		CreatedAt: uCreated, UpdatedAt: uUpdated,
 	}
 	if ro := roles[uRec.RoleID]; ro != nil {
 		lvl := ro.Level
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
-		u.Roles = []string{ro.Name}
 		u.Permissions = ro.Permissions
 	}
 	return &u, nil
@@ -195,14 +193,13 @@ func (r *Repository) ListUsers(ctx context.Context) ([]user.User, error) {
 			ID: ru.id, Username: ru.rec.Username, FirstName: ru.rec.FirstName, LastName: ru.rec.LastName,
 			Email: ru.rec.Email, Phone: ru.rec.Phone, Department: ru.rec.Department, Bio: ru.rec.Bio,
 			HasAvatar: ru.rec.AvatarETag != "", AvatarETag: ru.rec.AvatarETag, TOTPEnabled: ru.rec.TOTPEnabled,
-			Roles: []string{}, Enabled: ru.rec.Enabled, MustChangePassword: ru.rec.MustChangePassword,
+			Enabled: ru.rec.Enabled, MustChangePassword: ru.rec.MustChangePassword,
 			CreatedAt: ru.createdAt, UpdatedAt: ru.updatedAt,
 		}
 		if ro := roles[ru.rec.RoleID]; ro != nil {
 			lvl := ro.Level
 			u.Role = ro.Name
 			u.RoleLevel = &lvl
-			u.Roles = []string{ro.Name}
 			u.Permissions = ro.Permissions
 		}
 		out = append(out, u)
@@ -320,14 +317,13 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, roleSet bool, ne
 		ID: id, Username: rec.Username, FirstName: rec.FirstName, LastName: rec.LastName,
 		Email: rec.Email, Phone: rec.Phone, Department: rec.Department, Bio: rec.Bio,
 		HasAvatar: rec.AvatarETag != "", AvatarETag: rec.AvatarETag, TOTPEnabled: rec.TOTPEnabled,
-		Roles: []string{}, Enabled: rec.Enabled, MustChangePassword: rec.MustChangePassword,
+		Enabled: rec.Enabled, MustChangePassword: rec.MustChangePassword,
 		CreatedAt: createdAt, UpdatedAt: updatedAt,
 	}
 	if ro := roles[rec.RoleID]; ro != nil {
 		lvl := ro.Level
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
-		u.Roles = []string{ro.Name}
 		u.Permissions = ro.Permissions
 	}
 	return &u, nil

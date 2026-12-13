@@ -405,9 +405,6 @@ func (r *Repository) List(ctx context.Context, q ListQuery) ([]Entry, int64, err
 				var ms float64
 				if us > 0 {
 					ms = float64(us) / 1000.0
-				} else if w.D > 0 {
-					us = w.D * 1000
-					ms = float64(w.D)
 				}
 				out = append(out, Entry{
 					ID:         (batchID << 12) | int64(i&0xfff),

@@ -230,11 +230,11 @@ func filterExportPRDiff(actor user.Actor, raw json.RawMessage, owners map[string
 			}
 		}
 	}
-	if curRaw, ok := ds["current_json"]; ok {
-		ds["current_json"] = filterDomainsJSONETPs(actor, curRaw, owners)
+	if curRaw, ok := ds["current_domains_json"]; ok {
+		ds["current_domains_json"] = filterDomainsJSONETPs(actor, curRaw, owners)
 	}
-	if propRaw, ok := ds["proposed_json"]; ok {
-		ds["proposed_json"] = filterDomainsJSONETPs(actor, propRaw, owners)
+	if propRaw, ok := ds["proposed_domains_json"]; ok {
+		ds["proposed_domains_json"] = filterDomainsJSONETPs(actor, propRaw, owners)
 	}
 	out, err := json.Marshal(ds)
 	if err != nil {

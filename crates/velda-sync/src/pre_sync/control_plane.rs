@@ -805,7 +805,7 @@ mod tests {
 
         let server_cfg = ServerTlsConfig::build(&[ServerTlsConfig {
             sni: vec!["localhost".to_string()],
-            versions: vec!["1.3".to_string()],
+            versions: vec!["tls1.3".to_string()],
             alpn: vec!["http/1.1".to_string()],
             cert_pem: srv_cert.pem(),
             key_pem: srv_key.serialize_pem(),

@@ -11,7 +11,7 @@ pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-const CURRENT_COMPILER_VERSION: u32 = 2;
+pub const CURRENT_COMPILER_VERSION: u32 = 2;
 const TAG_TLS: [u8; 8] = *b"TLS\0\0\0\0\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +82,7 @@ pub fn parse_tls(payload: &[u8]) -> Result<Vec<TlsConfig>, SyncError> {
 }
 
 pub(crate) fn is_supported_tls_version(v: &str) -> bool {
-    matches!(v, "tls1.2" | "tls1.3" | "tlsv1.2" | "tlsv1.3")
+    matches!(v, "tls1.2" | "tls1.3")
 }
 
 fn is_valid_domain_sni(s: &str) -> bool {
@@ -291,7 +291,7 @@ pub fn compile_tls_to_binary(
 
 pub fn unpack_tls_from_binary(bytes: &[u8]) -> Result<(DomainHeader, Vec<TlsConfig>), SyncError> {
     let (header, tls): (DomainHeader, Vec<TlsConfig>) =
-        unpack_vlda_artifact("tls", TAG_TLS, None, bytes)?;
+        unpack_vlda_artifact("tls", TAG_TLS, Some(CURRENT_COMPILER_VERSION), bytes)?;
     validate_tls_invariants(&tls)?;
     Ok((header, tls))
 }

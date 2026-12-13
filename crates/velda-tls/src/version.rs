@@ -61,15 +61,9 @@ pub fn resolve_protocol_versions(
 
     for v in versions {
         let trimmed = v.trim();
-        if trimmed.eq_ignore_ascii_case("tls1.2")
-            || trimmed.eq_ignore_ascii_case("tls12")
-            || trimmed == "1.2"
-        {
+        if trimmed.eq_ignore_ascii_case("tls1.2") {
             has_tls12 = true;
-        } else if trimmed.eq_ignore_ascii_case("tls1.3")
-            || trimmed.eq_ignore_ascii_case("tls13")
-            || trimmed == "1.3"
-        {
+        } else if trimmed.eq_ignore_ascii_case("tls1.3") {
             has_tls13 = true;
         } else {
             return Err(TlsError::UnsupportedProtocolVersion(

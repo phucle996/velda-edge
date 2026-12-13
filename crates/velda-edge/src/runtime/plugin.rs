@@ -5,8 +5,8 @@ use rustc_hash::{FxHashMap, FxHasher};
 use velda_core::{ProtocolFamily, StreamingMode};
 use velda_plugin::{
     BackgroundPhasePlan, LoadedPlugin, MAX_GATEWAY_PLUGINS, MAX_PHASE_PLUGINS, PluginArena,
-    RoutePluginPlan, TaskKind, TaskPlan, build_route_plugin_plan, build_route_plugin_plan_phased,
-    build_task_plan, instantiate_plugin, wire_plugin_etps,
+    RoutePluginPlan, TaskKind, TaskPlan, build_route_plugin_plan_phased, build_task_plan,
+    instantiate_plugin, wire_plugin_etps,
 };
 use velda_sync::domain::listener::ListenerConfig;
 use velda_sync::domain::plugin::PluginConfig;
@@ -194,7 +194,7 @@ pub fn build_plugin_table(
     let mut route_plans = Vec::with_capacity(routes.len());
 
     for route in routes {
-        if route.plugins.is_empty() && route.phase_plugins.is_empty() {
+        if route.phase_plugins.is_empty() {
             route_plans.push(Arc::clone(&empty_plan));
             continue;
         }
@@ -209,25 +209,15 @@ pub fn build_plugin_table(
             (ProtocolFamily::Http, StreamingMode::DISABLED)
         };
 
-        let plan = if !route.phase_plugins.is_empty() {
-            build_route_plugin_plan_phased(
-                &route.id,
-                &route.phase_plugins.pre_route,
-                &route.phase_plugins.pre_upstream,
-                &route.phase_plugins.post_response,
-                &arena,
-                protocol_family,
-                streaming_mode,
-            )
-        } else {
-            build_route_plugin_plan(
-                &route.id,
-                &route.plugins,
-                &arena,
-                protocol_family,
-                streaming_mode,
-            )
-        }
+        let plan = build_route_plugin_plan_phased(
+            &route.id,
+            &route.phase_plugins.pre_route,
+            &route.phase_plugins.pre_upstream,
+            &route.phase_plugins.post_response,
+            &arena,
+            protocol_family,
+            streaming_mode,
+        )
         .map_err(|e| EdgeError::InvalidConfig {
             detail: format!("Failed to build plugin plan for route '{}': {e}", route.id),
         })?;
@@ -327,7 +317,6 @@ mod tests {
             },
             application: ListenerApplicationConfig {
                 protocol: "http1".into(),
-                version: None,
                 streaming: StreamingMode::DISABLED,
             },
             tls: Default::default(),
@@ -401,12 +390,11 @@ mod tests {
                 container: String::new(),
                 etp: String::new(),
                 session_affinity: None,
-                plugins: vec![
-                    "ip-orders".into(),
-                    "canary-orders".into(),
-                    "cors-orders".into(),
-                ],
-                phase_plugins: Default::default(),
+                phase_plugins: velda_sync::domain::route::RoutePhasePlugins {
+                    pre_route: vec!["ip-orders".into()],
+                    pre_upstream: vec!["canary-orders".into()],
+                    post_response: vec!["cors-orders".into()],
+                },
             },
             RouteConfig {
                 id: "payments".into(),
@@ -421,8 +409,11 @@ mod tests {
                 container: String::new(),
                 etp: String::new(),
                 session_affinity: None,
-                plugins: vec!["ip-payments".into(), "canary-payments".into()],
-                phase_plugins: Default::default(),
+                phase_plugins: velda_sync::domain::route::RoutePhasePlugins {
+                    pre_route: vec!["ip-payments".into()],
+                    pre_upstream: vec!["canary-payments".into()],
+                    post_response: vec![],
+                },
             },
         ];
 

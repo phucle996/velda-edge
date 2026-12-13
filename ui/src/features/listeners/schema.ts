@@ -277,9 +277,7 @@ export function createDefaultListenerForm(): ListenerFormState {
 export function hydrateListenerForm(item: Listener): ListenerFormState {
   const rate = item.telemetry_sampling?.rate;
   const pc = (item.protocol_config ?? {}) as Record<string, unknown>;
-  const rawProto = item.application_protocol as string;
-  const appProto: AppProto =
-    rawProto === 'grpc' || rawProto === 'raw' || rawProto === 'etp' ? rawProto : 'http';
+  const appProto: AppProto = item.application_protocol;
   return {
     id: item.id,
     address: item.address,

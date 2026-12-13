@@ -108,21 +108,10 @@ impl OtlpEtpConfig {
             headers.push((kt.to_string(), v.to_string()));
             Ok(())
         };
-        if let Some(hdr_val) = obj.get("headers") {
-            if let Some(map) = hdr_val.as_object() {
-                for (k, v) in map {
-                    if let Some(vs) = v.as_str() {
-                        push_header(k, vs)?;
-                    }
-                }
-            } else if let Some(arr) = hdr_val.as_array() {
-                for item in arr {
-                    if let Some(pair) = item.as_array()
-                        && pair.len() == 2
-                        && let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str())
-                    {
-                        push_header(k, v)?;
-                    }
+        if let Some(map) = obj.get("headers").and_then(|v| v.as_object()) {
+            for (k, v) in map {
+                if let Some(vs) = v.as_str() {
+                    push_header(k, vs)?;
                 }
             }
         }

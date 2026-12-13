@@ -72,7 +72,7 @@ export function resolveRouteProtocol(route: Route, listener?: Listener): RoutePr
   if (route.kind === 'l4') {
     return route.match?.protocol === 'udp' ? 'udp' : 'tcp';
   }
-  return route.match?.protocol === 'grpc' ? 'grpc' : 'http';
+  return 'http';
 }
 
 export function protocolToKind(proto: RouteProtocol): RouteKind {

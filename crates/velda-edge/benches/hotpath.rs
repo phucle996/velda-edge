@@ -28,7 +28,6 @@ fn make_listeners(count: usize) -> Vec<ListenerConfig> {
                 },
                 application: ListenerApplicationConfig {
                     protocol: app.into(),
-                    version: None,
                     streaming: StreamingMode::DISABLED,
                 },
                 tls: ListenerTlsConfig {

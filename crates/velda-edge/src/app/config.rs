@@ -52,32 +52,8 @@ pub fn load_listeners(runtime_dir: &Path) -> Result<Vec<ListenerConfig>, EdgeErr
         return Ok(Vec::new());
     }
     let bytes = std::fs::read(&path)?;
-    match listener::unpack_listeners_from_binary(&bytes) {
-        Ok((_header, listeners)) => Ok(listeners),
-        Err(unpack_err) => {
-            if let Some(json_path) = runtime_dir
-                .parent()
-                .map(|p| p.join("config").join("listeners.json"))
-                .filter(|p| p.exists())
-                && let Ok(json_bytes) = std::fs::read(&json_path)
-                && let Ok(mut listeners) = listener::parse_listeners(&json_bytes)
-            {
-                tracing::warn!(
-                    error = %unpack_err,
-                    json = %json_path.display(),
-                    "listeners.bin incompatible with current compiler version; recovered from LKG listeners.json"
-                );
-                for l in &mut listeners {
-                    l.id = l.id.trim().to_string();
-                    l.address = l.address.trim().to_string();
-                    l.transport.protocol = l.transport.protocol.trim().to_ascii_lowercase();
-                    l.application.protocol = l.application.protocol.trim().to_ascii_lowercase();
-                }
-                return Ok(listeners);
-            }
-            Err(unpack_err.into())
-        }
-    }
+    let (_header, listeners) = listener::unpack_listeners_from_binary(&bytes)?;
+    Ok(listeners)
 }
 
 pub(crate) fn load_routes(runtime_dir: &Path) -> Result<Vec<RouteConfig>, EdgeError> {

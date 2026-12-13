@@ -3,7 +3,6 @@ CREATE TABLE IF NOT EXISTS listeners (
     address                 TEXT NOT NULL,
     transport_protocol      TEXT NOT NULL DEFAULT 'tcp',
     application_protocol    TEXT NOT NULL DEFAULT 'http',
-    application_version     TEXT,
     streaming_json          JSONB NOT NULL DEFAULT '[]'::jsonb,
     tls_enabled             BOOLEAN NOT NULL DEFAULT FALSE,
     telemetry_sampling_json JSONB,
@@ -133,7 +132,6 @@ CREATE INDEX IF NOT EXISTS idx_releases_active ON releases (is_active);
 CREATE TABLE IF NOT EXISTS plugin_artifacts (
     sha256                TEXT PRIMARY KEY,
     wasm_zstd             BYTEA NOT NULL,
-    source_zstd           BYTEA,
     language              TEXT NOT NULL,
     meta_json             JSONB NOT NULL,
     raw_size_bytes        BIGINT NOT NULL,
@@ -300,21 +298,6 @@ CREATE TABLE IF NOT EXISTS discussion_comments (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_discussion_comments_disc ON discussion_comments (discussion_id, id ASC);
-
-CREATE TABLE IF NOT EXISTS audit_logs (
-    id          BIGSERIAL PRIMARY KEY,
-    request_id  TEXT NOT NULL DEFAULT '',
-    actor_id    TEXT NOT NULL DEFAULT '',
-    actor_name  TEXT NOT NULL DEFAULT '',
-    method      TEXT NOT NULL,
-    path        TEXT NOT NULL,
-    status_code INT NOT NULL,
-    remote_ip   TEXT NOT NULL DEFAULT '',
-    duration_ms BIGINT NOT NULL DEFAULT 0,
-    detail      TEXT NOT NULL DEFAULT '',
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (created_at DESC);
 
 CREATE TABLE IF NOT EXISTS audit_log_batches (
     id           BIGSERIAL PRIMARY KEY,

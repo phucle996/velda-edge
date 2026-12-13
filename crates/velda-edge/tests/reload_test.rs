@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -28,7 +27,6 @@ async fn uds_hot_reload() {
         },
         application: ListenerApplicationConfig {
             protocol: "http1".into(),
-            version: None,
             streaming: velda_sync::StreamingMode::DISABLED,
         },
         tls: Default::default(),
@@ -76,7 +74,6 @@ async fn uds_hot_reload() {
             },
             application: ListenerApplicationConfig {
                 protocol: "http1".into(),
-                version: None,
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: Default::default(),
@@ -97,7 +94,6 @@ async fn uds_hot_reload() {
             },
             application: ListenerApplicationConfig {
                 protocol: "raw".into(),
-                version: None,
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: Default::default(),
@@ -114,10 +110,7 @@ async fn uds_hot_reload() {
 
     let notif = SyncNotification {
         manifest_revision: Some(2),
-        bin_path: "runtime/listeners.bin".into(),
         changed_domains: vec!["listeners".into()],
-        domain_revisions: HashMap::new(),
-        domain_bins: HashMap::new(),
     };
 
     send_notification(&socket_path, &notif).await.unwrap();

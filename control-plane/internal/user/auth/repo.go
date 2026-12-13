@@ -337,14 +337,13 @@ func (r *Repository) FindUserByUsername(ctx context.Context, username string) (*
 		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
 		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
 		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
-		Roles: []string{}, Permissions: []string{}, Enabled: uRec.Enabled,
+		Permissions: []string{}, Enabled: uRec.Enabled,
 		MustChangePassword: uRec.MustChangePassword, CreatedAt: uCreated, UpdatedAt: uUpdated,
 	}
 	if ro := roles[uRec.RoleID]; ro != nil {
 		lvl := ro.Level
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
-		u.Roles = []string{ro.Name}
 		if len(ro.Permissions) > 0 {
 			u.Permissions = append([]string(nil), ro.Permissions...)
 		}
@@ -411,14 +410,13 @@ func (r *Repository) GetUserByID(ctx context.Context, id string) (*user.User, er
 		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
 		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
 		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
-		Roles: []string{}, Permissions: []string{}, Enabled: uRec.Enabled,
+		Permissions: []string{}, Enabled: uRec.Enabled,
 		MustChangePassword: uRec.MustChangePassword, CreatedAt: uCreated, UpdatedAt: uUpdated,
 	}
 	if ro := roles[uRec.RoleID]; ro != nil {
 		lvl := ro.Level
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
-		u.Roles = []string{ro.Name}
 		if len(ro.Permissions) > 0 {
 			u.Permissions = append([]string(nil), ro.Permissions...)
 		}
@@ -511,14 +509,13 @@ func (r *Repository) GetSessionUser(ctx context.Context, tokenHash string) (*use
 		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
 		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
 		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
-		Roles: []string{}, Permissions: []string{}, Enabled: uRec.Enabled,
+		Permissions: []string{}, Enabled: uRec.Enabled,
 		MustChangePassword: uRec.MustChangePassword, CreatedAt: uCreated, UpdatedAt: uUpdated,
 	}
 	if ro := roles[uRec.RoleID]; ro != nil {
 		lvl := ro.Level
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
-		u.Roles = []string{ro.Name}
 		if len(ro.Permissions) > 0 {
 			u.Permissions = append([]string(nil), ro.Permissions...)
 		}
@@ -556,17 +553,11 @@ func (r *Repository) GetTOTPState(ctx context.Context, userID string) (secret st
 	if err != nil {
 		return "", false, nil, errx.Internal("decrypt totp state", err)
 	}
-	if rec.TOTPSecret != "" {
-		secret, err = r.secrets.Open(rec.TOTPSecret)
-		if err != nil {
-			return "", false, nil, errx.Internal("decrypt totp secret", err)
-		}
-	}
 	hashes := rec.TOTPRecoveryHashes
 	if hashes == nil {
 		hashes = []string{}
 	}
-	return secret, rec.TOTPEnabled, hashes, nil
+	return rec.TOTPSecret, rec.TOTPEnabled, hashes, nil
 }
 
 func (r *Repository) UpdateTOTPRecoveryHashes(ctx context.Context, userID string, recoveryHashes []string) error {
@@ -690,13 +681,7 @@ func (r *Repository) GetOIDCProviderBySlug(ctx context.Context, slug string) (*u
 	if err != nil {
 		return nil, "", errx.Internal("decrypt oidc provider", err)
 	}
-	var clientSecret string
-	if rec.ClientSecret != "" {
-		clientSecret, err = r.secrets.Open(rec.ClientSecret)
-		if err != nil {
-			return nil, "", errx.Internal("decrypt oidc provider secret", err)
-		}
-	}
+	clientSecret := rec.ClientSecret
 	p := &user.OIDCProvider{
 		ID:              id,
 		Slug:            rec.Slug,
@@ -841,14 +826,13 @@ func (r *Repository) FindUserByIdentity(ctx context.Context, providerID, subject
 		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
 		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
 		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
-		Roles: []string{}, Permissions: []string{}, Enabled: uRec.Enabled,
+		Permissions: []string{}, Enabled: uRec.Enabled,
 		MustChangePassword: uRec.MustChangePassword, CreatedAt: uCreated, UpdatedAt: uUpdated,
 	}
 	if ro := roles[uRec.RoleID]; ro != nil {
 		lvl := ro.Level
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
-		u.Roles = []string{ro.Name}
 		if len(ro.Permissions) > 0 {
 			u.Permissions = append([]string(nil), ro.Permissions...)
 		}

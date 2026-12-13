@@ -61,7 +61,6 @@ type wireEntry struct {
 	P string `json:"p"`
 	S int    `json:"s"`
 	C string `json:"c,omitempty"`
-	D int64  `json:"d,omitempty"`
 	U int64  `json:"u,omitempty"`
 	X string `json:"x,omitempty"`
 }

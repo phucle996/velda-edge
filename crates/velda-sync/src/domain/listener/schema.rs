@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub use super::super::DomainHeader;
 
-pub(super) const CURRENT_COMPILER_VERSION: u32 = 2;
+pub const CURRENT_COMPILER_VERSION: u32 = 3;
 pub(super) const TAG_LISTENERS: [u8; 8] = *b"LISTENER";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -19,8 +19,6 @@ pub struct ListenerTransportConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenerApplicationConfig {
     pub protocol: String,
-    #[serde(default)]
-    pub version: Option<String>,
     pub streaming: velda_core::StreamingMode,
 }
 
@@ -44,15 +42,6 @@ pub struct Http1ListenerConfig {
     pub shrink_threshold: Option<usize>,
     #[serde(default)]
     pub alt_svc: Option<AltSvcConfig>,
-    #[serde(default)]
-    pub alt_svc_port: Option<u16>,
-}
-
-impl Http1ListenerConfig {
-    pub fn effective_alt_svc(&self) -> Option<AltSvcConfig> {
-        self.alt_svc
-            .or_else(|| self.alt_svc_port.map(AltSvcConfig::new))
-    }
 }
 
 const fn default_alt_svc_max_age() -> u32 {
@@ -69,14 +58,6 @@ pub struct AltSvcConfig {
 }
 
 impl AltSvcConfig {
-    pub const fn new(port: u16) -> Self {
-        Self {
-            port,
-            max_age: 86400,
-            persist: false,
-        }
-    }
-
     pub fn to_header_value_string(&self) -> String {
         if self.persist {
             format!("h3=\":{}\"; ma={}; persist=1", self.port, self.max_age)
@@ -118,15 +99,6 @@ pub struct Http2ListenerConfig {
     pub max_connection_duration_secs: Option<u32>,
     #[serde(default)]
     pub alt_svc: Option<AltSvcConfig>,
-    #[serde(default)]
-    pub alt_svc_port: Option<u16>,
-}
-
-impl Http2ListenerConfig {
-    pub fn effective_alt_svc(&self) -> Option<AltSvcConfig> {
-        self.alt_svc
-            .or_else(|| self.alt_svc_port.map(AltSvcConfig::new))
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

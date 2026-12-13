@@ -128,39 +128,3 @@ async fn bootstrap_metrics_exporter() {
     let res = supervisor_task.await.unwrap();
     assert!(res.is_ok());
 }
-
-#[test]
-fn lkg_json_fallback() {
-    let tmp = tempdir().unwrap();
-    let storage_dir = tmp.path();
-    let runtime_dir = storage_dir.join("runtime");
-    let config_dir = storage_dir.join("config");
-    fs::create_dir_all(&runtime_dir).unwrap();
-    fs::create_dir_all(&config_dir).unwrap();
-
-    let json = r#"{
-        "schema_version": 1,
-        "listeners": [{
-            "id": "web-lkg",
-            "address": "127.0.0.1:61555",
-            "transport": { "protocol": "tcp" },
-            "application": { "protocol": "http1", "streaming": [] },
-            "tls": { "enabled": false },
-            "telemetry_sampling": { "rate": 0.01 }
-        }]
-    }"#;
-    fs::write(config_dir.join("listeners.json"), json).unwrap();
-
-    let listeners = velda_sync::domain::listener::parse_listeners(json.as_bytes()).unwrap();
-    let mut bin =
-        velda_sync::domain::listener::compile_listeners_to_binary(&listeners, 1, [0u8; 32])
-            .unwrap();
-    bin[8..12].copy_from_slice(&1u32.to_le_bytes());
-    fs::write(runtime_dir.join("listeners.bin"), &bin).unwrap();
-
-    let loaded = velda_edge::app::config::load_listeners(&runtime_dir)
-        .expect("Must recover from config/listeners.json when binary compiler_version mismatches");
-    assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].id, "web-lkg");
-    assert_eq!(loaded[0].telemetry_sampling.unwrap().rate, 0.01);
-}

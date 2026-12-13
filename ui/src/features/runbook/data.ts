@@ -170,7 +170,7 @@ export const INCIDENT_PLAYBOOKS: PlaybookItem[] = [
       'Rollback atomically publishes a new monotonic revision with the previous snapshot AND restores the Working Draft tables so draft matches live.',
       'All velda-sync nodes detect the new X-Velda-Config-Hash on the next poll (≤ poll_interval_ms) and hot-reload velda-edge with zero dropped connections.',
     ],
-    command: 'curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/releases/42/rollback',
+    command: 'curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" https://cp.internal:8080/api/v1/releases/42/rollback',
   },
   {
     id: 'cp-offline',
@@ -209,7 +209,7 @@ export const INCIDENT_PLAYBOOKS: PlaybookItem[] = [
       'Click "Rebase on rev #N" to recompute the diff against the latest active release.',
       'Review the updated Spec Diff, approve if required, and click Merge & Publish Release.',
     ],
-    command: 'curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/changes/prs/$PR_ID/rebase',
+    command: 'curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" https://cp.internal:8080/api/v1/changes/prs/$PR_ID/rebase',
   },
   {
     id: 'tls-expiry',

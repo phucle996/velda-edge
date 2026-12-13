@@ -73,7 +73,7 @@ func buildMinimalTestWasm() []byte {
 func TestValidateContainerConfig(t *testing.T) {
 	req := UpsertRequest{
 		ArtifactSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		Config:         json.RawMessage(`{"env":{"API_MODE":"prod"},"max_request_body_bytes":16384}`),
+		Config:         json.RawMessage(`{"env":{"API_MODE":"prod"}}`),
 	}
 	if err := ValidateAndNormalize("hello-worker", &req); err != nil {
 		t.Fatalf("ValidateAndNormalize: %v", err)

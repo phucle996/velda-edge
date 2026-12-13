@@ -3,7 +3,6 @@ CREATE TABLE IF NOT EXISTS listeners (
     address                 TEXT NOT NULL,
     transport_protocol      TEXT NOT NULL DEFAULT 'tcp',
     application_protocol    TEXT NOT NULL DEFAULT 'http',
-    application_version     TEXT,
     streaming_json          TEXT NOT NULL DEFAULT '[]',
     tls_enabled             INTEGER NOT NULL DEFAULT 0,
     telemetry_sampling_json TEXT,
@@ -133,7 +132,6 @@ CREATE INDEX IF NOT EXISTS idx_releases_active ON releases (is_active);
 CREATE TABLE IF NOT EXISTS plugin_artifacts (
     sha256                TEXT PRIMARY KEY,
     wasm_zstd             BLOB NOT NULL,
-    source_zstd           BLOB,
     language              TEXT NOT NULL,
     meta_json             TEXT NOT NULL,
     raw_size_bytes        INTEGER NOT NULL,
@@ -288,21 +286,6 @@ CREATE TABLE IF NOT EXISTS discussion_comments (
     created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_discussion_comments_disc ON discussion_comments (discussion_id, id ASC);
-
-CREATE TABLE IF NOT EXISTS audit_logs (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    request_id  TEXT NOT NULL DEFAULT '',
-    actor_id    TEXT NOT NULL DEFAULT '',
-    actor_name  TEXT NOT NULL DEFAULT '',
-    method      TEXT NOT NULL,
-    path        TEXT NOT NULL,
-    status_code INTEGER NOT NULL,
-    remote_ip   TEXT NOT NULL DEFAULT '',
-    duration_ms INTEGER NOT NULL DEFAULT 0,
-    detail      TEXT NOT NULL DEFAULT '',
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
-CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (created_at DESC);
 
 CREATE TABLE IF NOT EXISTS audit_log_batches (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,

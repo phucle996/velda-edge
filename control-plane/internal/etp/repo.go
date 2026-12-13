@@ -68,61 +68,6 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 	return out, total, nil
 }
 
-func (r *Repository) GetByConnectionKey(ctx context.Context, connectionKey string) (*ETP, error) {
-	key := strings.TrimSpace(connectionKey)
-	if key == "" {
-		return nil, errx.NotFound("etp", connectionKey)
-	}
-	var e ETP
-	var poolRaw, tlsRaw, setRaw json.RawMessage
-	err := r.store.QueryRow(ctx, `
-		SELECT id, kind, security, pool_json, tls_json, settings_json,
-		       connection_key, connection_secret, owner_id, owner_level, enabled, version, created_at, updated_at
-		FROM etps
-		WHERE connection_key = ?
-	`, key).Scan(
-		&e.ID, &e.Kind, &e.Security, db.ScanJSON(&poolRaw), db.ScanJSON(&tlsRaw), db.ScanJSON(&setRaw),
-		&e.ConnectionKey, &e.ConnectionSecret, &e.OwnerID, &e.OwnerLevel, &e.Enabled, &e.Version,
-		db.ScanTime(&e.CreatedAt), db.ScanTime(&e.UpdatedAt),
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errx.NotFound("etp", connectionKey)
-	}
-	if err != nil {
-		return nil, errx.Internal("get etp by connection_key", err)
-	}
-	e.Pool = poolRaw
-	if len(tlsRaw) > 0 {
-		e.TLS = tlsRaw
-	}
-	e.Settings = setRaw
-	return &e, nil
-}
-
-func (r *Repository) EnsureCredentials(ctx context.Context, id string, dpSealer *secretbox.DPSealer, secrets *secretbox.Box) (string, string, error) {
-	var curKey, curSecret string
-	err := r.store.QueryRow(ctx, `SELECT connection_key, connection_secret FROM etps WHERE id = ?`, id).Scan(&curKey, &curSecret)
-	if err != nil {
-		return "", "", err
-	}
-	if strings.TrimSpace(curKey) != "" && strings.TrimSpace(curSecret) != "" {
-		return curKey, curSecret, nil
-	}
-	newKey, newSecret, err := secretbox.GenerateETPCredentials()
-	if err != nil {
-		return "", "", err
-	}
-	storedSecret, err := secretbox.SealDPString(dpSealer, secrets, newSecret, "", secretbox.AADETP(id))
-	if err != nil {
-		return "", "", err
-	}
-	_, _ = r.store.Exec(ctx, `
-		UPDATE etps SET connection_key = ?, connection_secret = ?, updated_at = ?
-		WHERE id = ? AND (connection_key = '' OR connection_secret = '')
-	`, newKey, storedSecret, r.store.NowArg(), id)
-	return newKey, storedSecret, nil
-}
-
 func (r *Repository) RotateCredentials(ctx context.Context, actor user.Actor, id string, dpSealer *secretbox.DPSealer, secrets *secretbox.Box) (string, string, error) {
 	id = strings.TrimSpace(id)
 	newKey, newSecret, err := secretbox.GenerateETPCredentials()

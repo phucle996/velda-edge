@@ -25,14 +25,8 @@ interface AuditListResponse extends ListResponse<AuditEntry> {
 
 const PAGE_SIZE = 50;
 
-function entryDurationUs(e: AuditEntry): number {
-  if (typeof e.duration_us === 'number' && e.duration_us > 0) return e.duration_us;
-  if (typeof e.duration_ms === 'number' && e.duration_ms > 0) return Math.round(e.duration_ms * 1000);
-  return 0;
-}
-
 function formatAuditDuration(e: AuditEntry): string {
-  const us = entryDurationUs(e);
+  const us = typeof e.duration_us === 'number' && e.duration_us > 0 ? e.duration_us : 0;
   if (us === 0) return '<1ms';
   if (us >= 1_000_000) return `${(us / 1_000_000).toFixed(2)}s`;
   if (us >= 1_000) return `${(us / 1_000).toFixed(us >= 10_000 ? 1 : 2)}ms`;
@@ -103,7 +97,7 @@ export function AuditLogsPage() {
         method: (e) => e.method,
         path: (e) => e.path,
         status: (e) => e.status_code,
-        duration: entryDurationUs,
+        duration: (e) => (typeof e.duration_us === 'number' && e.duration_us > 0 ? e.duration_us : 0),
         ip: (e) => e.remote_ip,
       }),
     [items, sort],

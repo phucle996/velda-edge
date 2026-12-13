@@ -381,7 +381,7 @@ export function DiscussionDetailPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    navigate(`/changes?tab=prs&pr=${encodeURIComponent(discussion.linked_pr_id!)}`)
+                    navigate(`/changes/prs/${encodeURIComponent(discussion.linked_pr_id!)}`)
                   }
                   className="w-full flex items-center justify-between gap-2 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)] px-2.5 py-2 text-xs font-medium text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] transition-colors cursor-pointer"
                 >

@@ -862,8 +862,8 @@ export function RunbookPage() {
             subtitle="Git-like review discipline: no direct edit ever mutates live traffic until approved and merged"
             actions={
               <div className="flex items-center gap-1.5">
-                <Button size="sm" variant="secondary" onClick={() => navigate('/changes?tab=draft')}>
-                  Working Draft Diff
+                <Button size="sm" variant="secondary" onClick={() => navigate('/changes?tab=commits')}>
+                  Working Draft
                 </Button>
                 <Button size="sm" variant="secondary" onClick={() => navigate('/releases')}>
                   Releases
@@ -895,21 +895,26 @@ export function RunbookPage() {
                 </div>
               </div>
               <CodeBlock
-                title="CLI Example — Validate, Open PR, Approve, Merge & Rollback (API Token from /access)"
-                code={`# $API_TOKEN = RBAC-scoped API Token created under Users & Access (/access) with operator/admin role
+                title="CLI Example — Validate, Open PR, Approve, Merge & Rollback (API Key from /access)"
+                code={`# $API_KEY & $API_SECRET = RBAC-scoped API Key created under Users & Access (/access)
 
 # 1. Validate Working Draft without publishing
-curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/sync/validate
+curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" \\
+  https://cp.internal:8080/api/v1/sync/validate
 
 # 2. Open, approve, and merge a Draft PR
-PR_ID=$(curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" \\
+PR_ID=$(curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" \\
+  -H "Content-Type: application/json" \\
   -d '{"title":"Enable rate-limit on /api","kind":"draft_release"}' \\
   https://cp.internal:8080/api/v1/changes/prs | jq -r .id)
-curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" -d '{"comment":"LGTM"}' https://cp.internal:8080/api/v1/changes/prs/$PR_ID/approve
-curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/changes/prs/$PR_ID/merge
+curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" \\
+  -d '{"comment":"LGTM"}' https://cp.internal:8080/api/v1/changes/prs/$PR_ID/approve
+curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" \\
+  https://cp.internal:8080/api/v1/changes/prs/$PR_ID/merge
 
 # 3. Instant atomic rollback to revision #42
-curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/releases/42/rollback`}
+curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" \\
+  https://cp.internal:8080/api/v1/releases/42/rollback`}
               />
             </div>
           </Panel>
@@ -928,7 +933,7 @@ curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/
                 <span className="font-semibold text-slate-900 dark:text-[#F0F2F5] inline-flex items-center gap-1.5 mr-1">
                   <KeyRound className="w-3.5 h-3.5 text-amber-500" /> Covered tables:
                 </span>
-                <code>tls_profiles</code>, <code>etps</code>, <code>plugins</code>, <code>upstreams</code>, <code>obs_connections</code>, <code>oidc_providers</code>, <code>users.totp_secret</code>, and <code>copilot_settings</code>.
+                <code>tls_profiles</code>, <code>etps</code>, <code>plugins</code>, <code>containers</code>, <code>upstreams</code>, <code>obs_connections</code>, <code>iam_*</code> sealed tables, and <code>copilot_settings</code>.
               </div>
 
               <CodeBlock
@@ -940,8 +945,8 @@ VELDA_CP_SECRET_KEY_PREV="<OLD_32B_KEY>"
 # Step 2: Rolling-restart velda-cp (reads decrypt seamlessly via fallback)
 sudo systemctl restart velda-cp
 
-# Step 3: Re-encrypt all stored secrets under the new primary key atomically (requires admin API Token from /access)
-curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/config/rekey
+# Step 3: Re-encrypt all stored secrets under the new primary key atomically (requires admin API Key from /access)
+curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" https://cp.internal:8080/api/v1/config/rekey
 
 # Step 4: Remove VELDA_CP_SECRET_KEY_PREV and restart velda-cp`}
               />
@@ -973,19 +978,19 @@ curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/
               </p>
               <CodeBlock
                 title="Example — Selective Export, Dry-Run Check & DR Restore"
-                code={`# Export all 6 gateway domains + active release (using RBAC API Token from /access)
-curl -sf -H "Authorization: Bearer $API_TOKEN" \\
-  "https://cp.internal:8080/api/v1/config/export?include=listeners,upstreams,routes,plugins,etp,tls,active_release" \\
+                code={`# Export all gateway domains + active release (using RBAC API Key from /access)
+curl -sf -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" \\
+  "https://cp.internal:8080/api/v1/config/export?include=listeners,upstreams,containers,routes,plugins,etp,tls,active_release" \\
   -o velda-backup.json
 
 # Dry-run validate before mutating Working Draft (0 DB writes)
 jq '. + {mode: "merge"}' velda-backup.json | \\
-  curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" \\
+  curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" -H "Content-Type: application/json" \\
   --data-binary @- "https://cp.internal:8080/api/v1/config/import?dry_run=true"
 
 # Apply to Working Draft (merge = upsert by ID, replace = wipe draft and load bundle)
 jq '. + {mode: "replace"}' velda-backup.json | \\
-  curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" \\
+  curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SECRET" -H "Content-Type: application/json" \\
   --data-binary @- "https://cp.internal:8080/api/v1/config/import"`}
               />
             </div>

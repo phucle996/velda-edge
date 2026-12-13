@@ -213,7 +213,6 @@ type User struct {
 	TOTPEnabled        bool      `json:"totp_enabled"`
 	Role               string    `json:"role"`
 	RoleLevel          *int      `json:"-"`
-	Roles              []string  `json:"roles"`
 	Permissions        []string  `json:"permissions,omitempty"`
 	Manageable         bool      `json:"manageable,omitempty"`
 	Enabled            bool      `json:"enabled"`

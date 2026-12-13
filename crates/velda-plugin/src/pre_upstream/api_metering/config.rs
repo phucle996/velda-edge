@@ -302,10 +302,6 @@ pub(super) fn parse_metering_config(
             }
         }
         headers
-    } else if let Some(single) = config.config.get("account_header").and_then(|v| v.as_str()) {
-        vec![HeaderName::from_bytes(single.as_bytes()).map_err(|e| {
-            PluginError::Config(format!("Invalid account_header name '{single}': {e}"))
-        })?]
     } else {
         vec![
             HeaderName::from_static("x-tenant-id"),

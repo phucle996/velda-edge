@@ -20,12 +20,6 @@ func NewHandler(svc *Service) *Handler {
 
 func (h *Handler) Snapshot(c *gin.Context) {
 	reqHash := strings.TrimSpace(c.GetHeader(HeaderConfigHash))
-	if reqHash == "" {
-		raw := strings.TrimSpace(c.GetHeader("If-None-Match"))
-		raw = strings.TrimPrefix(raw, "W/")
-		raw = strings.TrimPrefix(raw, "w/")
-		reqHash = strings.Trim(strings.TrimSpace(raw), `"`)
-	}
 
 	snap := h.svc.cached.Load()
 	if snap == nil {

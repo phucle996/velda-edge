@@ -248,7 +248,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-      localStorage.setItem('velda-theme', resolvedTheme);
     } catch {
     }
   }, [settings, resolvedTheme]);

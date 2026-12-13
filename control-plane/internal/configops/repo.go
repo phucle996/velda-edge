@@ -839,11 +839,6 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		if err != nil {
 			return nil, errx.Internal("rekey user "+row.id, err)
 		}
-		if rec.TOTPSecret != "" {
-			if plain, err := r.secrets.Open(rec.TOTPSecret); err == nil {
-				rec.TOTPSecret = plain
-			}
-		}
 		nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, row.id, rec)
 		if err != nil {
 			return nil, errx.Internal("seal rekeyed user "+row.id, err)
@@ -864,7 +859,6 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 			return nil, errx.Internal("update rekeyed user "+row.id, err)
 		}
 		res.IAMUsers++
-		res.UsersTOTP++
 	}
 
 	var iamTokens []blobRow
@@ -907,11 +901,6 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		rec, err := user.OpenRecord[user.OIDCProviderRecord](r.secrets, user.TableOIDCProviders, row.id, row.b)
 		if err != nil {
 			return nil, errx.Internal("rekey oidc provider "+row.id, err)
-		}
-		if rec.ClientSecret != "" {
-			if plain, err := r.secrets.Open(rec.ClientSecret); err == nil {
-				rec.ClientSecret = plain
-			}
 		}
 		nextBlob, err := user.SealRecord(r.secrets, user.TableOIDCProviders, row.id, rec)
 		if err != nil {

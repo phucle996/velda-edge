@@ -155,44 +155,6 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-pub fn sign_etp_gateway_hmac(
-    secret: &[u8],
-    conn_key: &str,
-    timestamp: &str,
-    body: &[u8],
-) -> String {
-    let body_hash = hex_encode(digest(&SHA256, body).as_ref());
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
-    let mut ctx = hmac::Context::with_key(&key);
-    ctx.update(conn_key.as_bytes());
-    ctx.update(b":");
-    ctx.update(timestamp.as_bytes());
-    ctx.update(b":");
-    ctx.update(body_hash.as_bytes());
-    hex_encode(ctx.sign().as_ref())
-}
-
-pub fn verify_etp_gateway_hmac(
-    secret: &[u8],
-    conn_key: &str,
-    timestamp: &str,
-    body: &[u8],
-    sig_hex: &str,
-) -> bool {
-    let Some(sig_bytes) = hex_decode(sig_hex.trim()) else {
-        return false;
-    };
-    let body_hash = hex_encode(digest(&SHA256, body).as_ref());
-    let mut msg = Vec::with_capacity(conn_key.len() + timestamp.len() + body_hash.len() + 2);
-    msg.extend_from_slice(conn_key.as_bytes());
-    msg.push(b':');
-    msg.extend_from_slice(timestamp.as_bytes());
-    msg.push(b':');
-    msg.extend_from_slice(body_hash.as_bytes());
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
-    hmac::verify(&key, &msg, &sig_bytes).is_ok()
-}
-
 pub fn sign_vetp_hmac(secret: &[u8], conn_key: &[u8], ts_le: &[u8; 8], payload: &[u8]) -> [u8; 32] {
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
     let mut ctx = hmac::Context::with_key(&key);

@@ -310,7 +310,7 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			if _, ok := containerMap[rt.ContainerID]; !ok {
 				return errx.Validation("unknown_route_container", fmt.Sprintf("route %q references unknown or disabled container %q", rt.ID, rt.ContainerID))
 			}
-			if rt.Kind != "l7" || (lsnProto != "http" && lsnProto != "http1" && lsnProto != "http2" && lsnProto != "http3") {
+			if rt.Kind != "l7" || lsnProto != "http" {
 				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: container %q requires an L7 HTTP listener, got %s/%s", rt.ID, rt.ContainerID, rt.Kind, lsnProto))
 			}
 		} else {
@@ -326,7 +326,7 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			upsTrans := strings.ToLower(strings.TrimSpace(ups.TransportProtocol))
 
 			switch lsnProto {
-			case "http", "http1", "http2", "http3":
+			case "http":
 				if rt.Kind != "l7" {
 					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: HTTP listener %q requires route kind 'l7', got %q", rt.ID, lsn.ID, rt.Kind))
 				}

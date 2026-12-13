@@ -81,15 +81,8 @@ impl S3EtpConfig {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
 
-        let force_path_style = if let Some(v) = obj.get("force_path_style").filter(|v| !v.is_null())
+        let force_path_style = if let Some(v) = obj.get("addressing_style").filter(|v| !v.is_null())
         {
-            v.as_bool().ok_or_else(|| {
-                EtpError::Config(format!(
-                    "S3 ETP '{}' 'force_path_style' must be a boolean",
-                    entry.id
-                ))
-            })?
-        } else if let Some(v) = obj.get("addressing_style").filter(|v| !v.is_null()) {
             match v.as_str().map(str::trim) {
                 Some(s) if s.eq_ignore_ascii_case("path") => true,
                 Some(s) if s.eq_ignore_ascii_case("virtual_hosted") => false,

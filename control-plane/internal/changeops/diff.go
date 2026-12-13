@@ -249,14 +249,10 @@ func indexDomainItems(raw json.RawMessage, arrayKey string) map[string][]byte {
 	}
 	for i, item := range items {
 		var meta struct {
-			ID  string   `json:"id"`
-			SNI []string `json:"sni"`
+			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(item, &meta)
 		key := meta.ID
-		if key == "" && len(meta.SNI) > 0 {
-			key = strings.Join(meta.SNI, ",")
-		}
 		if key == "" {
 			key = fmt.Sprintf("item-%d", i)
 		}

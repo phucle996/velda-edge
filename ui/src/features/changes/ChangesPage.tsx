@@ -129,24 +129,14 @@ export function ChangesPage() {
   }, [load]);
 
   useEffect(() => {
-    const prId = searchParams.get('pr');
-    const openPr = searchParams.get('openPr');
     const tabParam = searchParams.get('tab');
-    if (prId) {
-      navigate(`/changes/prs/${encodeURIComponent(prId)}`, { replace: true });
-      return;
-    }
-    if (openPr === '1') {
-      navigate('/changes/prs/new', { replace: true });
-      return;
-    }
     if (tabParam === 'commits' || tabParam === 'discussions' || tabParam === 'prs') {
       setTab(tabParam);
       const next = new URLSearchParams(searchParams);
       next.delete('tab');
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams, navigate]);
+  }, [searchParams, setSearchParams]);
 
   const handleCreateDiscussion = async () => {
     setDiscCreating(true);

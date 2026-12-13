@@ -61,11 +61,7 @@ pub fn build_router(
                     builder = builder.add_tcp_route(tcp_route);
                 }
                 "udp" => {
-                    let udp_idle_timeout = if route.timeouts.downstream_idle_ms == Some(0)
-                        || route.plugins.iter().any(|p| {
-                            p.eq_ignore_ascii_case("unidirectional")
-                                || p.eq_ignore_ascii_case("fire_and_forget")
-                        }) {
+                    let udp_idle_timeout = if route.timeouts.downstream_idle_ms == Some(0) {
                         None
                     } else {
                         let ms = route.timeouts.downstream_idle_ms.unwrap_or(30_000);
@@ -109,9 +105,9 @@ pub fn build_router(
 
             let protocol_str = match route.match_rule.protocol.as_deref() {
                 Some("grpc") => "grpc",
-                Some("http1") | Some("http/1.1") => "http1",
-                Some("http2") | Some("h2") => "http2",
-                Some("http3") | Some("h3") => "http3",
+                Some("http1") => "http1",
+                Some("http2") => "http2",
+                Some("http3") => "http3",
                 Some("http") | None => {
                     let listener = listeners
                         .iter()
@@ -292,7 +288,6 @@ mod tests {
             },
             application: ListenerApplicationConfig {
                 protocol: app.into(),
-                version: None,
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: ListenerTlsConfig { enabled: tls },
@@ -358,7 +353,6 @@ mod tests {
                 container: String::new(),
                 etp: String::new(),
                 session_affinity: None,
-                plugins: vec![],
                 phase_plugins: Default::default(),
             },
             RouteConfig {
@@ -374,7 +368,6 @@ mod tests {
                 container: String::new(),
                 etp: String::new(),
                 session_affinity: None,
-                plugins: vec![],
                 phase_plugins: Default::default(),
             },
             RouteConfig {
@@ -392,7 +385,6 @@ mod tests {
                 session_affinity: Some(velda_sync::domain::route::SessionAffinityConfig::token(
                     0, 8,
                 )),
-                plugins: vec![],
                 phase_plugins: Default::default(),
             },
             RouteConfig {
@@ -408,7 +400,6 @@ mod tests {
                 container: String::new(),
                 etp: String::new(),
                 session_affinity: None,
-                plugins: vec![],
                 phase_plugins: Default::default(),
             },
             RouteConfig {
@@ -424,7 +415,6 @@ mod tests {
                 container: String::new(),
                 etp: String::new(),
                 session_affinity: None,
-                plugins: vec![],
                 phase_plugins: Default::default(),
             },
         ];

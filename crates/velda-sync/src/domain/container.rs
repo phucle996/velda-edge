@@ -3,17 +3,16 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use velda_container::{
     ContainerFailMode, ContainerLimits, DEFAULT_LOG_BYTES, DEFAULT_MEMORY_BYTES, MAX_ETP_BINDINGS,
-    RUNTIME_MAX_CALL_DEPTH, RUNTIME_MAX_CODE_BYTES, RUNTIME_MAX_FUEL, RUNTIME_SLICE_FUEL,
+    RUNTIME_MAX_CALL_DEPTH, RUNTIME_MAX_CODE_BYTES, RUNTIME_MAX_FUEL,
 };
 
 pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 5;
+pub const CURRENT_COMPILER_VERSION: u32 = 6;
 const TAG_CONTAINERS: [u8; 8] = *b"CONTAIN\0";
 
-pub const DEFAULT_SLICE_FUEL: u64 = RUNTIME_SLICE_FUEL;
 pub const DEFAULT_MAX_CONCURRENCY_PER_CORE: u16 = 8;
 pub const MAX_CONCURRENCY_PER_CORE: u16 = 64;
 pub const DEFAULT_IDLE_TTL_MS: u64 = 60_000;
@@ -30,23 +29,11 @@ const fn default_memory_bytes() -> u32 {
 const fn default_log_bytes() -> u32 {
     DEFAULT_LOG_BYTES
 }
-const fn default_call_depth() -> u16 {
-    RUNTIME_MAX_CALL_DEPTH
-}
-const fn default_fuel() -> u64 {
-    RUNTIME_MAX_FUEL
-}
-const fn default_slice_fuel() -> u64 {
-    RUNTIME_SLICE_FUEL
-}
 const fn default_max_concurrency() -> u16 {
     DEFAULT_MAX_CONCURRENCY_PER_CORE
 }
 const fn default_idle_ttl_ms() -> u64 {
     DEFAULT_IDLE_TTL_MS
-}
-const fn default_code_bytes() -> u32 {
-    RUNTIME_MAX_CODE_BYTES
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,24 +53,14 @@ pub struct ContainerSyncConfig {
     pub etps: Vec<String>,
     #[serde(default = "default_fail_mode")]
     pub fail_mode: ContainerFailMode,
-    #[serde(default)]
-    pub max_request_body_bytes: u32,
     #[serde(default = "default_memory_bytes")]
     pub max_memory_bytes: u32,
     #[serde(default = "default_log_bytes")]
     pub max_log_bytes: u32,
-    #[serde(default = "default_call_depth")]
-    pub max_call_depth: u16,
-    #[serde(default = "default_fuel")]
-    pub max_fuel: u64,
-    #[serde(default = "default_slice_fuel")]
-    pub slice_fuel: u64,
     #[serde(default = "default_max_concurrency")]
     pub max_concurrency_per_core: u16,
     #[serde(default = "default_idle_ttl_ms")]
     pub idle_ttl_ms: u64,
-    #[serde(default = "default_code_bytes")]
-    pub max_code_bytes: u32,
     #[serde(default)]
     pub reset_memory_on_reuse: bool,
 }
@@ -283,15 +260,13 @@ mod tests {
                 "containers": [{{
                     "id": " hello-worker ",
                     "artifact_sha256": "{sha}",
-                    "env": {{ "API_MODE": "prod" }},
-                    "max_request_body_bytes": 16384
+                    "env": {{ "API_MODE": "prod" }}
                 }}]
             }}"#
         );
         let mut list = parse_containers(json.as_bytes()).unwrap();
         validate_containers(&mut list).unwrap();
         assert_eq!(list[0].id, "hello-worker");
-        assert_eq!(list[0].max_request_body_bytes, 16384);
 
         let bin = compile_containers_to_binary(&list, 7, [0x11u8; 32]).unwrap();
         let (hdr, restored) = unpack_containers_from_binary(&bin).unwrap();

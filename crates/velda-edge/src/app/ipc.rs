@@ -153,7 +153,6 @@ async fn handle_ipc_client(
 mod tests {
     use super::*;
     use crate::runtime::{Runtime, new_shared_runtime};
-    use std::collections::HashMap;
     use std::time::Duration;
     use tempfile::tempdir;
     use velda_sync::domain::listener::{
@@ -177,7 +176,6 @@ mod tests {
             },
             application: ListenerApplicationConfig {
                 protocol: "raw".into(),
-                version: None,
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: Default::default(),
@@ -213,10 +211,7 @@ mod tests {
 
         let notif = SyncNotification {
             manifest_revision: Some(77),
-            bin_path: "runtime/listeners.bin".into(),
             changed_domains: vec!["listeners".into()],
-            domain_revisions: HashMap::new(),
-            domain_bins: HashMap::new(),
         };
 
         send_notification(&socket_path, &notif).await.unwrap();

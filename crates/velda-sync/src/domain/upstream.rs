@@ -6,7 +6,7 @@ pub use super::DomainHeader;
 use super::{compile_vlda_artifact, tls as tls_domain, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-const CURRENT_COMPILER_VERSION: u32 = 1;
+pub const CURRENT_COMPILER_VERSION: u32 = 1;
 const TAG_UPSTREAMS: [u8; 8] = *b"UPSTREAM";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -811,8 +811,12 @@ pub fn compile_upstreams_to_binary(
 pub fn unpack_upstreams_from_binary(
     bytes: &[u8],
 ) -> Result<(DomainHeader, Vec<UpstreamConfig>), SyncError> {
-    let (header, upstreams): (DomainHeader, Vec<UpstreamConfig>) =
-        unpack_vlda_artifact("upstreams", TAG_UPSTREAMS, None, bytes)?;
+    let (header, upstreams): (DomainHeader, Vec<UpstreamConfig>) = unpack_vlda_artifact(
+        "upstreams",
+        TAG_UPSTREAMS,
+        Some(CURRENT_COMPILER_VERSION),
+        bytes,
+    )?;
     validate_upstream_tls_snis(&upstreams)?;
     Ok((header, upstreams))
 }

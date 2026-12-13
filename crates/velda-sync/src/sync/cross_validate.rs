@@ -92,7 +92,6 @@ mod tests {
             },
             application: ListenerApplicationConfig {
                 protocol: "http1".into(),
-                version: None,
                 streaming,
             },
             tls: ListenerTlsConfig { enabled: false },
@@ -146,7 +145,6 @@ mod tests {
             container: String::new(),
             etp: String::new(),
             session_affinity: None,
-            plugins: vec![],
             phase_plugins: Default::default(),
         }
     }

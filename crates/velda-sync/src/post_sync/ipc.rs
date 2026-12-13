@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -12,13 +11,7 @@ pub struct SyncNotification {
     #[serde(default)]
     pub manifest_revision: Option<u64>,
     #[serde(default)]
-    pub bin_path: String,
-    #[serde(default)]
     pub changed_domains: Vec<String>,
-    #[serde(default)]
-    pub domain_revisions: HashMap<String, u64>,
-    #[serde(default)]
-    pub domain_bins: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -41,17 +34,11 @@ impl IpcNotifier {
 pub async fn notify_cycle_completed(
     notifier: &IpcNotifier,
     manifest_revision: Option<u64>,
-    bin_path: impl Into<String>,
     changed_domains: Vec<String>,
-    domain_revisions: HashMap<String, u64>,
-    domain_bins: HashMap<String, String>,
 ) -> Result<(), SyncError> {
     let notif = SyncNotification {
         manifest_revision,
-        bin_path: bin_path.into(),
         changed_domains,
-        domain_revisions,
-        domain_bins,
     };
     notifier.notify(&notif).await
 }
@@ -96,10 +83,7 @@ mod tests {
 
         let notif = SyncNotification {
             manifest_revision: Some(42),
-            bin_path: "/tmp/runtime/config.bin".into(),
             changed_domains: vec!["routes".into(), "upstreams".into()],
-            domain_revisions: HashMap::from([("routes".into(), 42), ("upstreams".into(), 42)]),
-            domain_bins: HashMap::from([("routes".into(), "/tmp/runtime/routes.bin".into())]),
         };
 
         let notifier = IpcNotifier::new(&socket_path);
@@ -124,10 +108,7 @@ mod tests {
         let notifier = IpcNotifier::new("/tmp/non_existent_velda_test.sock");
         let notif = SyncNotification {
             manifest_revision: None,
-            bin_path: "".into(),
             changed_domains: vec![],
-            domain_revisions: HashMap::new(),
-            domain_bins: HashMap::new(),
         };
 
         let res = notifier.notify(&notif).await;

@@ -6,7 +6,7 @@ pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-const CURRENT_COMPILER_VERSION: u32 = 4;
+pub const CURRENT_COMPILER_VERSION: u32 = 5;
 const TAG_ROUTES: [u8; 8] = *b"ROUTES\0\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +64,15 @@ impl RoutePhasePlugins {
     pub fn is_empty(&self) -> bool {
         self.pre_route.is_empty() && self.pre_upstream.is_empty() && self.post_response.is_empty()
     }
+
+    #[inline]
+    pub fn iter_all(&self) -> impl Iterator<Item = &str> {
+        self.pre_route
+            .iter()
+            .chain(self.pre_upstream.iter())
+            .chain(self.post_response.iter())
+            .map(String::as_str)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,9 +92,7 @@ pub struct RouteConfig {
     pub etp: String,
     #[serde(default)]
     pub session_affinity: Option<SessionAffinityConfig>,
-    #[serde(default)]
-    pub plugins: Vec<String>,
-    #[serde(default)]
+    #[serde(default, rename = "plugins")]
     pub phase_plugins: RoutePhasePlugins,
 }
 
@@ -94,105 +101,6 @@ impl RouteConfig {
     pub const fn listener_id(&self) -> u32 {
         velda_core::fnv1a_hash_32(self.listener.as_str())
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct IngestRoutesFile {
-    schema_version: u32,
-    routes: Vec<IngestRouteConfig>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct IngestRouteConfig {
-    id: String,
-    kind: String,
-    listener: String,
-    #[serde(rename = "match")]
-    match_rule: RouteMatch,
-    #[serde(default)]
-    timeouts: RouteTimeouts,
-    #[serde(default)]
-    upstream: String,
-    #[serde(default)]
-    container: String,
-    #[serde(default)]
-    etp: String,
-    #[serde(default)]
-    session_affinity: Option<SessionAffinityConfig>,
-    #[serde(default, deserialize_with = "deserialize_route_plugins")]
-    plugins: (Vec<String>, RoutePhasePlugins),
-}
-
-fn deserialize_route_plugins<'de, D>(
-    deserializer: D,
-) -> Result<(Vec<String>, RoutePhasePlugins), D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    struct RoutePluginsVisitor;
-
-    impl<'de> serde::de::Visitor<'de> for RoutePluginsVisitor {
-        type Value = (Vec<String>, RoutePhasePlugins);
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-            formatter.write_str(
-                "a list of plugin names or a phased object { pre_route: [...], pre_upstream: [...], post_response: [...] }",
-            )
-        }
-
-        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::SeqAccess<'de>,
-        {
-            let mut list = Vec::new();
-            while let Some(item) = seq.next_element::<String>()? {
-                list.push(item);
-            }
-            Ok((list, RoutePhasePlugins::default()))
-        }
-
-        fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
-        where
-            M: serde::de::MapAccess<'de>,
-        {
-            let mut pre_route = Vec::new();
-            let mut pre_upstream = Vec::new();
-            let mut post_response = Vec::new();
-
-            while let Some(key) = map.next_key::<String>()? {
-                match key.as_str() {
-                    "pre_route" => {
-                        pre_route = map.next_value::<Vec<String>>()?;
-                    }
-                    "pre_upstream" => {
-                        pre_upstream = map.next_value::<Vec<String>>()?;
-                    }
-                    "post_response" => {
-                        post_response = map.next_value::<Vec<String>>()?;
-                    }
-                    _ => {
-                        let _ = map.next_value::<serde_json::Value>()?;
-                    }
-                }
-            }
-
-            let mut result =
-                Vec::with_capacity(pre_route.len() + pre_upstream.len() + post_response.len());
-            result.extend(pre_route.iter().cloned());
-            result.extend(pre_upstream.iter().cloned());
-            result.extend(post_response.iter().cloned());
-            Ok((
-                result,
-                RoutePhasePlugins {
-                    pre_route,
-                    pre_upstream,
-                    post_response,
-                },
-            ))
-        }
-    }
-
-    deserializer.deserialize_any(RoutePluginsVisitor)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -209,11 +117,10 @@ pub struct RouteTimeouts {
 }
 
 pub fn parse_routes(payload: &[u8]) -> Result<Vec<RouteConfig>, SyncError> {
-    let file: IngestRoutesFile =
-        serde_json::from_slice(payload).map_err(|e| SyncError::InvalidJson {
-            domain: "routes".into(),
-            reason: e.to_string(),
-        })?;
+    let file: RoutesFile = serde_json::from_slice(payload).map_err(|e| SyncError::InvalidJson {
+        domain: "routes".into(),
+        reason: e.to_string(),
+    })?;
 
     if file.schema_version != 1 {
         return Err(SyncError::Validation {
@@ -225,23 +132,7 @@ pub fn parse_routes(payload: &[u8]) -> Result<Vec<RouteConfig>, SyncError> {
         });
     }
 
-    Ok(file
-        .routes
-        .into_iter()
-        .map(|r| RouteConfig {
-            id: r.id,
-            kind: r.kind,
-            listener: r.listener,
-            match_rule: r.match_rule,
-            timeouts: r.timeouts,
-            upstream: r.upstream,
-            container: r.container,
-            etp: r.etp,
-            session_affinity: r.session_affinity,
-            plugins: r.plugins.0,
-            phase_plugins: r.plugins.1,
-        })
-        .collect())
+    Ok(file.routes)
 }
 
 pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
@@ -641,16 +532,18 @@ pub fn validate_routes_with_plugins(
             .get(route.listener.as_str())
             .map(|l| l.application.protocol.as_str());
 
-        for plugin_id in &route.plugins {
-            let plugin = plugin_map.get(plugin_id.as_str()).copied().ok_or_else(|| {
-                SyncError::Validation {
-                    domain: "routes".into(),
-                    reason: format!(
-                        "Route '{}' references unknown plugin ID '{plugin_id}'",
-                        route.id
-                    ),
-                }
-            })?;
+        for plugin_id in route.phase_plugins.iter_all() {
+            let plugin =
+                plugin_map
+                    .get(plugin_id)
+                    .copied()
+                    .ok_or_else(|| SyncError::Validation {
+                        domain: "routes".into(),
+                        reason: format!(
+                            "Route '{}' references unknown plugin ID '{plugin_id}'",
+                            route.id
+                        ),
+                    })?;
 
             if velda_plugin::background::owns_kind(&plugin.kind) {
                 return Err(SyncError::Validation {
@@ -691,7 +584,7 @@ pub fn compile_routes_to_binary(
 pub fn unpack_routes_from_binary(
     bytes: &[u8],
 ) -> Result<(DomainHeader, Vec<RouteConfig>), SyncError> {
-    unpack_vlda_artifact("routes", TAG_ROUTES, None, bytes)
+    unpack_vlda_artifact("routes", TAG_ROUTES, Some(CURRENT_COMPILER_VERSION), bytes)
 }
 
 #[cfg(test)]
@@ -709,7 +602,6 @@ mod tests {
             container: String::new(),
             etp: String::new(),
             session_affinity: None,
-            plugins: vec![],
             phase_plugins: RoutePhasePlugins::default(),
         }
     }
@@ -784,8 +676,10 @@ mod tests {
             container: String::new(),
             etp: String::new(),
             session_affinity: None,
-            plugins: vec!["rate-limit".into()],
-            phase_plugins: RoutePhasePlugins::default(),
+            phase_plugins: RoutePhasePlugins {
+                pre_upstream: vec!["rate-limit".into()],
+                ..Default::default()
+            },
         }];
 
         let binary = compile_routes_to_binary(&routes, 42, [0x22u8; 32]).unwrap();
@@ -809,25 +703,20 @@ mod tests {
                         "pre_upstream": ["jwt_auth", "rate_limit"],
                         "post_response": ["security_headers", "cors"]
                     }
-                },
-                {
-                    "id": "flat-api",
-                    "kind": "l7",
-                    "listener": "http-in",
-                    "match": { "path_prefix": "/flat" },
-                    "upstream": "users",
-                    "plugins": ["jwt_auth", "rate_limit"]
                 }
             ]
         }"#;
 
         let routes = parse_routes(phased_json).unwrap();
-        assert_eq!(routes.len(), 2);
+        assert_eq!(routes.len(), 1);
         assert_eq!(
-            routes[0].plugins,
-            vec!["jwt_auth", "rate_limit", "security_headers", "cors"]
+            routes[0].phase_plugins.pre_upstream,
+            vec!["jwt_auth", "rate_limit"]
         );
-        assert_eq!(routes[1].plugins, vec!["jwt_auth", "rate_limit"]);
+        assert_eq!(
+            routes[0].phase_plugins.post_response,
+            vec!["security_headers", "cors"]
+        );
     }
 
     #[test]
@@ -844,7 +733,6 @@ mod tests {
             },
             application: ListenerApplicationConfig {
                 protocol: proto.into(),
-                version: None,
                 streaming: velda_core::StreamingMode::DISABLED,
             },
             tls: Default::default(),
@@ -885,7 +773,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        grpc_r.plugins = vec!["fi-edge".into()];
+        grpc_r.phase_plugins.pre_upstream = vec!["fi-edge".into()];
         let mut http_r = sample_route(
             "http-route",
             "l7",
@@ -895,11 +783,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        http_r.plugins = vec!["fi-edge".into()];
+        http_r.phase_plugins.pre_upstream = vec!["fi-edge".into()];
         assert!(validate_routes_with_plugins(&[grpc_r, http_r], &plugins, &listeners).is_ok());
 
         let mut raw_r = sample_route("bad-raw-route", "l4", "raw-in", RouteMatch::default());
-        raw_r.plugins = vec!["fi-edge".into()];
+        raw_r.phase_plugins.pre_upstream = vec!["fi-edge".into()];
         assert!(
             validate_routes_with_plugins(&[raw_r], &plugins, &listeners)
                 .unwrap_err()
@@ -916,11 +804,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        grpc_http_r.plugins = vec![
-            "cache-lookup-edge".into(),
-            "cache-store-edge".into(),
-            "resp-mut-edge".into(),
-        ];
+        grpc_http_r.phase_plugins.pre_upstream = vec!["cache-lookup-edge".into()];
+        grpc_http_r.phase_plugins.post_response =
+            vec!["cache-store-edge".into(), "resp-mut-edge".into()];
         assert!(
             validate_routes_with_plugins(&[grpc_http_r], &plugins, &listeners)
                 .unwrap_err()
@@ -937,7 +823,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        grpc_term_r.plugins = vec!["term-edge".into()];
+        grpc_term_r.phase_plugins.pre_route = vec!["term-edge".into()];
         assert!(
             validate_routes_with_plugins(&[grpc_term_r], &plugins, &listeners)
                 .unwrap_err()
@@ -946,11 +832,11 @@ mod tests {
         );
 
         let mut bg_r = sample_route("bad-bg", "l7", "http-in", RouteMatch::default());
-        bg_r.plugins = vec!["bg-metrics".into()];
+        bg_r.phase_plugins.pre_route = vec!["bg-metrics".into()];
         assert!(validate_routes_with_plugins(&[bg_r], &plugins, &listeners).is_err());
 
         let mut unknown_r = sample_route("bad-unknown", "l7", "http-in", RouteMatch::default());
-        unknown_r.plugins = vec!["non-existent-id".into()];
+        unknown_r.phase_plugins.pre_route = vec!["non-existent-id".into()];
         assert!(validate_routes_with_plugins(&[unknown_r], &plugins, &listeners).is_err());
     }
 

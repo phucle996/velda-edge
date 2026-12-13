@@ -81,7 +81,6 @@ type SimulateRequest struct {
 	ArtifactSHA256      string            `json:"artifact_sha256"`
 	WasmBase64          string            `json:"wasm_base64"`
 	Limits              *ContainerLimits  `json:"limits"`
-	MaxFuel             uint64            `json:"max_fuel"`
 	MaxRequestBodyBytes uint32            `json:"max_request_body_bytes"`
 	FailMode            string            `json:"fail_mode"`
 	Env                 map[string]string `json:"env"`

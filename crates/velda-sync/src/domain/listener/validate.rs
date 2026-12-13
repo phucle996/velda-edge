@@ -72,7 +72,7 @@ fn validate_http1(id: &str, h1: &Http1ListenerConfig) -> Result<(), SyncError> {
             ),
         ],
     )?;
-    validate_alt_svc(id, h1.effective_alt_svc())
+    validate_alt_svc(id, h1.alt_svc)
 }
 
 fn validate_http2(id: &str, h2: &Http2ListenerConfig) -> Result<(), SyncError> {
@@ -120,7 +120,7 @@ fn validate_http2(id: &str, h2: &Http2ListenerConfig) -> Result<(), SyncError> {
             ),
         });
     }
-    validate_alt_svc(id, h2.effective_alt_svc())
+    validate_alt_svc(id, h2.alt_svc)
 }
 
 fn validate_grpc(id: &str, grpc: &GrpcListenerConfig) -> Result<(), SyncError> {
@@ -240,9 +240,6 @@ pub fn validate_listeners_with_lkg(
         listener.transport.protocol.make_ascii_lowercase();
         trim_in_place(&mut listener.application.protocol);
         listener.application.protocol.make_ascii_lowercase();
-        if let Some(ref mut ver) = listener.application.version {
-            trim_in_place(ver);
-        }
 
         if listener.id.is_empty() {
             return Err(SyncError::Validation {

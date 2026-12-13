@@ -79,7 +79,6 @@ mod tests {
             },
             application: ListenerApplicationConfig {
                 protocol: "raw".into(),
-                version: None,
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: ListenerTlsConfig { enabled: tls },

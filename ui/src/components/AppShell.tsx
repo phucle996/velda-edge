@@ -498,7 +498,7 @@ export function AppShell() {
             {syncStatus?.has_unpublished_changes && (
               <button
                 type="button"
-                onClick={() => navigate('/changes?openPr=1')}
+                onClick={() => navigate('/changes/prs/new')}
                 title={t('topbar.unpublished')}
                 className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded text-[11.5px] font-medium bg-[#FF9830]/15 hover:bg-[#FF9830]/25 text-amber-800 dark:text-[#FF9830] border border-[#FF9830]/35 cursor-pointer shrink-0"
               >

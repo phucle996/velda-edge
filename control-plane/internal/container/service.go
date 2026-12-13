@@ -194,9 +194,6 @@ func (s *Service) Upload(ctx context.Context, actor string, req UploadRequest) (
 
 func (s *Service) Simulate(ctx context.Context, in SimulateRequest) (map[string]any, error) {
 	limits := normalizeContainerLimits(in.Limits)
-	if in.MaxFuel > 0 {
-		limits.MaxFuel = in.MaxFuel
-	}
 	if in.FailMode == "" {
 		in.FailMode = "fail_closed"
 	}

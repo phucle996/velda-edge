@@ -106,10 +106,20 @@ impl SyncComposition {
                 )
                 && header.magic == domain::MAGIC_BYTES
             {
-                if name == "containers"
-                    && header.compiler_version != domain::container::CURRENT_COMPILER_VERSION
-                {
+                let expected_version = match name {
+                    "listeners" => domain::listener::CURRENT_COMPILER_VERSION,
+                    "routes" => domain::route::CURRENT_COMPILER_VERSION,
+                    "upstreams" => domain::upstream::CURRENT_COMPILER_VERSION,
+                    "containers" => domain::container::CURRENT_COMPILER_VERSION,
+                    "plugins" => domain::plugin::CURRENT_COMPILER_VERSION,
+                    "tls" => domain::tls::CURRENT_COMPILER_VERSION,
+                    _ => header.compiler_version,
+                };
+                if header.compiler_version != expected_version {
                     self.active_snapshot_hash = None;
+                    self.manifest_revision = None;
+                    self.manifest_checksum = None;
+                    let _ = fs::remove_file(self.stage.staging_dir().join(STAGED_HASH_FILE));
                     continue;
                 }
                 self.domain_state
@@ -376,9 +386,6 @@ impl SyncComposition {
             });
         }
 
-        let mut domain_revisions = HashMap::with_capacity(pending.len());
-        let mut domain_bins = HashMap::with_capacity(pending.len());
-
         for art in &pending {
             post_sync::persist_domain_artifacts(
                 &self.storage_dir,
@@ -386,14 +393,6 @@ impl SyncComposition {
                 &art.raw_json,
                 &art.bin_bytes,
             )?;
-            let bin_path_str = self
-                .storage_dir
-                .join("runtime")
-                .join(format!("{}.bin", art.name))
-                .display()
-                .to_string();
-            domain_revisions.insert(art.name.clone(), art.revision);
-            domain_bins.insert(art.name.clone(), bin_path_str);
         }
 
         let manifest_lkg = self.storage_dir.join("config").join("manifest.json");
@@ -409,14 +408,10 @@ impl SyncComposition {
             None
         };
 
-        let runtime_dir = self.storage_dir.join("runtime").display().to_string();
         post_sync::notify_cycle_completed(
             &self.notifier,
             Some(manifest.revision),
-            runtime_dir,
             ordered_changed.clone(),
-            domain_revisions,
-            domain_bins,
         )
         .await?;
 

@@ -32,11 +32,11 @@ pub use l7::response::L7Response;
 
 pub use context::{
     MAX_CONTAINER_TARGETS, MAX_ETP_TARGETS, MAX_UPSTREAM_TARGETS, RequestContext, RequestState,
-    TARGET_CONTAINER_BIT, TARGET_INDEX_MASK, TARGET_KIND_CONTAINER, TARGET_KIND_ETP,
-    TARGET_KIND_MASK, TARGET_KIND_UPSTREAM, UNASSIGNED_UPSTREAM_ID, UNMATCHED_ROUTE_ID,
-    container_target_id, container_target_index, etp_target_id, etp_target_index, fnv1a_hash_32,
-    is_container_target, is_etp_target, is_upstream_target, ja4_fingerprint_id,
-    ja4_fingerprint_id_bytes, target_index, upstream_target_id,
+    TARGET_INDEX_MASK, TARGET_KIND_CONTAINER, TARGET_KIND_ETP, TARGET_KIND_MASK,
+    TARGET_KIND_UPSTREAM, UNASSIGNED_UPSTREAM_ID, UNMATCHED_ROUTE_ID, container_target_id,
+    container_target_index, etp_target_id, etp_target_index, fnv1a_hash_32, is_container_target,
+    is_etp_target, is_upstream_target, ja4_fingerprint_id, ja4_fingerprint_id_bytes, target_index,
+    upstream_target_id,
 };
 
 pub use lifecycle::{Action, HookPhase, Phase};

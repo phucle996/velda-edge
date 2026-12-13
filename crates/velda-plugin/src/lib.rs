@@ -28,8 +28,8 @@ pub use custom::{
 };
 pub use error::PluginError;
 pub use factory::{
-    LoadedPlugin, build_route_plugin_plan, build_route_plugin_plan_phased, describe_plugin_task,
-    instantiate_plugin, plan_tasks_from_configs, wire_plugin_etps,
+    LoadedPlugin, build_route_plugin_plan_phased, describe_plugin_task, instantiate_plugin,
+    plan_tasks_from_configs, wire_plugin_etps,
 };
 pub use hook::{
     TrafficHandleSlot, current_worker_lane, register_traffic_runtime_handles,

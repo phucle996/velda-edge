@@ -120,16 +120,6 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 				}
 				connSecret = openedSecret
 			}
-			if (connKey == "" || connSecret == "") && r.store != nil {
-				if k, sec, err := etp.NewRepository(r.store).EnsureCredentials(context.Background(), out.ETPs[i].ID, nil, r.secrets); err == nil {
-					connKey = k
-					if opened, openErr := r.secrets.Open(sec); openErr == nil {
-						connSecret = opened
-					} else {
-						connSecret = sec
-					}
-				}
-			}
 			if connKey == "" || connSecret == "" {
 				if k, sec, err := secretbox.GenerateETPCredentials(); err == nil {
 					connKey, connSecret = k, sec
@@ -205,11 +195,6 @@ func (r *Repository) prepareDraftVSeal(draft WorkingDraft) (WorkingDraft, error)
 			out.ETPs[i].TLS = tSealed
 			connKey := strings.TrimSpace(out.ETPs[i].ConnectionKey)
 			connSecret := strings.TrimSpace(out.ETPs[i].ConnectionSecret)
-			if (connKey == "" || connSecret == "") && r.store != nil {
-				if k, sec, err := etp.NewRepository(r.store).EnsureCredentials(context.Background(), out.ETPs[i].ID, r.dpSealer, r.secrets); err == nil {
-					connKey, connSecret = k, sec
-				}
-			}
 			if connKey == "" || connSecret == "" {
 				if k, sec, err := secretbox.GenerateETPCredentials(); err == nil {
 					connKey, connSecret = k, sec
@@ -357,16 +342,6 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 			return errx.Internal("decode target domains", err)
 		}
 		nextRev := maxRev + 1
-
-		if etpRaw, ok := domains["etp"]; ok {
-			var etpMap map[string]any
-			if json.Unmarshal(etpRaw, &etpMap) == nil {
-				delete(etpMap, "revision")
-				if updated, err := json.Marshal(etpMap); err == nil {
-					domains["etp"] = updated
-				}
-			}
-		}
 
 		manifest := ManifestConfig{
 			SchemaVersion: 1,
@@ -587,16 +562,8 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 			if err := json.Unmarshal(raw, &doc); err != nil {
 				return errx.Internal("decode rollback tls", err)
 			}
-			for idx, item := range doc.TLS {
+			for _, item := range doc.TLS {
 				id := strings.TrimSpace(item.ID)
-				if id == "" {
-					if len(item.SNI) > 0 {
-						clean := strings.NewReplacer("*", "wild", ".", "-", "_", "-").Replace(strings.ToLower(item.SNI[0]))
-						id = fmt.Sprintf("tls-%s", clean)
-					} else {
-						id = fmt.Sprintf("tls-%d", idx+1)
-					}
-				}
 				keyPEM, err := secretbox.SealDPString(r.dpSealer, r.secrets, item.KeyPEM, "", secretbox.AADTLS(id))
 				if err != nil {
 					return errx.Internal("seal rollback tls key_pem", err)

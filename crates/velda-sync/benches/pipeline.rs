@@ -36,7 +36,6 @@ fn sample_routes_json(count: usize) -> Vec<u8> {
             container: String::new(),
             etp: String::new(),
             session_affinity: None,
-            plugins: vec![],
             phase_plugins: Default::default(),
         })
         .collect();

@@ -164,15 +164,6 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	if _, ok := cfg["reset_memory_on_reuse"].(bool); !ok {
 		return errx.Validation("invalid_config", "container reset_memory_on_reuse must be a boolean")
 	}
-	delete(cfg, "max_request_body_bytes")
-	delete(cfg, "max_call_depth")
-	delete(cfg, "max_fuel")
-	delete(cfg, "slice_fuel")
-	delete(cfg, "max_code_bytes")
-	delete(cfg, "max_etp_calls")
-	delete(cfg, "max_rodata_bytes")
-	delete(cfg, "max_stack_bytes")
-	delete(cfg, "max_heap_bytes")
 
 	normalized, err := json.Marshal(cfg)
 	if err != nil {

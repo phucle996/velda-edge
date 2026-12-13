@@ -34,19 +34,6 @@ impl StreamingMode {
         Self::DISABLED
     }
 
-    pub fn parse(s: &str) -> Option<Self> {
-        let trimmed = s.trim();
-        if trimmed.eq_ignore_ascii_case("disable") {
-            Some(Self::DISABLED)
-        } else if trimmed.eq_ignore_ascii_case("server") {
-            Some(Self::SERVER)
-        } else if trimmed.eq_ignore_ascii_case("client") {
-            Some(Self::CLIENT)
-        } else {
-            None
-        }
-    }
-
     #[inline]
     pub const fn is_server_streaming(&self) -> bool {
         self.server
@@ -118,7 +105,7 @@ impl<'de> Deserialize<'de> for StreamingMode {
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
                 formatter.write_str(
-                    "'disable', [], or an array of streaming directions: ['server'], ['client'], ['client', 'server']",
+                    "[], or an array of streaming directions: ['server'], ['client'], ['client', 'server']",
                 )
             }
 
@@ -135,7 +122,7 @@ impl<'de> Deserialize<'de> for StreamingMode {
                         has_server = true;
                     } else if trimmed.eq_ignore_ascii_case("client") {
                         has_client = true;
-                    } else if !trimmed.eq_ignore_ascii_case("disable") {
+                    } else {
                         return Err(serde::de::Error::custom(format!(
                             "unknown streaming direction '{trimmed}', expected 'client' or 'server'",
                         )));
@@ -153,7 +140,7 @@ impl<'de> Deserialize<'de> for StreamingMode {
                 E: serde::de::Error,
             {
                 Err(serde::de::Error::custom(
-                    "boolean is not supported for streaming mode; specify 'disable' or an array such as ['server'], ['client'], or ['client', 'server']",
+                    "boolean is not supported for streaming mode; specify an array such as [], ['server'], ['client'], or ['client', 'server']",
                 ))
             }
 
@@ -171,18 +158,6 @@ impl<'de> Deserialize<'de> for StreamingMode {
                     ))),
                 }
             }
-
-            fn visit_str<E>(self, value: &str) -> Result<StreamingMode, E>
-            where
-                E: serde::de::Error,
-            {
-                StreamingMode::parse(value).ok_or_else(|| {
-                    serde::de::Error::custom(format!(
-                        "unknown streaming mode '{}', expected array ['client', 'server'], ['server'], ['client'], or 'disable'",
-                        value.trim()
-                    ))
-                })
-            }
         }
 
         if deserializer.is_human_readable() {
@@ -196,20 +171,6 @@ impl<'de> Deserialize<'de> for StreamingMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_mode() {
-        assert_eq!(
-            StreamingMode::parse("disable"),
-            Some(StreamingMode::DISABLED)
-        );
-        assert_eq!(StreamingMode::parse("server"), Some(StreamingMode::SERVER));
-        assert_eq!(StreamingMode::parse("client"), Some(StreamingMode::CLIENT));
-
-        for invalid in ["disabled", "false", "true", "response", "request", "random"] {
-            assert_eq!(StreamingMode::parse(invalid), None);
-        }
-    }
 
     #[test]
     fn predicates() {
@@ -238,10 +199,6 @@ mod tests {
             StreamingMode::DISABLED
         );
         assert_eq!(
-            serde_json::from_str::<StreamingMode>("[\"disable\"]").unwrap(),
-            StreamingMode::DISABLED
-        );
-        assert_eq!(
             serde_json::from_str::<StreamingMode>("[\"server\"]").unwrap(),
             StreamingMode::SERVER
         );
@@ -257,20 +214,11 @@ mod tests {
             serde_json::from_str::<StreamingMode>("[\"server\", \"client\"]").unwrap(),
             StreamingMode::DUPLEX
         );
-        assert_eq!(
-            serde_json::from_str::<StreamingMode>("\"disable\"").unwrap(),
-            StreamingMode::DISABLED
-        );
-        assert_eq!(
-            serde_json::from_str::<StreamingMode>("\"server\"").unwrap(),
-            StreamingMode::SERVER
-        );
-        assert_eq!(
-            serde_json::from_str::<StreamingMode>("\"client\"").unwrap(),
-            StreamingMode::CLIENT
-        );
 
         for invalid in [
+            "\"disable\"",
+            "[\"disable\"]",
+            "\"server\"",
             "\"disabled\"",
             "[\"disabled\"]",
             "false",

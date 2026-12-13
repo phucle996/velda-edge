@@ -71,16 +71,7 @@ impl ElasticsearchEtpConfig {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| {
-                let user = obj
-                    .get("username")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                let pass = obj.get("password").and_then(|v| v.as_str())?;
-                Some(format!("{user}:{pass}"))
-            });
+            .map(ToString::to_string);
 
         let bearer_token = obj
             .get("bearer_token")
@@ -128,14 +119,12 @@ mod tests {
             "host": "127.0.0.1",
             "port": 9200,
             "base_path": "/proxy",
-            "bearer_token": "tok-primary",
-            "username": "elastic",
-            "password": "changeme"
+            "bearer_token": "tok-primary"
         })))
         .unwrap();
         assert_eq!(cfg1.base_path, "/proxy");
         assert_eq!(cfg1.bearer_token.as_deref(), Some("tok-primary"));
-        assert_eq!(cfg1.basic_auth.as_deref(), Some("elastic:changeme"));
+        assert_eq!(cfg1.basic_auth, None);
 
         let cfg2 = ElasticsearchEtpConfig::from_entry(&entry_with_settings(serde_json::json!({
             "host": "127.0.0.1",
