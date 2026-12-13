@@ -19,6 +19,7 @@ import { Badge, Button, ConfirmDialog, Field, Input, Panel, Select, Switch } fro
 import { NumberInput } from '../plugins/editors';
 import { SealedEnvEditor } from './SealedEnvEditor';
 import {
+  CONTAINER_MEMORY_PRESETS,
   DEFAULT_CONTAINER_CONFIG,
   formatBytes,
   type ArtifactMetaItem,
@@ -52,15 +53,11 @@ function hydrateConfig(raw?: Record<string, unknown>): ContainerConfig {
     fail_mode: raw?.fail_mode === 'fail_open' ? 'fail_open' : 'fail_closed',
     env,
     etps,
-    max_request_body_bytes: num(raw?.max_request_body_bytes, DEFAULT_CONTAINER_CONFIG.max_request_body_bytes),
     max_memory_bytes: num(raw?.max_memory_bytes, DEFAULT_CONTAINER_CONFIG.max_memory_bytes),
     max_log_bytes: num(raw?.max_log_bytes, DEFAULT_CONTAINER_CONFIG.max_log_bytes),
-    max_call_depth: num(raw?.max_call_depth, DEFAULT_CONTAINER_CONFIG.max_call_depth),
-    max_fuel: num(raw?.max_fuel, DEFAULT_CONTAINER_CONFIG.max_fuel),
-    slice_fuel: num(raw?.slice_fuel, DEFAULT_CONTAINER_CONFIG.slice_fuel),
     max_concurrency_per_core: num(raw?.max_concurrency_per_core, DEFAULT_CONTAINER_CONFIG.max_concurrency_per_core),
     idle_ttl_ms: num(raw?.idle_ttl_ms, DEFAULT_CONTAINER_CONFIG.idle_ttl_ms),
-    max_code_bytes: num(raw?.max_code_bytes, DEFAULT_CONTAINER_CONFIG.max_code_bytes),
+    reset_memory_on_reuse: raw?.reset_memory_on_reuse === true,
   };
 }
 
@@ -299,22 +296,21 @@ export function ContainersTab({
             </Field>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <Field label="Max Request Body (bytes)" hint="0 = no body buffering · up to 1 MiB">
-                <NumberInput
-                  value={cfg.max_request_body_bytes}
-                  onChange={(v) => setCfg((prev) => ({ ...prev, max_request_body_bytes: v ?? 0 }))}
-                  min={0}
-                  max={1048576}
-                  step={4096}
-                />
-              </Field>
-              <Field label="Max Fuel" hint="CPU budget per request">
-                <NumberInput
-                  value={cfg.max_fuel}
-                  onChange={(v) => setCfg((prev) => ({ ...prev, max_fuel: v ?? 100000 }))}
-                  min={1000}
-                  max={50000000}
-                />
+              <Field label="Memory Limit" hint="OOMKilled immediately when exceeded">
+                <Select
+                  value={String(cfg.max_memory_bytes)}
+                  disabled={!canWrite}
+                  onChange={(e) => setCfg((prev) => ({ ...prev, max_memory_bytes: Number(e.target.value) || 4194304 }))}
+                >
+                  {!CONTAINER_MEMORY_PRESETS.some((p) => p.bytes === cfg.max_memory_bytes) && (
+                    <option value={String(cfg.max_memory_bytes)}>{formatBytes(cfg.max_memory_bytes)}</option>
+                  )}
+                  {CONTAINER_MEMORY_PRESETS.map((p) => (
+                    <option key={p.bytes} value={String(p.bytes)}>
+                      {p.label}
+                    </option>
+                  ))}
+                </Select>
               </Field>
               <Field label="Trap Fail Mode">
                 <Select
@@ -331,6 +327,18 @@ export function ContainersTab({
                   <option value="fail_open">fail_open (HTTP 200 empty on trap)</option>
                 </Select>
               </Field>
+              <Field label="Memory Isolation" hint="Wipe dirty pages between requests">
+                <div className="flex items-center gap-2 h-9">
+                  <Switch
+                    checked={cfg.reset_memory_on_reuse}
+                    disabled={!canWrite}
+                    onChange={(v) => setCfg((prev) => ({ ...prev, reset_memory_on_reuse: v }))}
+                  />
+                  <span className="text-xs text-slate-600 dark:text-[#C7CDD6]">
+                    {cfg.reset_memory_on_reuse ? 'Reset on reuse' : 'Keep warm heap'}
+                  </span>
+                </div>
+              </Field>
             </div>
 
             <div className="pt-1 border-t border-[#DCE1E7] dark:border-[#2C3235]">
@@ -340,44 +348,10 @@ export function ContainersTab({
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-[#C7CDD6] hover:text-[#24292E] dark:hover:text-[#F0F2F5]"
               >
                 {limitsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                Advanced Arena Limits & Concurrency
+                Advanced Concurrency & Logs
               </button>
               {limitsOpen && (
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
-                  <Field label="Max Memory (B)" hint="64 KiB step, up to 64 MiB">
-                    <NumberInput
-                      value={cfg.max_memory_bytes}
-                      onChange={(v) => setCfg((p) => ({ ...p, max_memory_bytes: v ?? 4194304 }))}
-                      min={65536}
-                      max={67108864}
-                      step={65536}
-                    />
-                  </Field>
-                  <Field label="Max Log Buffer (B)" hint="0 = off">
-                    <NumberInput
-                      value={cfg.max_log_bytes}
-                      onChange={(v) => setCfg((p) => ({ ...p, max_log_bytes: v ?? 4096 }))}
-                      min={0}
-                      max={65536}
-                      step={4096}
-                    />
-                  </Field>
-                  <Field label="Max Call Depth" hint="4..256">
-                    <NumberInput
-                      value={cfg.max_call_depth}
-                      onChange={(v) => setCfg((p) => ({ ...p, max_call_depth: v ?? 64 }))}
-                      min={4}
-                      max={256}
-                    />
-                  </Field>
-                  <Field label="Slice Fuel" hint="Yield quantum">
-                    <NumberInput
-                      value={cfg.slice_fuel}
-                      onChange={(v) => setCfg((p) => ({ ...p, slice_fuel: v ?? 50000 }))}
-                      min={1000}
-                      max={50000000}
-                    />
-                  </Field>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
                   <Field label="Concurrency / Core" hint="1..64">
                     <NumberInput
                       value={cfg.max_concurrency_per_core}
@@ -394,12 +368,12 @@ export function ContainersTab({
                       max={86400000}
                     />
                   </Field>
-                  <Field label="Max Code (B)" hint="4 KiB step">
+                  <Field label="Max Log Buffer (B)" hint="0 = off · 4 KiB step">
                     <NumberInput
-                      value={cfg.max_code_bytes}
-                      onChange={(v) => setCfg((p) => ({ ...p, max_code_bytes: v ?? 1048576 }))}
-                      min={4096}
-                      max={4194304}
+                      value={cfg.max_log_bytes}
+                      onChange={(v) => setCfg((p) => ({ ...p, max_log_bytes: v ?? 4096 }))}
+                      min={0}
+                      max={65536}
                       step={4096}
                     />
                   </Field>
@@ -486,11 +460,13 @@ export function ContainersTab({
                       <td className="py-2.5 pr-3">
                         <div className="flex flex-wrap gap-1">
                           <Badge tone="neutral" className="mono">
-                            fuel:{hc.max_fuel.toLocaleString()}
+                            mem:{formatBytes(hc.max_memory_bytes)}
                           </Badge>
-                          <Badge tone="blue" className="mono">
-                            body:{hc.max_request_body_bytes > 0 ? formatBytes(hc.max_request_body_bytes) : '0'}
-                          </Badge>
+                          {hc.reset_memory_on_reuse && (
+                            <Badge tone="amber" className="mono">
+                              reset-mem
+                            </Badge>
+                          )}
                           {envCount > 0 && (
                             <Badge tone="emerald" className="mono">
                               {envCount} env

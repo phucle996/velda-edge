@@ -29,7 +29,7 @@ impl ContainerInstance {
         let meta = image.module.meta;
         let fuel_limit = input.fuel_limit.min(image.module.limits.max_fuel);
 
-        if meta.body_mode.is_clone() && body.len() > meta.body_max_bytes as usize {
+        if self.body_cap > 0 && body.len() > self.body_cap {
             return self.limit_error_outcome(
                 image,
                 input,
@@ -92,7 +92,7 @@ impl ContainerInstance {
         let meta = image.module.meta;
         let fuel_limit = input.fuel_limit.min(image.module.limits.max_fuel);
 
-        if meta.body_mode.is_clone() && body.len() > meta.body_max_bytes as usize {
+        if self.body_cap > 0 && body.len() > self.body_cap {
             return SliceStart::Done(Box::new(self.limit_error_outcome(
                 image,
                 input,

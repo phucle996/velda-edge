@@ -1,47 +1,42 @@
+export const CONTAINER_MEMORY_PRESETS = [
+  { label: '2 MiB', bytes: 2 * 1024 * 1024 },
+  { label: '4 MiB', bytes: 4 * 1024 * 1024 },
+  { label: '8 MiB', bytes: 8 * 1024 * 1024 },
+  { label: '16 MiB', bytes: 16 * 1024 * 1024 },
+  { label: '32 MiB', bytes: 32 * 1024 * 1024 },
+  { label: '64 MiB', bytes: 64 * 1024 * 1024 },
+] as const;
+
 export interface ContainerLimits {
   max_memory_bytes: number;
   max_log_bytes: number;
-  max_call_depth: number;
-  max_fuel: number;
-  max_code_bytes: number;
 }
 
 export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = {
   max_memory_bytes: 4194304,
   max_log_bytes: 4096,
-  max_call_depth: 64,
-  max_fuel: 100000,
-  max_code_bytes: 1048576,
 };
 
 export interface ContainerConfig {
   fail_mode: 'fail_closed' | 'fail_open';
   env: Record<string, string>;
   etps: string[];
-  max_request_body_bytes: number;
   max_memory_bytes: number;
   max_log_bytes: number;
-  max_call_depth: number;
-  max_fuel: number;
-  slice_fuel: number;
   max_concurrency_per_core: number;
   idle_ttl_ms: number;
-  max_code_bytes: number;
+  reset_memory_on_reuse: boolean;
 }
 
 export const DEFAULT_CONTAINER_CONFIG: ContainerConfig = {
   fail_mode: 'fail_closed',
   env: {},
   etps: [],
-  max_request_body_bytes: 0,
   max_memory_bytes: 4194304,
   max_log_bytes: 4096,
-  max_call_depth: 64,
-  max_fuel: 100000,
-  slice_fuel: 50000,
   max_concurrency_per_core: 8,
   idle_ttl_ms: 60000,
-  max_code_bytes: 1048576,
+  reset_memory_on_reuse: false,
 };
 
 export interface ArtifactProvenance {

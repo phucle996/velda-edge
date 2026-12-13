@@ -2,9 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use velda_container::{
-    ContainerFailMode, ContainerLimits, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT,
-    DEFAULT_LOG_BYTES, DEFAULT_MEMORY_BYTES, MAX_BODY_CLONE_BYTES, MAX_ETP_BINDINGS,
-    MAX_FUEL_LIMIT, MIN_FUEL_LIMIT,
+    ContainerFailMode, ContainerLimits, DEFAULT_LOG_BYTES, DEFAULT_MEMORY_BYTES, MAX_ETP_BINDINGS,
+    RUNTIME_MAX_CALL_DEPTH, RUNTIME_MAX_CODE_BYTES, RUNTIME_MAX_FUEL, RUNTIME_SLICE_FUEL,
 };
 
 pub use super::DomainHeader;
@@ -14,8 +13,7 @@ use crate::SyncError;
 pub const CURRENT_COMPILER_VERSION: u32 = 5;
 const TAG_CONTAINERS: [u8; 8] = *b"CONTAIN\0";
 
-pub const DEFAULT_MAX_REQUEST_BODY_BYTES: u32 = 64 * 1024;
-pub const DEFAULT_SLICE_FUEL: u64 = 50_000;
+pub const DEFAULT_SLICE_FUEL: u64 = RUNTIME_SLICE_FUEL;
 pub const DEFAULT_MAX_CONCURRENCY_PER_CORE: u16 = 8;
 pub const MAX_CONCURRENCY_PER_CORE: u16 = 64;
 pub const DEFAULT_IDLE_TTL_MS: u64 = 60_000;
@@ -26,9 +24,6 @@ pub const MAX_ENV_VAL_BYTES: usize = 8192;
 const fn default_fail_mode() -> ContainerFailMode {
     ContainerFailMode::FailClosed
 }
-const fn default_max_request_body_bytes() -> u32 {
-    DEFAULT_MAX_REQUEST_BODY_BYTES
-}
 const fn default_memory_bytes() -> u32 {
     DEFAULT_MEMORY_BYTES
 }
@@ -36,13 +31,13 @@ const fn default_log_bytes() -> u32 {
     DEFAULT_LOG_BYTES
 }
 const fn default_call_depth() -> u16 {
-    DEFAULT_CALL_DEPTH
+    RUNTIME_MAX_CALL_DEPTH
 }
 const fn default_fuel() -> u64 {
-    DEFAULT_FUEL_LIMIT
+    RUNTIME_MAX_FUEL
 }
 const fn default_slice_fuel() -> u64 {
-    DEFAULT_SLICE_FUEL
+    RUNTIME_SLICE_FUEL
 }
 const fn default_max_concurrency() -> u16 {
     DEFAULT_MAX_CONCURRENCY_PER_CORE
@@ -51,7 +46,7 @@ const fn default_idle_ttl_ms() -> u64 {
     DEFAULT_IDLE_TTL_MS
 }
 const fn default_code_bytes() -> u32 {
-    DEFAULT_CODE_BYTES
+    RUNTIME_MAX_CODE_BYTES
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +66,7 @@ pub struct ContainerSyncConfig {
     pub etps: Vec<String>,
     #[serde(default = "default_fail_mode")]
     pub fail_mode: ContainerFailMode,
-    #[serde(default = "default_max_request_body_bytes")]
+    #[serde(default)]
     pub max_request_body_bytes: u32,
     #[serde(default = "default_memory_bytes")]
     pub max_memory_bytes: u32,
@@ -99,9 +94,9 @@ impl ContainerSyncConfig {
         ContainerLimits {
             max_memory_bytes: self.max_memory_bytes,
             max_log_bytes: self.max_log_bytes,
-            max_call_depth: self.max_call_depth,
-            max_fuel: self.max_fuel,
-            max_code_bytes: self.max_code_bytes,
+            max_call_depth: RUNTIME_MAX_CALL_DEPTH,
+            max_fuel: RUNTIME_MAX_FUEL,
+            max_code_bytes: RUNTIME_MAX_CODE_BYTES,
         }
     }
 }
@@ -165,15 +160,6 @@ pub fn validate_containers(containers: &mut [ContainerSyncConfig]) -> Result<(),
                 ),
             });
         }
-        if c.max_request_body_bytes > MAX_BODY_CLONE_BYTES {
-            return Err(SyncError::Validation {
-                domain: "containers".into(),
-                reason: format!(
-                    "Container '{}' max_request_body_bytes {} exceeds {}",
-                    c.id, c.max_request_body_bytes, MAX_BODY_CLONE_BYTES
-                ),
-            });
-        }
         c.container_limits()
             .validate()
             .map_err(|e| SyncError::Validation {
@@ -223,15 +209,6 @@ pub fn validate_containers(containers: &mut [ContainerSyncConfig]) -> Result<(),
                     reason: format!("Container '{}' has duplicate ETP id '{etp_id}'", c.id),
                 });
             }
-        }
-        if c.slice_fuel < MIN_FUEL_LIMIT || c.slice_fuel > MAX_FUEL_LIMIT {
-            return Err(SyncError::Validation {
-                domain: "containers".into(),
-                reason: format!(
-                    "Container '{}' slice_fuel {} out of bounds",
-                    c.id, c.slice_fuel
-                ),
-            });
         }
         if c.max_concurrency_per_core == 0 || c.max_concurrency_per_core > MAX_CONCURRENCY_PER_CORE
         {

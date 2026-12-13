@@ -5,9 +5,10 @@ use bytes::Bytes;
 use http::StatusCode;
 use velda_container::{
     BakedEnvTable, BakedEtpTable, ContainerFailMode, ContainerImage, ContainerLease,
-    ContainerOutcome, ContainerPool, ETP_ERR_INVALID_BINDING, ETP_ERR_MALFORMED_REQUEST,
-    PHASE_PRE_UPSTREAM, PendingEtpCall, PoolAcquireError, RequestInput, SliceStart, SliceStep,
-    decode_etp_request, encode_etp_response,
+    ContainerLimits, ContainerOutcome, ContainerPool, ETP_ERR_INVALID_BINDING,
+    ETP_ERR_MALFORMED_REQUEST, PHASE_PRE_UPSTREAM, PendingEtpCall, PoolAcquireError,
+    RUNTIME_MAX_CALL_DEPTH, RUNTIME_MAX_CODE_BYTES, RUNTIME_MAX_FUEL, RUNTIME_SLICE_FUEL,
+    RequestInput, SliceStart, SliceStep, decode_etp_request, encode_etp_response,
 };
 use velda_core::{Action, L7Request, L7Response};
 use velda_etp::{EtpInstance, EtpInvokeReq, EtpRegistry};
@@ -27,8 +28,6 @@ pub struct ContainerWorker {
     baked_env: BakedEnvTable,
     baked_etp: BakedEtpTable,
     etp_bindings: Box<[Arc<EtpInstance>]>,
-    max_request_body_bytes: u32,
-    slice_fuel: u64,
     reset_memory_on_reuse: bool,
 }
 
@@ -37,7 +36,6 @@ impl std::fmt::Debug for ContainerWorker {
         f.debug_struct("ContainerWorker")
             .field("id", &self.id)
             .field("pool_id", &self.pool.pool_id())
-            .field("max_request_body_bytes", &self.max_request_body_bytes)
             .finish()
     }
 }
@@ -92,13 +90,17 @@ impl ContainerWorker {
         etp_registry: &EtpRegistry,
         keyring: &velda_seal::SealKeyring,
     ) -> Result<Self, EdgeError> {
-        let image = ContainerImage::from_wasm_serverless(
-            wasm,
-            cfg.container_limits(),
-            cfg.max_request_body_bytes,
-        )
-        .map_err(|e| EdgeError::InvalidConfig {
-            detail: format!("Container '{}': {e}", cfg.id),
+        let limits = ContainerLimits {
+            max_memory_bytes: cfg.max_memory_bytes,
+            max_log_bytes: cfg.max_log_bytes,
+            max_call_depth: RUNTIME_MAX_CALL_DEPTH,
+            max_fuel: RUNTIME_MAX_FUEL,
+            max_code_bytes: RUNTIME_MAX_CODE_BYTES,
+        };
+        let image = ContainerImage::from_wasm_serverless(wasm, limits, 0).map_err(|e| {
+            EdgeError::InvalidConfig {
+                detail: format!("Container '{}': {e}", cfg.id),
+            }
         })?;
         let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
         let aad = velda_seal::aad_container(&cfg.id);
@@ -147,15 +149,8 @@ impl ContainerWorker {
             baked_env,
             baked_etp,
             etp_bindings: etp_bindings.into_boxed_slice(),
-            max_request_body_bytes: cfg.max_request_body_bytes,
-            slice_fuel: cfg.slice_fuel,
             reset_memory_on_reuse: cfg.reset_memory_on_reuse,
         })
-    }
-
-    #[inline(always)]
-    pub const fn max_request_body_bytes(&self) -> u32 {
-        self.max_request_body_bytes
     }
 
     pub fn reclaim_idle_current_core(&self, now_ms: u64) -> usize {
@@ -207,12 +202,12 @@ impl ContainerWorker {
 
         let inst = lease.instance_mut();
         let use_fiber =
-            !self.etp_bindings.is_empty() || self.image.limits().max_fuel > self.slice_fuel;
+            !self.etp_bindings.is_empty() || self.image.limits().max_fuel > RUNTIME_SLICE_FUEL;
         let outcome = if use_fiber {
             let (mut run, mut step) = match inst.start_http_slice(
                 &self.image,
                 &input,
-                self.slice_fuel,
+                RUNTIME_SLICE_FUEL,
                 &mut req.headers,
                 &mut req.body,
                 None,

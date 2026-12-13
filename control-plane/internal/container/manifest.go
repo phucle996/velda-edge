@@ -13,19 +13,16 @@ import (
 const (
 	maxWasmUploadBytes = 16 * 1024 * 1024
 
-	defaultMaxRequestBodyBytes = 64 * 1024
-	maxRequestBodyBytesLimit   = 1024 * 1024
-	minMemoryBytes             = 64 * 1024
-	defaultMemoryBytes         = 4 * 1024 * 1024
-	maxMemoryBytes             = 64 * 1024 * 1024
-	defaultLogBytes            = 4 * 1024
-	defaultCallDepth           = 64
-	defaultFuelLimit           = 100000
-	defaultSliceFuel           = 50000
-	defaultMaxConcurrency      = 8
-	defaultIdleTTLMs           = 60000
-	defaultCodeBytes           = 1024 * 1024
-	maxETPBindings             = 64
+	minMemoryBytes        = 64 * 1024
+	defaultMemoryBytes    = 4 * 1024 * 1024
+	maxMemoryBytes        = 64 * 1024 * 1024
+	defaultLogBytes       = 4 * 1024
+	defaultCallDepth      = 256
+	defaultFuelLimit      = 50000000
+	defaultMaxConcurrency = 8
+	defaultIdleTTLMs      = 60000
+	defaultCodeBytes      = 4 * 1024 * 1024
+	maxETPBindings        = 64
 )
 
 func defaultContainerLimits() ContainerLimits {
@@ -88,15 +85,10 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	setDefault("fail_mode", "fail_closed")
 	setDefault("env", map[string]any{})
 	setDefault("etps", []any{})
-	setDefault("max_request_body_bytes", float64(defaultMaxRequestBodyBytes))
 	setDefault("max_memory_bytes", float64(defaultMemoryBytes))
 	setDefault("max_log_bytes", float64(defaultLogBytes))
-	setDefault("max_call_depth", float64(defaultCallDepth))
-	setDefault("max_fuel", float64(defaultFuelLimit))
-	setDefault("slice_fuel", float64(defaultSliceFuel))
 	setDefault("max_concurrency_per_core", float64(defaultMaxConcurrency))
 	setDefault("idle_ttl_ms", float64(defaultIdleTTLMs))
-	setDefault("max_code_bytes", float64(defaultCodeBytes))
 	setDefault("reset_memory_on_reuse", false)
 
 	fm, okFM := cfg["fail_mode"].(string)
@@ -145,10 +137,6 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 	cfg["etps"] = cleanETPs
 
-	if bodyF, ok := cfg["max_request_body_bytes"].(float64); !ok || float64(int64(bodyF)) != bodyF || bodyF < 0 || bodyF > maxRequestBodyBytesLimit {
-		return errx.Validation("invalid_config", fmt.Sprintf("container max_request_body_bytes must be between 0 and %d", maxRequestBodyBytesLimit))
-	}
-
 	checkAlignedBound := func(field string, minV, maxV, align int64) error {
 		f, ok := cfg[field].(float64)
 		v := int64(f)
@@ -163,19 +151,6 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	if err := checkAlignedBound("max_log_bytes", 0, 64*1024, 4096); err != nil {
 		return err
 	}
-	if err := checkAlignedBound("max_code_bytes", 4096, 4*1024*1024, 4096); err != nil {
-		return err
-	}
-
-	if cd, ok := cfg["max_call_depth"].(float64); !ok || cd < 4 || cd > 256 {
-		return errx.Validation("invalid_config", "container max_call_depth must be between 4 and 256")
-	}
-	if mf, ok := cfg["max_fuel"].(float64); !ok || mf < 1000 || mf > 50000000 {
-		return errx.Validation("invalid_config", "container max_fuel must be between 1000 and 50000000")
-	}
-	if sf, ok := cfg["slice_fuel"].(float64); !ok || sf < 1000 || sf > 50000000 {
-		return errx.Validation("invalid_config", "container slice_fuel must be between 1000 and 50000000")
-	}
 	if mc, ok := cfg["max_concurrency_per_core"].(float64); !ok || mc < 1 || mc > 64 {
 		return errx.Validation("invalid_config", "container max_concurrency_per_core must be between 1 and 64")
 	}
@@ -185,6 +160,11 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	if _, ok := cfg["reset_memory_on_reuse"].(bool); !ok {
 		return errx.Validation("invalid_config", "container reset_memory_on_reuse must be a boolean")
 	}
+	delete(cfg, "max_request_body_bytes")
+	delete(cfg, "max_call_depth")
+	delete(cfg, "max_fuel")
+	delete(cfg, "slice_fuel")
+	delete(cfg, "max_code_bytes")
 	delete(cfg, "max_etp_calls")
 	delete(cfg, "max_rodata_bytes")
 	delete(cfg, "max_stack_bytes")

@@ -673,18 +673,6 @@ async fn process_http3_request(
                 .await;
             return;
         };
-        let max_body = worker.max_request_body_bytes() as usize;
-        if max_body > 0 && req.body.len() > max_body {
-            let _ = responder
-                .send_response(
-                    velda_http3::server::early_response::precompiled_early_response(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        Some(req.headers.request_id()),
-                    ),
-                )
-                .await;
-            return;
-        }
         let bytes_rx = req.body.len() as u64;
         let mut resp = worker.handle_http(&mut req).await;
         resp.headers

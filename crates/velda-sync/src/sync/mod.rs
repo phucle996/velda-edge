@@ -466,7 +466,7 @@ impl SyncComposition {
             required.push(RequiredArtifact {
                 sha256: c.artifact_sha256.clone(),
                 limits: c.container_limits(),
-                serverless_body_bytes: Some(c.max_request_body_bytes),
+                serverless_body_bytes: Some(0),
                 domain: "containers",
             });
         }

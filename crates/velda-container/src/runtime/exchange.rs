@@ -68,6 +68,7 @@ pub(crate) fn prepare_request_arena(
     let arena_len = inst.arena_len;
     let header_off = inst.header_off;
     let body_off = inst.body_off;
+    let body_cap = inst.body_cap;
     let mut_log_off = inst.mut_log_off;
     let mut_log_cap = inst.mut_log_cap;
     let log_buf_off = inst.arena.log_buf_off;
@@ -131,9 +132,9 @@ pub(crate) fn prepare_request_arena(
             0
         };
 
-        let curr_body_len = if !hdr_overflow && meta.body_mode.is_clone() {
+        let curr_body_len = if !hdr_overflow && body_cap > 0 {
             let b_slice = body.as_slice();
-            let dst = &mut arena_slice[body_off..body_off + meta.body_max_bytes as usize];
+            let dst = &mut arena_slice[body_off..body_off + body_cap];
             dst[..b_slice.len()].copy_from_slice(b_slice);
             if b_slice.len() < inst.prev_body_len {
                 dst[b_slice.len()..inst.prev_body_len].fill(0);
@@ -172,7 +173,7 @@ pub(crate) fn prepare_request_arena(
         put_u32(
             arena_slice,
             44,
-            if meta.body_mode.is_clone() {
+            if body_cap > 0 {
                 (arena_ptr + body_off) as u32
             } else {
                 0

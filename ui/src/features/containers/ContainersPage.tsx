@@ -25,6 +25,7 @@ import { KvMapEditor, NumberInput } from '../plugins/editors';
 import { ContainersTab } from './ContainersTab';
 import { DeployTab } from './DeployTab';
 import {
+  CONTAINER_MEMORY_PRESETS,
   DEFAULT_CONTAINER_LIMITS,
   HTTP_METHODS,
   formatBytes,
@@ -534,15 +535,20 @@ export function ContainersPage() {
                     Arena Limits & Trap Policy
                   </button>
                   {limitsOpen && (
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 mt-3">
-                      <Field label="Max Memory (B)">
-                        <NumberInput
-                          value={limits.max_memory_bytes}
-                          onChange={(v) => setLimits((l) => ({ ...l, max_memory_bytes: v ?? 4194304 }))}
-                          min={65536}
-                          max={67108864}
-                          step={65536}
-                        />
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 mt-3">
+                      <Field label="Memory Limit">
+                        <Select
+                          value={String(limits.max_memory_bytes)}
+                          onChange={(e) =>
+                            setLimits((l) => ({ ...l, max_memory_bytes: Number(e.target.value) || 4194304 }))
+                          }
+                        >
+                          {CONTAINER_MEMORY_PRESETS.map((p) => (
+                            <option key={p.bytes} value={String(p.bytes)}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </Select>
                       </Field>
                       <Field label="Max Log (B)">
                         <NumberInput
@@ -551,14 +557,6 @@ export function ContainersPage() {
                           min={0}
                           max={65536}
                           step={4096}
-                        />
-                      </Field>
-                      <Field label="Max Fuel">
-                        <NumberInput
-                          value={limits.max_fuel}
-                          onChange={(v) => setLimits((l) => ({ ...l, max_fuel: v ?? 100000 }))}
-                          min={1000}
-                          max={50000000}
                         />
                       </Field>
                       <Field label="Trap Fail Mode">

@@ -170,7 +170,19 @@ impl ContainerImage {
 
         let header_off = CTX_HEADER_LEN + META_SCRATCH_LEN;
         let body_off = header_off + self.module.meta.header_max_bytes as usize;
-        let mut_log_off = body_off + self.module.meta.body_max_bytes as usize;
+        let body_cap = if self.module.serverless_auto_body {
+            let avail = arena_len.saturating_sub(body_off + MIN_MUT_LOG_LEN);
+            if avail >= 96 * 1024 {
+                64 * 1024
+            } else {
+                (avail / 2) & !4095
+            }
+        } else if self.module.meta.body_mode.is_clone() {
+            self.module.meta.body_max_bytes as usize
+        } else {
+            0
+        };
+        let mut_log_off = body_off + body_cap;
         let mut_log_cap = arena_len.saturating_sub(mut_log_off);
         if mut_log_cap < MIN_MUT_LOG_LEN {
             return Err(ContainerError::Validation(format!(
@@ -186,6 +198,7 @@ impl ContainerImage {
             arena_len,
             header_off,
             body_off,
+            body_cap,
             mut_log_off,
             mut_log_cap,
             etp_binding_count: baked_etp.count(),
@@ -230,6 +243,7 @@ pub struct ContainerInstance {
     pub arena_len: usize,
     pub(crate) header_off: usize,
     pub(crate) body_off: usize,
+    pub body_cap: usize,
     pub(crate) mut_log_off: usize,
     pub(crate) mut_log_cap: usize,
     pub(crate) etp_binding_count: u16,

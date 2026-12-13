@@ -962,22 +962,12 @@ async fn serve_http2_stream(
         l7_req.ingress_time_nanos = ingress_time_nanos;
         l7_req.state = req_state;
 
-        let max_body = worker.max_request_body_bytes() as usize;
-        if !receiver.is_end_stream() && max_body > 0 {
+        if !receiver.is_end_stream() {
             match receiver
                 .consume_all_into_slab(Some((&meta.memory_arena, meta.io_owner)))
                 .await
             {
                 Ok(body) => {
-                    if body.len() > max_body {
-                        let mut resp = velda_http2::server::early_response::status_response(
-                            velda_core::Reason::PayloadTooLarge,
-                            l7_req.headers,
-                        );
-                        meta.inject_response_headers(&mut resp.headers);
-                        let _ = responder.send_response_and_cancel_upload(&resp);
-                        return;
-                    }
                     l7_req.body = body;
                 }
                 Err(err) => {

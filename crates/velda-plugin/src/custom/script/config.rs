@@ -20,6 +20,21 @@ pub const MAX_CONCURRENCY_PER_CORE: u16 = 64;
 pub const DEFAULT_IDLE_TTL_MS: u64 = 60_000;
 
 #[inline]
+const fn default_call_depth() -> u16 {
+    DEFAULT_CALL_DEPTH
+}
+
+#[inline]
+const fn default_fuel_limit() -> u64 {
+    DEFAULT_FUEL_LIMIT
+}
+
+#[inline]
+const fn default_code_bytes() -> u32 {
+    DEFAULT_CODE_BYTES
+}
+
+#[inline]
 const fn default_slice_fuel() -> u64 {
     DEFAULT_SLICE_FUEL
 }
@@ -45,7 +60,9 @@ pub struct CustomScriptConfig {
     pub env: BTreeMap<String, String>,
     pub max_memory_bytes: u32,
     pub max_log_bytes: u32,
+    #[serde(default = "default_call_depth")]
     pub max_call_depth: u16,
+    #[serde(default = "default_fuel_limit")]
     pub max_fuel: u64,
     #[serde(default = "default_slice_fuel")]
     pub slice_fuel: u64,
@@ -53,6 +70,7 @@ pub struct CustomScriptConfig {
     pub max_concurrency_per_core: u16,
     #[serde(default = "default_idle_ttl_ms")]
     pub idle_ttl_ms: u64,
+    #[serde(default = "default_code_bytes")]
     pub max_code_bytes: u32,
 }
 

@@ -3,7 +3,12 @@ import { CheckCircle2, FileCode2, Upload, XCircle } from 'lucide-react';
 import { apiRequest } from '../../../../api/client';
 import { Badge, Field, Input, Select } from '../../../../components/ui';
 import { SealedEnvEditor } from '../../../containers/SealedEnvEditor';
-import { formatBytes, type UploadArtifactResult, type VeldaMeta } from '../../../containers/types';
+import {
+  CONTAINER_MEMORY_PRESETS,
+  formatBytes,
+  type UploadArtifactResult,
+  type VeldaMeta,
+} from '../../../containers/types';
 import { NumberInput, SubSection } from '../../editors';
 import {
   asNumber,
@@ -15,14 +20,10 @@ import {
 
 function CustomScriptForm({ config, onChange }: PluginFormProps) {
   const artifactSha = asString(config.artifact_sha256);
-  const maxFuel = asNumber(config.max_fuel, 100000);
-  const sliceFuel = asNumber(config.slice_fuel, 50000);
   const maxConcurrencyPerCore = asNumber(config.max_concurrency_per_core, 8);
   const idleTtlMs = asNumber(config.idle_ttl_ms, 60000);
   const maxMemoryBytes = asNumber(config.max_memory_bytes, 4194304);
   const maxLogBytes = asNumber(config.max_log_bytes, 4096);
-  const maxCallDepth = asNumber(config.max_call_depth, 64);
-  const maxCodeBytes = asNumber(config.max_code_bytes, 1048576);
   const failMode = asString(config.fail_mode, 'fail_closed');
   const env = asStringMap(config.env);
 
@@ -151,18 +152,24 @@ function CustomScriptForm({ config, onChange }: PluginFormProps) {
       </SubSection>
 
       <SubSection
-        title="3. Arena Limits & Execution Policy"
-        description="Lightweight scripts (max_fuel <= slice_fuel) run inline synchronously; heavy scripts yield cooperatively per fuel-slice on a per-core slot pool."
+        title="3. Runtime Limits & Execution Policy"
+        description="CPU fuel, cooperative slice yield, and call stack depth are enforced automatically by the edge runtime."
       >
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <Field label="Max Memory (bytes)" hint="64 KiB step, up to 64 MiB">
-            <NumberInput
-              value={maxMemoryBytes}
-              onChange={(v) => patch({ max_memory_bytes: v ?? 4194304 })}
-              min={65536}
-              max={67108864}
-              step={65536}
-            />
+          <Field label="Memory Limit" hint="OOMKilled immediately when exceeded">
+            <Select
+              value={String(maxMemoryBytes)}
+              onChange={(e) => patch({ max_memory_bytes: Number(e.target.value) || 4194304 })}
+            >
+              {!CONTAINER_MEMORY_PRESETS.some((p) => p.bytes === maxMemoryBytes) && (
+                <option value={String(maxMemoryBytes)}>{formatBytes(maxMemoryBytes)}</option>
+              )}
+              {CONTAINER_MEMORY_PRESETS.map((p) => (
+                <option key={p.bytes} value={String(p.bytes)}>
+                  {p.label}
+                </option>
+              ))}
+            </Select>
           </Field>
           <Field label="Max Log Buffer (bytes)" hint="0 = off, 4 KiB step">
             <NumberInput
@@ -173,29 +180,11 @@ function CustomScriptForm({ config, onChange }: PluginFormProps) {
               step={4096}
             />
           </Field>
-          <Field label="Max Call Depth" hint="4..256">
-            <NumberInput
-              value={maxCallDepth}
-              onChange={(v) => patch({ max_call_depth: v ?? 64 })}
-              min={4}
-              max={256}
-            />
-          </Field>
-          <Field label="Max Fuel" hint="Total CPU budget">
-            <NumberInput
-              value={maxFuel}
-              onChange={(v) => patch({ max_fuel: v ?? 100000 })}
-              min={1000}
-              max={50000000}
-            />
-          </Field>
-          <Field label="Slice Fuel" hint="Yield quantum">
-            <NumberInput
-              value={sliceFuel}
-              onChange={(v) => patch({ slice_fuel: v ?? 50000 })}
-              min={1000}
-              max={50000000}
-            />
+          <Field label="Trap Fail Mode">
+            <Select value={failMode} onChange={(e) => patch({ fail_mode: e.target.value })}>
+              <option value="fail_closed">fail_closed (500 on trap)</option>
+              <option value="fail_open">fail_open (continue)</option>
+            </Select>
           </Field>
           <Field label="Concurrency / Core" hint="1..64 u64 slots">
             <NumberInput
@@ -212,21 +201,6 @@ function CustomScriptForm({ config, onChange }: PluginFormProps) {
               min={0}
               max={86400000}
             />
-          </Field>
-          <Field label="Max Code (bytes)" hint="4 KiB step">
-            <NumberInput
-              value={maxCodeBytes}
-              onChange={(v) => patch({ max_code_bytes: v ?? 1048576 })}
-              min={4096}
-              max={4194304}
-              step={4096}
-            />
-          </Field>
-          <Field label="Trap Fail Mode">
-            <Select value={failMode} onChange={(e) => patch({ fail_mode: e.target.value })}>
-              <option value="fail_closed">fail_closed (500 on trap)</option>
-              <option value="fail_open">fail_open (continue)</option>
-            </Select>
           </Field>
         </div>
       </SubSection>
@@ -250,23 +224,16 @@ export const customScriptPlugin: PluginDefinition = {
     env: {},
     max_memory_bytes: 4194304,
     max_log_bytes: 4096,
-    max_call_depth: 64,
-    max_fuel: 100000,
-    slice_fuel: 50000,
     max_concurrency_per_core: 8,
     idle_ttl_ms: 60000,
-    max_code_bytes: 1048576,
   },
   summarize: (cfg) => {
     const sha = asString(cfg.artifact_sha256);
-    const fuel = asNumber(cfg.max_fuel, 100000);
-    const slice = asNumber(cfg.slice_fuel, 50000);
     const memMb = (asNumber(cfg.max_memory_bytes, 4194304) / (1024 * 1024)).toFixed(1).replace(/\.0$/, '');
     const mode = asString(cfg.fail_mode, 'fail_closed');
     const envCount = Object.keys(asStringMap(cfg.env)).length;
-    const slicedTag = fuel > slice ? ` · slice ${slice.toLocaleString()}` : '';
     const envTag = envCount > 0 ? ` · ${envCount} env` : '';
-    return `${sha ? `${sha.slice(0, 10)}…` : 'no script'} · ${memMb} MiB · fuel ${fuel.toLocaleString()}${slicedTag}${envTag} · ${mode}`;
+    return `${sha ? `${sha.slice(0, 10)}…` : 'no script'} · ${memMb} MiB${envTag} · ${mode}`;
   },
   Form: CustomScriptForm,
 };

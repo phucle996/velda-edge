@@ -18,15 +18,19 @@ pub const DEFAULT_LOG_BYTES: u32 = 4 * 1024;
 pub const MAX_LOG_BYTES: u32 = 64 * 1024;
 
 pub const MIN_CALL_DEPTH: u16 = 4;
-pub const DEFAULT_CALL_DEPTH: u16 = 64;
+pub const DEFAULT_CALL_DEPTH: u16 = 256;
 pub const MAX_CALL_DEPTH: u16 = 256;
 
 pub const MIN_FUEL_LIMIT: u64 = 1_000;
-pub const DEFAULT_FUEL_LIMIT: u64 = 100_000;
+pub const DEFAULT_FUEL_LIMIT: u64 = 50_000_000;
 pub const MAX_FUEL_LIMIT: u64 = 50_000_000;
+pub const RUNTIME_MAX_FUEL: u64 = MAX_FUEL_LIMIT;
+pub const RUNTIME_SLICE_FUEL: u64 = 50_000;
+pub const RUNTIME_MAX_CALL_DEPTH: u16 = MAX_CALL_DEPTH;
+pub const RUNTIME_MAX_CODE_BYTES: u32 = MAX_CODE_BYTES;
 
 pub const MIN_CODE_BYTES: u32 = 4 * 1024;
-pub const DEFAULT_CODE_BYTES: u32 = 1024 * 1024;
+pub const DEFAULT_CODE_BYTES: u32 = 4 * 1024 * 1024;
 pub const MAX_CODE_BYTES: u32 = 4 * 1024 * 1024;
 
 pub const MAX_ETP_CALLS: u32 = 64;
@@ -37,14 +41,32 @@ pub struct ContainerLimits {
     pub max_memory_bytes: u32,
     #[serde(default = "default_log_bytes")]
     pub max_log_bytes: u32,
+    #[serde(default = "default_call_depth")]
     pub max_call_depth: u16,
+    #[serde(default = "default_fuel_limit")]
     pub max_fuel: u64,
+    #[serde(default = "default_code_bytes")]
     pub max_code_bytes: u32,
 }
 
 #[inline]
 const fn default_log_bytes() -> u32 {
     DEFAULT_LOG_BYTES
+}
+
+#[inline]
+const fn default_call_depth() -> u16 {
+    DEFAULT_CALL_DEPTH
+}
+
+#[inline]
+const fn default_fuel_limit() -> u64 {
+    DEFAULT_FUEL_LIMIT
+}
+
+#[inline]
+const fn default_code_bytes() -> u32 {
+    DEFAULT_CODE_BYTES
 }
 
 impl Default for ContainerLimits {

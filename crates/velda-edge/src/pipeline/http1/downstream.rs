@@ -322,36 +322,12 @@ where
         l7_req.ingress_time_nanos = ingress_nanos;
         l7_req.state = req_state;
 
-        let max_body = worker.max_request_body_bytes() as usize;
-        if framing != Http1BodyFraming::Empty && max_body > 0 {
+        if framing != Http1BodyFraming::Empty {
             match conn
                 .read_body_into_slab(framing, Some((&meta.memory_arena, meta.io_owner)))
                 .await
             {
                 Ok(body) => {
-                    if body.len() > max_body {
-                        abort_early_error(
-                            conn,
-                            meta,
-                            StatusCode::PAYLOAD_TOO_LARGE,
-                            velda_core::Reason::PayloadTooLarge,
-                            EarlyErrorTelemetry {
-                                emit_telemetry,
-                                request_id,
-                                ingress_nanos,
-                                override_duration_ns: None,
-                                route_id,
-                                upstream_id: target_upstream,
-                                method: log_method,
-                                ua_family,
-                                ua_os,
-                                ua_major_version,
-                                headers_and_uri: Some((&l7_req.headers, &l7_req.uri)),
-                            },
-                        )
-                        .await;
-                        return false;
-                    }
                     l7_req.body = body;
                     framing = Http1BodyFraming::Empty;
                 }

@@ -501,7 +501,6 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 			"artifact_sha256", "task_weight", "run_in_background",
 			"fail_mode", "env",
 			"max_memory_bytes", "max_log_bytes",
-			"max_call_depth", "max_fuel", "max_code_bytes",
 		} {
 			if _, ok := cfg[k]; !ok {
 				return errx.Validation("invalid_config", fmt.Sprintf("custom_script is missing required field %q", k))
@@ -569,16 +568,22 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 		if err := checkAlignedBound("max_log_bytes", 0, 64*1024, 4096); err != nil {
 			return err
 		}
-		if err := checkAlignedBound("max_code_bytes", 4096, 4*1024*1024, 4096); err != nil {
-			return err
+		if rawCode, exists := cfg["max_code_bytes"]; exists && rawCode != nil {
+			if err := checkAlignedBound("max_code_bytes", 4096, 4*1024*1024, 4096); err != nil {
+				return err
+			}
 		}
-		cd, okCD := cfg["max_call_depth"].(float64)
-		if !okCD || cd < 4 || cd > 256 {
-			return errx.Validation("invalid_config", "custom_script max_call_depth must be between 4 and 256")
+		if rawCD, exists := cfg["max_call_depth"]; exists && rawCD != nil {
+			cd, okCD := rawCD.(float64)
+			if !okCD || cd < 4 || cd > 256 {
+				return errx.Validation("invalid_config", "custom_script max_call_depth must be between 4 and 256")
+			}
 		}
-		mf, okMF := cfg["max_fuel"].(float64)
-		if !okMF || mf < 1000 || mf > 50000000 {
-			return errx.Validation("invalid_config", "custom_script max_fuel must be between 1000 and 50000000")
+		if rawMF, exists := cfg["max_fuel"]; exists && rawMF != nil {
+			mf, okMF := rawMF.(float64)
+			if !okMF || mf < 1000 || mf > 50000000 {
+				return errx.Validation("invalid_config", "custom_script max_fuel must be between 1000 and 50000000")
+			}
 		}
 	}
 	return nil

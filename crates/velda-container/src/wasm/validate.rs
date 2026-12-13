@@ -237,6 +237,7 @@ pub struct ValidatedFunc {
 #[derive(Debug, Clone)]
 pub struct ValidatedModule {
     pub meta: VeldaMeta,
+    pub serverless_auto_body: bool,
     pub limits: ContainerLimits,
     pub types: Box<[FuncType]>,
     pub host_imports: Box<[HostFuncId]>,
@@ -295,6 +296,8 @@ fn validate_decoded_with_default(
     limits: ContainerLimits,
     default_meta: Option<VeldaMeta>,
 ) -> Result<ValidatedModule, ContainerError> {
+    let serverless_auto_body =
+        decoded.velda_meta.is_none() && matches!(default_meta, Some(m) if m.body_max_bytes == 0);
     let meta = match decoded.velda_meta.or(default_meta) {
         Some(m) => m,
         None => {
@@ -578,6 +581,7 @@ fn validate_decoded_with_default(
 
     Ok(ValidatedModule {
         meta,
+        serverless_auto_body,
         limits,
         types: decoded.types,
         host_imports: host_imports.into_boxed_slice(),
