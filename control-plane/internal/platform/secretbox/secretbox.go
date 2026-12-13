@@ -92,7 +92,7 @@ func NewWithFallbacks(primary string, fallbacks []string) *Box {
 }
 
 func IsSealed(stored string) bool {
-	return strings.HasPrefix(stored, encPrefix)
+	return strings.HasPrefix(stored, encPrefix) || strings.HasPrefix(stored, VSealPrefix)
 }
 
 func (b *Box) Enabled() bool {
