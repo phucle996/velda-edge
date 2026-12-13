@@ -80,5 +80,8 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		}
 		out = append(out, u)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, errx.Internal("iterate upstreams", err)
+	}
 	return out, total, nil
 }

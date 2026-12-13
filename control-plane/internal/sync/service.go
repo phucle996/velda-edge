@@ -17,6 +17,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 const (
@@ -317,4 +318,51 @@ func (s *Service) GetRelease(ctx context.Context, rev uint64) (*Release, error) 
 	}
 	rel.DomainsJSON = secretbox.RedactJSON(rel.DomainsJSON, secretbox.AllConfigSecretKeys())
 	return rel, nil
+}
+
+func (s *Service) FilterReleaseForActor(ctx context.Context, actor user.Actor, rel *Release) {
+	if rel == nil || len(rel.DomainsJSON) == 0 || actor.EffectiveLevel() == user.RootLevel {
+		return
+	}
+	var domains map[string]json.RawMessage
+	if json.Unmarshal(rel.DomainsJSON, &domains) != nil {
+		return
+	}
+	etpRaw, ok := domains["etp"]
+	if !ok || len(etpRaw) == 0 {
+		return
+	}
+	var wrapper map[string]json.RawMessage
+	if json.Unmarshal(etpRaw, &wrapper) != nil {
+		return
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(wrapper["etps"], &items) != nil {
+		return
+	}
+	etpList, _, err := s.etps.List(ctx, 10_000, 0, nil)
+	if err != nil {
+		return
+	}
+	owners := make(map[string]etp.ETP, len(etpList))
+	for _, e := range etpList {
+		owners[e.ID] = e
+	}
+	kept := make([]json.RawMessage, 0, len(items))
+	for _, it := range items {
+		var meta struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(it, &meta) != nil {
+			continue
+		}
+		if e, found := owners[meta.ID]; found && etp.CanAccess(actor, e.OwnerID, e.OwnerLevel) {
+			kept = append(kept, it)
+		}
+	}
+	wrapper["etps"], _ = json.Marshal(kept)
+	domains["etp"], _ = json.Marshal(wrapper)
+	if out, err := json.Marshal(domains); err == nil {
+		rel.DomainsJSON = out
+	}
 }

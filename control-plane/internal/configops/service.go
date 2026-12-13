@@ -57,11 +57,15 @@ func (s *Service) Export(ctx context.Context, actor user.Actor, include map[stri
 		ExportedAt:    time.Now().UTC(),
 	}
 
-	if include["listeners"] || include["upstreams"] || include["containers"] || include["tls"] || include["etp"] || include["plugins"] || include["routes"] {
-		draft, err := s.syncSvc.ReadWorkingDraft(ctx)
+	var draft *syncbranch.WorkingDraft
+	needDraft := include["listeners"] || include["upstreams"] || include["containers"] || include["tls"] || include["etp"] || include["plugins"] || include["routes"] ||
+		(actor.EffectiveLevel() != user.RootLevel && (include["commits"] || include["prs"]))
+	if needDraft {
+		d, err := s.syncSvc.ReadWorkingDraft(ctx)
 		if err != nil {
 			return nil, err
 		}
+		draft = &d
 		if include["listeners"] {
 			v := draft.Listeners
 			if v == nil {
@@ -116,8 +120,14 @@ func (s *Service) Export(ctx context.Context, actor user.Actor, include map[stri
 		}
 	}
 
+	var owners map[string]etpOwnerInfo
+	if draft != nil && actor.EffectiveLevel() != user.RootLevel {
+		owners = buildETPOwnerMap(draft.ETPs)
+	}
+
 	if include["active_release"] {
 		if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil {
+			s.syncSvc.FilterReleaseForActor(ctx, actor, active)
 			bundle.ActiveRelease = active
 		}
 	}
@@ -129,6 +139,9 @@ func (s *Service) Export(ctx context.Context, actor user.Actor, include map[stri
 		if rels == nil {
 			rels = []syncbranch.Release{}
 		}
+		for i := range rels {
+			s.syncSvc.FilterReleaseForActor(ctx, actor, &rels[i])
+		}
 		bundle.Releases = &rels
 	}
 	if include["commits"] {
@@ -136,6 +149,7 @@ func (s *Service) Export(ctx context.Context, actor user.Actor, include map[stri
 		if err != nil {
 			return nil, err
 		}
+		commits = filterExportCommitsForActor(actor, commits, owners)
 		bundle.Commits = &commits
 	}
 	if include["prs"] {
@@ -143,6 +157,7 @@ func (s *Service) Export(ctx context.Context, actor user.Actor, include map[stri
 		if err != nil {
 			return nil, err
 		}
+		prs = filterExportPRsForActor(actor, prs, owners)
 		bundle.PRs = &prs
 	}
 	if include["discussions"] {

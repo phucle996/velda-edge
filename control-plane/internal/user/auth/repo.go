@@ -327,6 +327,9 @@ func (r *Repository) FindUserByUsername(ctx context.Context, username string) (*
 			}
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, "", errx.Internal("iterate user", err)
+	}
 	if !foundUser {
 		return nil, "", nil
 	}
@@ -397,6 +400,9 @@ func (r *Repository) GetUserByID(ctx context.Context, id string) (*user.User, er
 				IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate user", err)
 	}
 	if !foundUser {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
@@ -494,6 +500,9 @@ func (r *Repository) GetSessionUser(ctx context.Context, tokenHash string) (*use
 				IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, time.Time{}, errx.Internal("iterate session user", err)
 	}
 	if !foundUser || !uRec.Enabled {
 		return nil, time.Time{}, nil
@@ -656,6 +665,9 @@ func (r *Repository) ListPublicOIDCProviders(ctx context.Context) ([]user.Public
 			ProviderType: rec.ProviderType,
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate public oidc providers", err)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
@@ -727,6 +739,10 @@ func (r *Repository) LinkUserIdentity(ctx context.Context, userID, providerID, s
 			return errx.Conflict("identity_already_linked", "this external account is already linked to another user", nil)
 		}
 		id = rowID
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return errx.Internal("iterate identity link", err)
 	}
 	_ = rows.Close()
 	if id == "" {
@@ -814,6 +830,9 @@ func (r *Repository) FindUserByIdentity(ctx context.Context, providerID, subject
 				IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", errx.Internal("iterate identity user", err)
 	}
 	if !foundUser {
 		return nil, "", nil
@@ -907,6 +926,9 @@ func (r *Repository) ListAPITokens(ctx context.Context) ([]APIToken, error) {
 			LastUsedAt: lastUsed,
 			CreatedAt:  createdAt,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate api tokens", err)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Level != out[j].Level {

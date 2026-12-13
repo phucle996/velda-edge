@@ -166,6 +166,9 @@ func (r *Repository) ListCommits(ctx context.Context, authorID string, unmergedO
 		c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
 		out = append(out, c)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate commits", err)
+	}
 	return out, nil
 }
 
@@ -234,6 +237,9 @@ func (r *Repository) LoadCommitsRaw(ctx context.Context, commitIDs []string) ([]
 		c.Payload = secretbox.RedactJSON(raw, secretbox.AllConfigSecretKeys())
 		byID[c.ID] = loaded{commit: c, part: part}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, errx.Internal("iterate commits", err)
+	}
 	items := make([]loaded, 0, len(unique))
 	for _, cid := range unique {
 		it, ok := byID[cid]
@@ -273,6 +279,9 @@ func (r *Repository) LoadActorCommitParts(ctx context.Context, authorID string) 
 			return nil, errx.Internal("scan actor commit", err)
 		}
 		parts = append(parts, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate actor commits", err)
 	}
 	return parts, nil
 }
@@ -350,6 +359,9 @@ func (r *Repository) ListPRs(ctx context.Context, status string) ([]ChangeReques
 		pr.Diff = secretbox.RedactJSON(pr.Diff, secretbox.AllConfigSecretKeys())
 		out = append(out, pr)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate change requests", err)
+	}
 	return out, nil
 }
 
@@ -369,6 +381,9 @@ func (r *Repository) ListPRComments(ctx context.Context, prID string) ([]PRComme
 			return nil, errx.Internal("scan pr comment", err)
 		}
 		out = append(out, cm)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate pr comments", err)
 	}
 	return out, nil
 }
@@ -623,6 +638,9 @@ func (r *Repository) ListDiscussions(ctx context.Context, status string) ([]Disc
 		}
 		out = append(out, d)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate discussions", err)
+	}
 	return out, nil
 }
 
@@ -642,6 +660,9 @@ func (r *Repository) ListDiscussionComments(ctx context.Context, discussionID st
 			return nil, errx.Internal("scan discussion comment", err)
 		}
 		out = append(out, cm)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate discussion comments", err)
 	}
 	return out, nil
 }

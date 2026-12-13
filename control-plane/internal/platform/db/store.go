@@ -175,7 +175,7 @@ func (s *Store) TimeArg(t time.Time) any {
 	if s.IsPostgres() {
 		return u
 	}
-	return u.Format(time.RFC3339Nano)
+	return u.Format("2006-01-02T15:04:05.000000000Z")
 }
 
 func (s *Store) NowArg() any {

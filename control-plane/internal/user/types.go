@@ -143,6 +143,15 @@ func (a Actor) HasPermission(perm string) bool {
 	return false
 }
 
+func (a Actor) HasAllPermissions(perms []string) bool {
+	for _, p := range perms {
+		if !a.HasPermission(p) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a Actor) IsAdmin() bool {
 	if len(a.Permissions) < len(AllPermissions) {
 		return false

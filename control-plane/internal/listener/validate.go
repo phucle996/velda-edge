@@ -82,6 +82,27 @@ func validateRaw(c *RawConfig) error {
 	return nil
 }
 
+func AddressesOverlap(a, b string) bool {
+	hostA, portA, errA := net.SplitHostPort(strings.TrimSpace(a))
+	hostB, portB, errB := net.SplitHostPort(strings.TrimSpace(b))
+	if errA != nil || errB != nil || portA != portB {
+		return false
+	}
+	ipA := net.ParseIP(hostA)
+	ipB := net.ParseIP(hostB)
+	if ipA == nil || ipB == nil {
+		return strings.EqualFold(hostA, hostB)
+	}
+	if ipA.Equal(ipB) {
+		return true
+	}
+	isV4A, isV4B := ipA.To4() != nil, ipB.To4() != nil
+	if isV4A == isV4B {
+		return ipA.IsUnspecified() || ipB.IsUnspecified()
+	}
+	return (ipA.IsUnspecified() && !isV4A) || (ipB.IsUnspecified() && !isV4B)
+}
+
 func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	if err := errx.ValidateSlugID(id); err != nil {
 		return err

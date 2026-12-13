@@ -80,6 +80,9 @@ func (r *Repository) List(ctx context.Context, limit int) ([]ArtifactMeta, error
 		}
 		out = append(out, m)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate plugin artifacts", err)
+	}
 	return out, nil
 }
 
@@ -125,6 +128,9 @@ func (r *Repository) ListContainers(ctx context.Context, limit, offset int, enab
 			return nil, 0, errx.Internal("scan container", err)
 		}
 		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, errx.Internal("iterate containers", err)
 	}
 	return out, total, nil
 }

@@ -24,6 +24,10 @@ func (s *Service) ResolveUser(ctx context.Context, id string) (*user.User, error
 	return s.repo.GetUser(ctx, id)
 }
 
+func canManageUser(actor user.Actor, target *user.User) bool {
+	return actor.CanManageLevel(target.EffectiveLevel()) && actor.HasAllPermissions(target.Permissions)
+}
+
 func (s *Service) ListUsers(ctx context.Context, actor user.Actor) ([]user.User, error) {
 	items, err := s.repo.ListUsers(ctx)
 	if err != nil {
@@ -32,7 +36,8 @@ func (s *Service) ListUsers(ctx context.Context, actor user.Actor) ([]user.User,
 	visible := make([]user.User, 0, len(items))
 	for _, u := range items {
 		if actor.ID == u.ID || actor.CanManageLevel(u.EffectiveLevel()) {
-			u.Manageable = actor.ID != u.ID && actor.CanManageLevel(u.EffectiveLevel())
+			u.Manageable = actor.ID != u.ID && canManageUser(actor, &u)
+			u.Permissions = nil
 			visible = append(visible, u)
 		}
 	}
@@ -76,6 +81,9 @@ func (s *Service) UpdateUser(ctx context.Context, actor user.Actor, targetID str
 	}
 	if !actor.CanManageLevel(target.EffectiveLevel()) {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", targetID))
+	}
+	if !actor.HasAllPermissions(target.Permissions) {
+		return nil, errx.Forbidden("privilege_escalation", "cannot manage a user holding permissions you do not have")
 	}
 	wantsAccountUpdate := enabled != nil || (password != nil && *password != "") || mustChange != nil
 	if wantsAccountUpdate && !actor.HasPermission("users:update") {
@@ -122,6 +130,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor user.Actor, targetID str
 	if s.invalidator != nil {
 		s.invalidator.Invalidate(ctx, "user:"+targetID)
 	}
+	u.Permissions = nil
 	return u, nil
 }
 
@@ -135,6 +144,9 @@ func (s *Service) DeleteUser(ctx context.Context, actor user.Actor, targetID str
 	}
 	if !actor.CanManageLevel(target.EffectiveLevel()) {
 		return errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", targetID))
+	}
+	if !actor.HasAllPermissions(target.Permissions) {
+		return errx.Forbidden("privilege_escalation", "cannot manage a user holding permissions you do not have")
 	}
 	if err := s.repo.DeleteUser(ctx, targetID); err != nil {
 		return err
@@ -153,6 +165,9 @@ func (s *Service) ResetUserPassword(ctx context.Context, actor user.Actor, targe
 	if !actor.CanManageLevel(target.EffectiveLevel()) {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", targetID))
 	}
+	if !actor.HasAllPermissions(target.Permissions) {
+		return nil, errx.Forbidden("privilege_escalation", "cannot manage a user holding permissions you do not have")
+	}
 	hash, err := user.HashPassword(password)
 	if err != nil {
 		return nil, errx.Internal("hash password", err)
@@ -164,6 +179,7 @@ func (s *Service) ResetUserPassword(ctx context.Context, actor user.Actor, targe
 	if s.invalidator != nil {
 		s.invalidator.Invalidate(ctx, "user:"+targetID)
 	}
+	u.Permissions = nil
 	return u, nil
 }
 
@@ -174,6 +190,12 @@ func (s *Service) ResetUser2FA(ctx context.Context, actor user.Actor, targetID s
 	}
 	if !actor.CanManageLevel(target.EffectiveLevel()) {
 		return errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", targetID))
+	}
+	if !actor.HasAllPermissions(target.Permissions) {
+		return errx.Forbidden("privilege_escalation", "cannot manage a user holding permissions you do not have")
+	}
+	if !actor.HasAllPermissions(target.Permissions) {
+		return errx.Forbidden("privilege_escalation", "cannot manage a user holding permissions you do not have")
 	}
 	if err := s.repo.DisableUserTOTP(ctx, targetID); err != nil {
 		return err

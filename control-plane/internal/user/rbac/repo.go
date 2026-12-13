@@ -114,6 +114,9 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error)
 			}
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate user", err)
+	}
 	if !foundUser {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
@@ -129,6 +132,7 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error)
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
 		u.Roles = []string{ro.Name}
+		u.Permissions = ro.Permissions
 	}
 	return &u, nil
 }
@@ -181,6 +185,10 @@ func (r *Repository) ListUsers(ctx context.Context) ([]user.User, error) {
 		}
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate users", err)
+	}
+
 	out := make([]user.User, 0, len(rawUsers))
 	for _, ru := range rawUsers {
 		u := user.User{
@@ -195,6 +203,7 @@ func (r *Repository) ListUsers(ctx context.Context) ([]user.User, error) {
 			u.Role = ro.Name
 			u.RoleLevel = &lvl
 			u.Roles = []string{ro.Name}
+			u.Permissions = ro.Permissions
 		}
 		out = append(out, u)
 	}
@@ -263,6 +272,10 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, roleSet bool, ne
 			}
 		}
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errx.Internal("iterate user update", err)
+	}
 	_ = rows.Close()
 	if !foundUser {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
@@ -315,6 +328,7 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, roleSet bool, ne
 		u.Role = ro.Name
 		u.RoleLevel = &lvl
 		u.Roles = []string{ro.Name}
+		u.Permissions = ro.Permissions
 	}
 	return &u, nil
 }
@@ -356,6 +370,9 @@ func (r *Repository) DeleteUser(ctx context.Context, id string) error {
 			return errx.Internal("scan owned etp", scanErr)
 		}
 		ownedETPs = append(ownedETPs, etpID)
+	}
+	if err := rows.Err(); err != nil {
+		return errx.Internal("iterate owned etps", err)
 	}
 	if len(ownedETPs) > 0 {
 		return errx.Conflict(
@@ -451,6 +468,9 @@ func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {
 			ID: id, Name: rec.Name, Description: rec.Description, Level: rec.Level,
 			IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: createdAt, UpdatedAt: updatedAt,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate roles", err)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Level != out[j].Level {
@@ -602,6 +622,10 @@ func (r *Repository) DeleteRole(ctx context.Context, id string) error {
 			users = append(users, u)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return errx.Internal("iterate users on role delete", err)
+	}
 	_ = rows.Close()
 
 	now := r.store.NowArg()
@@ -657,6 +681,9 @@ func (r *Repository) ListOIDCProviders(ctx context.Context) ([]user.OIDCProvider
 			CreatedAt:       createdAt,
 			UpdatedAt:       updatedAt,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate oidc providers", err)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil

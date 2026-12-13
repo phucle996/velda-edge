@@ -196,15 +196,16 @@ impl Http3Worker {
 
     #[inline]
     pub(super) fn register_socket(self: &Arc<Self>, socket: &Arc<UdpSocket>) {
+        let cur = self.socket.load();
+        if cur.as_ref().is_none_or(|s| !Arc::ptr_eq(s, socket)) {
+            self.socket.store(Some(socket.clone()));
+        }
+
         if self
             .ticker_started
             .load(std::sync::atomic::Ordering::Relaxed)
         {
             return;
-        }
-
-        if self.socket.load().is_none() {
-            self.socket.store(Some(socket.clone()));
         }
 
         if !self
@@ -442,11 +443,15 @@ pub(crate) fn init_h3_engine(
 
     let table = engines_table();
     let mut write = table.write().unwrap();
-    if !write.contains_key(listener_id) {
-        let pool = Http3WorkerPool::new(Arc::new(quic_cfg), h3_config);
-        write.insert(listener_id.to_string(), pool);
-    }
+    let pool = Http3WorkerPool::new(Arc::new(quic_cfg), h3_config);
+    write.insert(listener_id.to_string(), pool);
     Ok(())
+}
+
+pub(crate) fn prune_h3_engines(active_ids: &[&str]) {
+    let table = engines_table();
+    let mut write = table.write().unwrap();
+    write.retain(|id, _| active_ids.contains(&id.as_str()));
 }
 
 pub(crate) fn get_or_init_h3_workers(

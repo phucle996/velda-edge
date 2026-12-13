@@ -64,11 +64,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = async () => {
     try {
-      await fetch('/api/v1/auth/logout', {
+      const res = await fetch('/api/v1/auth/logout', {
         method: 'POST',
         credentials: 'include',
-        keepalive: true,
       });
+      await res.text().catch(() => {});
     } catch {
     }
     setUser(null);

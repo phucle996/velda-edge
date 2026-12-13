@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"crypto"
 	cryptotls "crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -31,11 +32,11 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	if err != nil {
 		return errx.Validation("invalid_cert", err.Error())
 	}
-	if len(req.SNI) == 0 {
-		req.SNI = extractedSNIs
+	if len(extractedSNIs) == 0 {
+		return errx.Validation("missing_sni", "certificate must declare at least one DNS SAN or Common Name")
 	}
 	if len(req.SNI) == 0 {
-		return errx.Validation("missing_sni", "certificate has no DNS SAN/CN and sni list is empty")
+		req.SNI = extractedSNIs
 	}
 
 	if req.ClientCAPEM != nil {
@@ -78,6 +79,40 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		req.ALPN = clean
 	}
 	return nil
+}
+
+func ValidateCertPublicKeyMatch(existingCertPEM, newCertPEM string) error {
+	parsePub := func(raw string) (interface{ Equal(crypto.PublicKey) bool }, error) {
+		block, _ := pem.Decode([]byte(raw))
+		if block == nil {
+			return nil, fmt.Errorf("failed to decode certificate PEM")
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		eq, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+		if !ok {
+			return nil, fmt.Errorf("unsupported public key type")
+		}
+		return eq, nil
+	}
+	oldPub, err := parsePub(existingCertPEM)
+	if err != nil {
+		return errx.Validation("invalid_keypair", "existing certificate cannot be verified; provide key_pem explicitly when replacing cert_pem")
+	}
+	newPub, err := parsePub(newCertPEM)
+	if err != nil {
+		return errx.Validation("invalid_cert", err.Error())
+	}
+	if !oldPub.Equal(newPub) {
+		return errx.Validation("invalid_keypair", "cert_pem public key does not match the stored key_pem; provide the matching key_pem when changing certificates")
+	}
+	return nil
+}
+
+func ExtractSNIsFromPEM(certPEM string) ([]string, error) {
+	return extractSNIsFromPEM(certPEM)
 }
 
 func extractSNIsFromPEM(certPEM string) ([]string, error) {

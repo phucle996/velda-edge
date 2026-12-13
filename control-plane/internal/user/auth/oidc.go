@@ -146,9 +146,14 @@ func exchangeOIDCCode(ctx context.Context, p user.OIDCProvider, clientSecret str
 	}
 
 	var ident oidcIdentity
+	var idTokenSub string
 	if tok.IDToken != "" {
 		if claims := decodeJWTPayload(tok.IDToken); claims != nil {
-			ident.Subject = stringClaim(claims, "sub")
+			if err := validateIDTokenClaims(claims, p); err != nil {
+				return oidcIdentity{}, err
+			}
+			idTokenSub = stringClaim(claims, "sub")
+			ident.Subject = idTokenSub
 			ident.Email = stringClaim(claims, "email")
 			ident.Name = firstNonEmpty(stringClaim(claims, "name"), stringClaim(claims, "preferred_username"))
 		}
@@ -156,28 +161,35 @@ func exchangeOIDCCode(ctx context.Context, p user.OIDCProvider, clientSecret str
 
 	if ep.UserInfoURL != "" && tok.AccessToken != "" {
 		uReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.UserInfoURL, nil)
-		if err == nil {
-			uReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-			uReq.Header.Set("Accept", "application/json")
-			uReq.Header.Set("User-Agent", "velda-edge-control-plane")
-			uResp, err := client.Do(uReq)
-			if err == nil {
-				defer func() { _ = uResp.Body.Close() }()
-				if uResp.StatusCode >= 200 && uResp.StatusCode < 300 {
-					var info map[string]any
-					if json.NewDecoder(io.LimitReader(uResp.Body, 1<<20)).Decode(&info) == nil {
-						if sub := firstNonEmpty(stringClaim(info, "sub"), idClaim(info, "id")); sub != "" {
-							ident.Subject = sub
-						}
-						if email := stringClaim(info, "email"); email != "" {
-							ident.Email = email
-						}
-						if name := firstNonEmpty(stringClaim(info, "name"), stringClaim(info, "preferred_username"), stringClaim(info, "login")); name != "" {
-							ident.Name = name
-						}
-					}
-				}
+		if err != nil {
+			return oidcIdentity{}, fmt.Errorf("build userinfo request: %w", err)
+		}
+		uReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+		uReq.Header.Set("Accept", "application/json")
+		uReq.Header.Set("User-Agent", "velda-edge-control-plane")
+		uResp, err := client.Do(uReq)
+		if err != nil {
+			return oidcIdentity{}, fmt.Errorf("userinfo request failed: %w", err)
+		}
+		defer func() { _ = uResp.Body.Close() }()
+		if uResp.StatusCode < 200 || uResp.StatusCode >= 300 {
+			return oidcIdentity{}, fmt.Errorf("userinfo endpoint returned HTTP %d", uResp.StatusCode)
+		}
+		var info map[string]any
+		if err := json.NewDecoder(io.LimitReader(uResp.Body, 1<<20)).Decode(&info); err != nil {
+			return oidcIdentity{}, fmt.Errorf("decode userinfo response: %w", err)
+		}
+		if sub := firstNonEmpty(stringClaim(info, "sub"), idClaim(info, "id")); sub != "" {
+			if idTokenSub != "" && sub != idTokenSub {
+				return oidcIdentity{}, fmt.Errorf("userinfo subject does not match id_token subject")
 			}
+			ident.Subject = sub
+		}
+		if email := stringClaim(info, "email"); email != "" {
+			ident.Email = email
+		}
+		if name := firstNonEmpty(stringClaim(info, "name"), stringClaim(info, "preferred_username"), stringClaim(info, "login")); name != "" {
+			ident.Name = name
 		}
 	}
 
@@ -185,6 +197,39 @@ func exchangeOIDCCode(ctx context.Context, p user.OIDCProvider, clientSecret str
 		return oidcIdentity{}, fmt.Errorf("provider did not return a user subject identifier")
 	}
 	return ident, nil
+}
+
+func validateIDTokenClaims(claims map[string]any, p user.OIDCProvider) error {
+	if exp, ok := claims["exp"].(float64); ok && exp > 0 {
+		if time.Now().Unix() > int64(exp)+60 {
+			return fmt.Errorf("id_token has expired")
+		}
+	}
+	if p.IssuerURL != "" {
+		wantIss := strings.TrimRight(strings.TrimSpace(p.IssuerURL), "/")
+		gotIss := strings.TrimRight(stringClaim(claims, "iss"), "/")
+		if gotIss != "" && gotIss != wantIss {
+			return fmt.Errorf("id_token issuer mismatch")
+		}
+	}
+	if p.ClientID != "" {
+		audMatched := false
+		switch aud := claims["aud"].(type) {
+		case string:
+			audMatched = aud == p.ClientID
+		case []any:
+			for _, item := range aud {
+				if s, ok := item.(string); ok && s == p.ClientID {
+					audMatched = true
+					break
+				}
+			}
+		}
+		if claims["aud"] != nil && !audMatched {
+			return fmt.Errorf("id_token audience mismatch")
+		}
+	}
+	return nil
 }
 
 func decodeJWTPayload(jwt string) map[string]any {

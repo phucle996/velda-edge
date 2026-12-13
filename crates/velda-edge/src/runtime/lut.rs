@@ -3,12 +3,16 @@ use velda_sync::domain::etp::EtpSyncConfig;
 use velda_sync::domain::route::RouteConfig;
 use velda_sync::domain::upstream::UpstreamConfig;
 
-pub fn build_runtime_luts(
+pub fn prepare_runtime_luts(
     routes: &[RouteConfig],
     upstreams: &[UpstreamConfig],
     containers: &[ContainerSyncConfig],
     etps: &[EtpSyncConfig],
-) -> Box<[u16]> {
+) -> (
+    Box<[u16]>,
+    velda_router::RouteCatalog,
+    velda_upstream::UpstreamCatalog,
+) {
     debug_assert!(upstreams.len() <= velda_core::MAX_UPSTREAM_TARGETS);
     debug_assert!(containers.len() <= velda_core::MAX_CONTAINER_TARGETS);
     debug_assert!(etps.len() <= velda_core::MAX_ETP_TARGETS);
@@ -17,10 +21,7 @@ pub fn build_runtime_luts(
     let upstream_catalog =
         velda_upstream::UpstreamCatalog::build(upstreams.iter().map(|u| u.id.as_str()));
 
-    velda_router::set_global_route_catalog(route_catalog);
-    velda_upstream::set_global_upstream_catalog(upstream_catalog);
-
-    routes
+    let lut = routes
         .iter()
         .map(|r| {
             if !r.etp.is_empty() {
@@ -43,7 +44,22 @@ pub fn build_runtime_luts(
             }
         })
         .collect::<Vec<_>>()
-        .into_boxed_slice()
+        .into_boxed_slice();
+
+    (lut, route_catalog, upstream_catalog)
+}
+
+pub fn build_runtime_luts(
+    routes: &[RouteConfig],
+    upstreams: &[UpstreamConfig],
+    containers: &[ContainerSyncConfig],
+    etps: &[EtpSyncConfig],
+) -> Box<[u16]> {
+    let (lut, route_catalog, upstream_catalog) =
+        prepare_runtime_luts(routes, upstreams, containers, etps);
+    velda_router::set_global_route_catalog(route_catalog);
+    velda_upstream::set_global_upstream_catalog(upstream_catalog);
+    lut
 }
 
 #[cfg(test)]

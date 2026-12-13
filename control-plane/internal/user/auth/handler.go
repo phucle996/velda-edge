@@ -1,9 +1,11 @@
 package auth
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -137,18 +139,39 @@ func (h *Handler) ListPublicOIDCProviders(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
 
-func (h *Handler) StartOIDCLogin(c *gin.Context) {
-	slug := strings.ToLower(strings.TrimSpace(c.Param("slug")))
+const oidcStateCookieName = "velda_oidc_state"
+
+func oidcCallbackURL(c *gin.Context, slug string) (string, error) {
+	if pub := strings.TrimRight(strings.TrimSpace(os.Getenv("VELDA_PUBLIC_URL")), "/"); pub != "" {
+		return pub + "/api/v1/auth/oidc/" + url.PathEscape(slug) + "/callback", nil
+	}
+	host := strings.TrimSpace(c.Request.Host)
+	if host == "" || strings.ContainsAny(host, " \t\r\n/@\\") {
+		return "", errx.Validation("invalid_host", "invalid request Host header")
+	}
 	scheme := "http"
-	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
+	if c.Request.TLS != nil {
+		scheme = "https"
+	} else if xf := strings.ToLower(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto"))); xf == "https" {
 		scheme = "https"
 	}
-	callbackURL := scheme + "://" + c.Request.Host + "/api/v1/auth/oidc/" + url.PathEscape(slug) + "/callback"
-	authURL, err := h.svc.StartOIDCFlow(c.Request.Context(), slug, "oidc_login", "", callbackURL)
+	return scheme + "://" + host + "/api/v1/auth/oidc/" + url.PathEscape(slug) + "/callback", nil
+}
+
+func (h *Handler) StartOIDCLogin(c *gin.Context) {
+	slug := strings.ToLower(strings.TrimSpace(c.Param("slug")))
+	callbackURL, err := oidcCallbackURL(c, slug)
 	if err != nil {
 		c.Redirect(http.StatusFound, "/?auth_error="+url.QueryEscape(err.Error()))
 		return
 	}
+	authURL, statePlain, err := h.svc.StartOIDCFlow(c.Request.Context(), slug, "oidc_login", "", callbackURL)
+	if err != nil {
+		c.Redirect(http.StatusFound, "/?auth_error="+url.QueryEscape(err.Error()))
+		return
+	}
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oidcStateCookieName, statePlain, 600, "/api/v1/auth/oidc", "", h.svc.opts.CookieSecure, true)
 	c.Redirect(http.StatusFound, authURL)
 }
 
@@ -159,16 +182,18 @@ func (h *Handler) StartOIDCLink(c *gin.Context) {
 		return
 	}
 	slug := strings.ToLower(strings.TrimSpace(c.Param("slug")))
-	scheme := "http"
-	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	callbackURL := scheme + "://" + c.Request.Host + "/api/v1/auth/oidc/" + url.PathEscape(slug) + "/callback"
-	authURL, err := h.svc.StartOIDCFlow(c.Request.Context(), slug, "oidc_link", actor.ID, callbackURL)
+	callbackURL, err := oidcCallbackURL(c, slug)
 	if err != nil {
 		c.Redirect(http.StatusFound, "/account?tab=oauth2&oidc_error="+url.QueryEscape(err.Error()))
 		return
 	}
+	authURL, statePlain, err := h.svc.StartOIDCFlow(c.Request.Context(), slug, "oidc_link", actor.ID, callbackURL)
+	if err != nil {
+		c.Redirect(http.StatusFound, "/account?tab=oauth2&oidc_error="+url.QueryEscape(err.Error()))
+		return
+	}
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oidcStateCookieName, statePlain, 600, "/api/v1/auth/oidc", "", h.svc.opts.CookieSecure, true)
 	c.Redirect(http.StatusFound, authURL)
 }
 
@@ -176,6 +201,9 @@ func (h *Handler) OIDCCallback(c *gin.Context) {
 	slug := strings.ToLower(strings.TrimSpace(c.Param("slug")))
 	state := strings.TrimSpace(c.Query("state"))
 	code := strings.TrimSpace(c.Query("code"))
+	cookieState, cookieErr := c.Cookie(oidcStateCookieName)
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oidcStateCookieName, "", -1, "/api/v1/auth/oidc", "", h.svc.opts.CookieSecure, true)
 	if errMsg := strings.TrimSpace(c.Query("error_description")); errMsg != "" {
 		c.Redirect(http.StatusFound, "/?auth_error="+url.QueryEscape(errMsg))
 		return
@@ -188,11 +216,15 @@ func (h *Handler) OIDCCallback(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/?auth_error="+url.QueryEscape("missing OAuth2 code or state"))
 		return
 	}
-	scheme := "http"
-	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
-		scheme = "https"
+	if cookieErr != nil || subtle.ConstantTimeCompare([]byte(cookieState), []byte(state)) != 1 {
+		c.Redirect(http.StatusFound, "/?auth_error="+url.QueryEscape("OAuth2 state verification failed; try signing in again"))
+		return
 	}
-	callbackURL := scheme + "://" + c.Request.Host + "/api/v1/auth/oidc/" + url.PathEscape(slug) + "/callback"
+	callbackURL, err := oidcCallbackURL(c, slug)
+	if err != nil {
+		c.Redirect(http.StatusFound, "/?auth_error="+url.QueryEscape(err.Error()))
+		return
+	}
 	ua := c.Request.UserAgent()
 	if len(ua) > 256 {
 		ua = ua[:256]
@@ -209,6 +241,10 @@ func (h *Handler) OIDCCallback(c *gin.Context) {
 	}
 	if res.FlowKind == "oidc_link" {
 		c.Redirect(http.StatusFound, "/account?tab=oauth2&linked="+url.QueryEscape(res.ProviderName))
+		return
+	}
+	if res.MFARequired {
+		c.Redirect(http.StatusFound, "/login?mfa_token="+url.QueryEscape(res.MFAToken))
 		return
 	}
 	c.Set(middleware.ActorIDContextKey, res.Session.Actor.ID)

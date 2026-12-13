@@ -40,13 +40,13 @@ export function Field({
 }) {
   return (
     <div className="min-w-0 space-y-1">
-      <div className="flex min-w-0 items-baseline justify-between gap-2">
-        <label className="shrink-0 whitespace-nowrap text-xs font-medium text-[#24292E] dark:text-[#CCCCDC]">
+      <div className="flex flex-wrap min-w-0 items-baseline justify-between gap-x-2 gap-y-0.5">
+        <label className="text-xs font-medium text-[#24292E] dark:text-[#CCCCDC]">
           {label}
           {required && <span className="ml-0.5 text-[#F2495C]">*</span>}
         </label>
         {hint && (
-          <span className="min-w-0 truncate text-[11px] text-slate-400 dark:text-[#8E95A5]" title={hint}>
+          <span className="min-w-0 text-[11px] leading-tight text-slate-400 dark:text-[#8E95A5]" title={hint}>
             {hint}
           </span>
         )}

@@ -63,5 +63,8 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		}
 		out = append(out, l)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, errx.Internal("iterate listeners", err)
+	}
 	return out, total, nil
 }

@@ -281,17 +281,20 @@ func (s *Service) saveListener(isCreate bool) gin.HandlerFunc {
 		}
 		req.ID = id
 		actor := user.ActorFromContext(c)
-		if isCreate {
-			wsPrev, err := s.loadActorWorkspace(c.Request.Context(), actor.ID)
-			if err != nil {
-				errx.Write(c, err)
+		wsPrev, err := s.loadActorWorkspace(c.Request.Context(), actor.ID)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		reqEnabled := req.Enabled == nil || *req.Enabled
+		for _, it := range wsPrev.Listeners {
+			if isCreate && it.ID == id {
+				errx.Write(c, errx.Conflict("duplicate_listener_id", fmt.Sprintf("listener %q already exists", id), nil))
 				return
 			}
-			for _, it := range wsPrev.Listeners {
-				if it.ID == id {
-					errx.Write(c, errx.Conflict("duplicate_listener_id", fmt.Sprintf("listener %q already exists", id), nil))
-					return
-				}
+			if it.ID != id && reqEnabled && it.Enabled && it.TransportProtocol == req.TransportProtocol && listener.AddressesOverlap(it.Address, req.Address) {
+				errx.Write(c, errx.Conflict("listener_port_conflict", fmt.Sprintf("bind address %s://%s conflicts with listener %q (%s://%s)", req.TransportProtocol, req.Address, it.ID, it.TransportProtocol, it.Address), nil))
+				return
 			}
 		}
 		action, code := saveMeta(isCreate)
@@ -464,12 +467,25 @@ func (s *Service) saveTLS(isCreate bool) gin.HandlerFunc {
 			errx.Write(c, err)
 			return
 		}
-		if isCreate {
-			for _, it := range wsPrev.TLS {
-				if it.ID == id {
-					errx.Write(c, errx.Conflict("duplicate_tls_id", fmt.Sprintf("tls %q already exists", id), nil))
-					return
-				}
+		var existingTLS *tlspkg.Profile
+		for i := range wsPrev.TLS {
+			if wsPrev.TLS[i].ID == id {
+				existingTLS = &wsPrev.TLS[i]
+				break
+			}
+		}
+		if isCreate && existingTLS != nil {
+			errx.Write(c, errx.Conflict("duplicate_tls_id", fmt.Sprintf("tls %q already exists", id), nil))
+			return
+		}
+		if !isCreate && req.KeyPEM == secretbox.Mask {
+			if existingTLS == nil {
+				errx.Write(c, errx.NotFound("tls_not_found", fmt.Sprintf("tls %q not found", id)))
+				return
+			}
+			if err := tlspkg.ValidateCertPublicKeyMatch(existingTLS.CertPEM, req.CertPEM); err != nil {
+				errx.Write(c, err)
+				return
 			}
 		}
 		imp := configops.ImportRequest{TLS: []tlspkg.UpsertRequest{req}}

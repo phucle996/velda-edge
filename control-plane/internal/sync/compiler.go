@@ -70,7 +70,7 @@ type SnapshotEnvelope struct {
 
 func ValidateCrossDomain(draft WorkingDraft) error {
 	listenerMap := make(map[string]listener.Listener, len(draft.Listeners))
-	usedAddr := make(map[string]string, len(draft.Listeners))
+	enabledListeners := make([]listener.Listener, 0, len(draft.Listeners))
 	hasTLSListener := false
 	for _, l := range draft.Listeners {
 		if !l.Enabled {
@@ -82,11 +82,12 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		if l.TLSEnabled {
 			hasTLSListener = true
 		}
-		key := l.TransportProtocol + "://" + l.Address
-		if prev, dup := usedAddr[key]; dup {
-			return errx.Validation("listener_port_conflict", fmt.Sprintf("listeners %q and %q conflict on %s", prev, l.ID, key))
+		for _, prev := range enabledListeners {
+			if prev.TransportProtocol == l.TransportProtocol && listener.AddressesOverlap(prev.Address, l.Address) {
+				return errx.Validation("listener_port_conflict", fmt.Sprintf("listeners %q (%s://%s) and %q (%s://%s) conflict on bind address", prev.ID, prev.TransportProtocol, prev.Address, l.ID, l.TransportProtocol, l.Address))
+			}
 		}
-		usedAddr[key] = l.ID
+		enabledListeners = append(enabledListeners, l)
 		listenerMap[l.ID] = l
 	}
 
@@ -97,11 +98,24 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			continue
 		}
 		enabledTLS++
-		for _, rawSNI := range t.SNI {
+		certSNIs, err := tlspkg.ExtractSNIsFromPEM(t.CertPEM)
+		if err != nil {
+			return errx.Validation("invalid_cert", fmt.Sprintf("TLS profile %q: %v", t.ID, err))
+		}
+		if len(certSNIs) == 0 {
+			return errx.Validation("missing_sni", fmt.Sprintf("TLS profile %q: certificate has no DNS SAN or Common Name", t.ID))
+		}
+		sniList := certSNIs
+		if len(t.SNI) > 0 {
+			sniList = append(append([]string(nil), certSNIs...), t.SNI...)
+		}
+		seenInProfile := make(map[string]bool, len(sniList))
+		for _, rawSNI := range sniList {
 			sni := strings.ToLower(strings.TrimSpace(rawSNI))
-			if sni == "" {
+			if sni == "" || seenInProfile[sni] {
 				continue
 			}
+			seenInProfile[sni] = true
 			if prev, dup := seenSNI[sni]; dup {
 				return errx.Validation("duplicate_tls_sni", fmt.Sprintf("TLS profiles %q and %q both declare SNI %q", prev, t.ID, sni))
 			}
@@ -757,7 +771,7 @@ func buildETPDomain(items []etp.ETP) (json.RawMessage, error) {
 		if e.ConnectionKey != "" {
 			entry["connection_key"] = e.ConnectionKey
 		}
-		if e.ConnectionSecret != "" && strings.HasPrefix(e.ConnectionSecret, "vseal:v1:") {
+		if e.ConnectionSecret != "" {
 			entry["connection_secret"] = e.ConnectionSecret
 		}
 		if len(e.TLS) > 0 && string(e.TLS) != "null" {

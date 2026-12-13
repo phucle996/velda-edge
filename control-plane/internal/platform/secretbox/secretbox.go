@@ -116,7 +116,7 @@ func (b *Box) Enabled() bool {
 }
 
 func (b *Box) Seal(plain string) (string, error) {
-	if plain == "" || !b.Enabled() || strings.HasPrefix(plain, encPrefix) {
+	if plain == "" || !b.Enabled() || strings.HasPrefix(plain, encPrefix) || IsVSealed(plain) {
 		return plain, nil
 	}
 	return b.sealFresh(plain)
@@ -132,7 +132,7 @@ func (b *Box) sealFresh(plain string) (string, error) {
 }
 
 func (b *Box) ReSeal(stored string) (string, bool, error) {
-	if stored == "" || !b.Enabled() {
+	if stored == "" || !b.Enabled() || IsVSealed(stored) {
 		return stored, false, nil
 	}
 	plain, err := b.Open(stored)

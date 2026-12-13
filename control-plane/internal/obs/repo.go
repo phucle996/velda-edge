@@ -47,6 +47,9 @@ func (r *Repository) List(ctx context.Context, signal string) ([]Connection, err
 		}
 		out = append(out, conn)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate obs connections", err)
+	}
 	return out, nil
 }
 

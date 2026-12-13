@@ -140,10 +140,21 @@ export function LoginPage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    let dirty = false;
     const err = params.get('auth_error');
     if (err) {
       setAuthError(err);
       params.delete('auth_error');
+      dirty = true;
+    }
+    const mfaParam = params.get('mfa_token');
+    if (mfaParam) {
+      setMfaToken(mfaParam);
+      setMfaCode('');
+      params.delete('mfa_token');
+      dirty = true;
+    }
+    if (dirty) {
       const next = params.toString();
       window.history.replaceState({}, '', window.location.pathname + (next ? `?${next}` : ''));
     }

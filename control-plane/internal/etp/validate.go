@@ -132,6 +132,13 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 			return errx.Validation("invalid_settings", fmt.Sprintf("settings.%s is forbidden; configure structured host, port, and security fields instead", forbidden))
 		}
 	}
+	if rawPort, exists := settingsObj["port"]; exists && rawPort != nil {
+		f, ok := rawPort.(float64)
+		p := int64(f)
+		if !ok || float64(p) != f || p < 1 || p > 65535 {
+			return errx.Validation("invalid_settings", "settings.port must be an integer between 1 and 65535")
+		}
+	}
 
 	switch req.Kind {
 	case "s3":

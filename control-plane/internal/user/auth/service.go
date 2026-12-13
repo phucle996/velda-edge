@@ -44,6 +44,8 @@ type SessionResult struct {
 type OIDCCallbackResult struct {
 	FlowKind     string
 	ProviderName string
+	MFARequired  bool
+	MFAToken     string
 	Session      *SessionResult
 	ErrMsg       string
 }
@@ -201,6 +203,12 @@ func (s *Service) VerifyMFA(ctx context.Context, mfaToken, code, clientIP, userA
 	if !user.VerifyTOTPCode(secret, code, time.Now()) {
 		remaining, ok := user.ConsumeRecoveryCode(hashes, code)
 		if !ok {
+			attempts, _ := strconv.Atoi(flow.CodeVerifier)
+			attempts++
+			if attempts >= 5 {
+				return nil, errx.Unauthorized("mfa_locked", "too many failed 2FA attempts; sign in again")
+			}
+			flow.CodeVerifier = strconv.Itoa(attempts)
 			_ = s.repo.CreateAuthFlow(ctx, *flow)
 			return nil, errx.Unauthorized("invalid_totp", "invalid 2FA code or recovery code")
 		}
@@ -254,22 +262,22 @@ func (s *Service) ListPublicOIDCProviders(ctx context.Context) ([]user.PublicOID
 	return s.repo.ListPublicOIDCProviders(ctx)
 }
 
-func (s *Service) StartOIDCFlow(ctx context.Context, slug, kind, userID, callbackURL string) (string, error) {
+func (s *Service) StartOIDCFlow(ctx context.Context, slug, kind, userID, callbackURL string) (string, string, error) {
 	p, _, err := s.repo.GetOIDCProviderBySlug(ctx, slug)
 	if err != nil || p == nil || !p.Enabled {
-		return "", errx.Validation("oidc_unavailable", "OIDC provider is unavailable or disabled")
+		return "", "", errx.Validation("oidc_unavailable", "OIDC provider is unavailable or disabled")
 	}
 	ep, err := resolveOIDCEndpoints(ctx, *p)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	statePlain, stateHash, err := user.NewToken()
 	if err != nil {
-		return "", errx.Internal("failed to initialize OAuth2 state", err)
+		return "", "", errx.Internal("failed to initialize OAuth2 state", err)
 	}
 	verifier, challenge, err := generatePKCE()
 	if err != nil {
-		return "", errx.Internal("failed to initialize PKCE challenge", err)
+		return "", "", errx.Internal("failed to initialize PKCE challenge", err)
 	}
 	if err := s.repo.CreateAuthFlow(ctx, AuthFlow{
 		TokenHash:    stateHash,
@@ -279,7 +287,7 @@ func (s *Service) StartOIDCFlow(ctx context.Context, slug, kind, userID, callbac
 		CodeVerifier: verifier,
 		ExpiresAt:    time.Now().Add(10 * time.Minute),
 	}); err != nil {
-		return "", errx.Internal("failed to persist OAuth2 state", err)
+		return "", "", errx.Internal("failed to persist OAuth2 state", err)
 	}
 
 	q := url.Values{}
@@ -296,7 +304,7 @@ func (s *Service) StartOIDCFlow(ctx context.Context, slug, kind, userID, callbac
 	if strings.Contains(ep.AuthURL, "?") {
 		sep = "&"
 	}
-	return ep.AuthURL + sep + q.Encode(), nil
+	return ep.AuthURL + sep + q.Encode(), statePlain, nil
 }
 
 func (s *Service) CompleteOIDCCallback(ctx context.Context, slug, state, code, callbackURL, clientIP, userAgent string) OIDCCallbackResult {
@@ -337,6 +345,27 @@ func (s *Service) CompleteOIDCCallback(ctx context.Context, slug, state, code, c
 	}
 	if !u.Enabled {
 		return OIDCCallbackResult{FlowKind: flow.Kind, ErrMsg: "This Velda account is disabled"}
+	}
+	if u.TOTPEnabled {
+		mfaPlain, mfaHash, err := user.NewToken()
+		if err != nil {
+			return OIDCCallbackResult{FlowKind: flow.Kind, ErrMsg: "failed to initialize 2FA challenge"}
+		}
+		if err := s.repo.CreateAuthFlow(ctx, AuthFlow{
+			TokenHash: mfaHash,
+			Kind:      "mfa",
+			UserID:    u.ID,
+			ExpiresAt: time.Now().Add(5 * time.Minute),
+		}); err != nil {
+			return OIDCCallbackResult{FlowKind: flow.Kind, ErrMsg: "failed to persist 2FA challenge"}
+		}
+		s.repo.TouchIdentityLogin(ctx, identityID)
+		return OIDCCallbackResult{
+			FlowKind:     flow.Kind,
+			ProviderName: p.Name,
+			MFARequired:  true,
+			MFAToken:     mfaPlain,
+		}
 	}
 	plain, tokenHash, err := user.NewToken()
 	if err != nil {

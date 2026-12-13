@@ -260,7 +260,7 @@ func TestOIDCStrictExplicitLinkAndLogin(t *testing.T) {
 		t.Fatalf("start login: %d", wStartLogin.Code)
 	}
 	u1, _ := url.Parse(wStartLogin.Header().Get("Location"))
-	wCBUnlinked := doJSON(r, http.MethodGet, "/api/v1/auth/oidc/corp-sso/callback?code=abc&state="+url.QueryEscape(u1.Query().Get("state")), nil, nil, nil)
+	wCBUnlinked := doJSON(r, http.MethodGet, "/api/v1/auth/oidc/corp-sso/callback?code=abc&state="+url.QueryEscape(u1.Query().Get("state")), nil, nil, wStartLogin.Result().Cookies())
 	if wCBUnlinked.Code != http.StatusFound || !bytes.Contains([]byte(wCBUnlinked.Header().Get("Location")), []byte("auth_error=")) {
 		t.Fatalf("expected unlinked OIDC login to fail with auth_error, got %d loc=%q", wCBUnlinked.Code, wCBUnlinked.Header().Get("Location"))
 	}
@@ -277,15 +277,20 @@ func TestOIDCStrictExplicitLinkAndLogin(t *testing.T) {
 		t.Fatalf("start link: %d", wStartLink.Code)
 	}
 	u2, _ := url.Parse(wStartLink.Header().Get("Location"))
-	wCBLink := doJSON(r, http.MethodGet, "/api/v1/auth/oidc/corp-sso/callback?code=abc&state="+url.QueryEscape(u2.Query().Get("state")), nil, nil, cookies)
+	linkCookies := append(append([]*http.Cookie{}, cookies...), wStartLink.Result().Cookies()...)
+	wCBLink := doJSON(r, http.MethodGet, "/api/v1/auth/oidc/corp-sso/callback?code=abc&state="+url.QueryEscape(u2.Query().Get("state")), nil, nil, linkCookies)
 	if wCBLink.Code != http.StatusFound || !bytes.Contains([]byte(wCBLink.Header().Get("Location")), []byte("linked=")) {
 		t.Fatalf("expected linked redirect, got %d loc=%q", wCBLink.Code, wCBLink.Header().Get("Location"))
 	}
 
-	// Now OIDC login succeeds and issues a valid session cookie.
+	// Now OIDC login succeeds and issues a valid session cookie (and rejects missing state cookie).
 	wStartLogin2 := doJSON(r, http.MethodGet, "/api/v1/auth/oidc/corp-sso/login", nil, nil, nil)
 	u3, _ := url.Parse(wStartLogin2.Header().Get("Location"))
-	wCBLogin := doJSON(r, http.MethodGet, "/api/v1/auth/oidc/corp-sso/callback?code=abc&state="+url.QueryEscape(u3.Query().Get("state")), nil, nil, nil)
+	wCBNoCookie := doJSON(r, http.MethodGet, "/api/v1/auth/oidc/corp-sso/callback?code=abc&state="+url.QueryEscape(u3.Query().Get("state")), nil, nil, nil)
+	if wCBNoCookie.Code != http.StatusFound || !bytes.Contains([]byte(wCBNoCookie.Header().Get("Location")), []byte("auth_error=")) {
+		t.Fatalf("expected OIDC callback without state cookie to fail, got %d loc=%q", wCBNoCookie.Code, wCBNoCookie.Header().Get("Location"))
+	}
+	wCBLogin := doJSON(r, http.MethodGet, "/api/v1/auth/oidc/corp-sso/callback?code=abc&state="+url.QueryEscape(u3.Query().Get("state")), nil, nil, wStartLogin2.Result().Cookies())
 	if wCBLogin.Code != http.StatusFound || wCBLogin.Header().Get("Location") != "/" {
 		t.Fatalf("expected OIDC login redirect to /, got %d loc=%q", wCBLogin.Code, wCBLogin.Header().Get("Location"))
 	}

@@ -102,12 +102,16 @@ async fn serve_vetp_stream<S>(
             return;
         }
 
-        if stream.read_exact(&mut key_buf[..key_len]).await.is_err() {
-            return;
+        match tokio::time::timeout(idle_timeout, stream.read_exact(&mut key_buf[..key_len])).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) | Err(_) => return,
         }
         payload.resize(payload_len, 0);
-        if payload_len > 0 && stream.read_exact(&mut payload).await.is_err() {
-            return;
+        if payload_len > 0 {
+            match tokio::time::timeout(idle_timeout, stream.read_exact(&mut payload)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) | Err(_) => return,
+            }
         }
 
         let Ok(conn_key) = std::str::from_utf8(&key_buf[..key_len]) else {
@@ -119,7 +123,7 @@ async fn serve_vetp_stream<S>(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        if (now_secs - ts_secs).abs() > MAX_CLOCK_SKEW_SECS {
+        if now_secs.abs_diff(ts_secs) > MAX_CLOCK_SKEW_SECS as u64 {
             if write_vetp_resp(&mut stream, VETP_GW_AUTH_FAIL, b"expired timestamp")
                 .await
                 .is_err()

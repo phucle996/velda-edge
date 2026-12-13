@@ -1,13 +1,17 @@
 package upstream
 
 import (
+	cryptotls "crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
 func cleanStringList(in []string, lower bool) []string {
@@ -235,8 +239,32 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		tlsCfg.CAPEM = strings.TrimSpace(tlsCfg.CAPEM)
 		tlsCfg.ClientCertPEM = strings.TrimSpace(tlsCfg.ClientCertPEM)
 		tlsCfg.ClientKeyPEM = strings.TrimSpace(tlsCfg.ClientKeyPEM)
+		if tlsCfg.CAPEM != "" {
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM([]byte(tlsCfg.CAPEM)) {
+				return errx.Validation("invalid_tls", "tls.ca_pem contains no valid PEM certificate")
+			}
+		}
 		if (tlsCfg.ClientCertPEM != "") != (tlsCfg.ClientKeyPEM != "") {
 			return errx.Validation("invalid_tls", "tls.client_cert_pem and tls.client_key_pem must both be provided for mTLS")
+		}
+		if tlsCfg.ClientCertPEM != "" {
+			block, _ := pem.Decode([]byte(tlsCfg.ClientCertPEM))
+			if block == nil {
+				return errx.Validation("invalid_tls", "tls.client_cert_pem is not valid PEM")
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return errx.Validation("invalid_tls", fmt.Sprintf("tls.client_cert_pem invalid x509 certificate: %v", err))
+			}
+			if len(cert.DNSNames) == 0 && strings.TrimSpace(cert.Subject.CommonName) == "" {
+				return errx.Validation("invalid_tls", "tls.client_cert_pem must contain a DNS SAN or Common Name")
+			}
+			if !secretbox.IsSealed(tlsCfg.ClientKeyPEM) && tlsCfg.ClientKeyPEM != secretbox.Mask {
+				if _, err := cryptotls.X509KeyPair([]byte(tlsCfg.ClientCertPEM), []byte(tlsCfg.ClientKeyPEM)); err != nil {
+					return errx.Validation("invalid_tls", fmt.Sprintf("tls.client_cert_pem/client_key_pem mismatch or invalid: %v", err))
+				}
+			}
 		}
 		tlsCfg.SNI = cleanStringList(tlsCfg.SNI, true)
 		if len(tlsCfg.SNI) == 0 {

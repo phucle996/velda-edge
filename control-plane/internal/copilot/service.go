@@ -186,13 +186,35 @@ func (s *Service) Chat(ctx context.Context, actor user.Actor, userID string, cle
 	var draft *syncbranch.WorkingDraft
 	if includeDraft && s.syncSvc != nil {
 		if d, err := s.syncSvc.ReadWorkingDraft(ctx); err == nil {
-			visibleETPs := make([]etp.ETP, 0, len(d.ETPs))
-			for _, e := range d.ETPs {
-				if etp.CanAccess(actor, e.OwnerID, e.OwnerLevel) {
-					visibleETPs = append(visibleETPs, e)
-				}
+			if !actor.HasPermission("listeners:read") {
+				d.Listeners = nil
 			}
-			d.ETPs = visibleETPs
+			if !actor.HasPermission("upstreams:read") {
+				d.Upstreams = nil
+			}
+			if !actor.HasPermission("containers:read") {
+				d.Containers = nil
+			}
+			if !actor.HasPermission("routes:read") {
+				d.Routes = nil
+			}
+			if !actor.HasPermission("plugins:read") {
+				d.Plugins = nil
+			}
+			if !actor.HasPermission("tls:read") {
+				d.TLS = nil
+			}
+			if !actor.HasPermission("etp:read") {
+				d.ETPs = nil
+			} else {
+				visibleETPs := make([]etp.ETP, 0, len(d.ETPs))
+				for _, e := range d.ETPs {
+					if etp.CanAccess(actor, e.OwnerID, e.OwnerLevel) {
+						visibleETPs = append(visibleETPs, e)
+					}
+				}
+				d.ETPs = visibleETPs
+			}
 			draft = &d
 		}
 	}

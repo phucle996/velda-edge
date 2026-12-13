@@ -69,6 +69,7 @@ func AllConfigSecretKeys() map[string]bool {
 		out[k] = true
 	}
 	out["secret_key"] = true
+	out["connection_secret"] = true
 	out["env"] = true
 	return out
 }

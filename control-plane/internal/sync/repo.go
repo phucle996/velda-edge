@@ -375,6 +375,7 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 				Files: []ManifestFileEntry{
 					{Name: "listeners", Path: "listeners.json", Required: true},
 					{Name: "upstreams", Path: "upstreams.json", Required: true},
+					{Name: "containers", Path: "containers.json", Required: false},
 					{Name: "tls", Path: "tls.json", Required: false},
 					{Name: "etp", Path: "etp.json", Required: false},
 					{Name: "routes", Path: "routes.json", Required: true},
@@ -821,6 +822,9 @@ func (r *Repository) ListReleases(ctx context.Context, limit int) ([]Release, er
 			return nil, errx.Internal("scan release", err)
 		}
 		out = append(out, rel)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate releases", err)
 	}
 	return out, nil
 }

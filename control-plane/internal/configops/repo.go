@@ -2,6 +2,7 @@ package configops
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -41,6 +42,9 @@ func (r *Repository) ExportCommits(ctx context.Context) ([]ExportCommit, error) 
 		c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
 		out = append(out, c)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate export commits", err)
+	}
 	return out, nil
 }
 
@@ -76,6 +80,9 @@ func (r *Repository) ExportPRs(ctx context.Context) ([]ExportPR, error) {
 		pr.Diff = secretbox.RedactJSON(pr.Diff, secretbox.AllConfigSecretKeys())
 		out = append(out, pr)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate export prs", err)
+	}
 	return out, nil
 }
 
@@ -107,6 +114,10 @@ func (r *Repository) ExportDiscussions(ctx context.Context) ([]ExportDiscussion,
 		idxByID[d.ID] = len(out)
 		out = append(out, d)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errx.Internal("iterate export discussions", err)
+	}
 	_ = rows.Close()
 
 	if len(out) == 0 {
@@ -130,6 +141,9 @@ func (r *Repository) ExportDiscussions(ctx context.Context) ([]ExportDiscussion,
 		if idx, ok := idxByID[discID]; ok {
 			out[idx].Comments = append(out[idx].Comments, cm)
 		}
+	}
+	if err := cRows.Err(); err != nil {
+		return nil, errx.Internal("iterate export discussion comments", err)
 	}
 	return out, nil
 }
@@ -169,6 +183,9 @@ func (r *Repository) ExportRoles(ctx context.Context, actor user.Actor) ([]Expor
 			UpdatedAt:   updatedAt,
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate export roles", err)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
@@ -191,6 +208,9 @@ func (r *Repository) ExportObsConnections(ctx context.Context) ([]ExportObsConne
 		conn.Auth = secretbox.RedactJSON(conn.Auth, secretbox.ObsSecretKeys)
 		conn.TLS = secretbox.RedactJSON(conn.TLS, secretbox.TLSSecretKeys)
 		out = append(out, conn)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate export obs connections", err)
 	}
 	return out, nil
 }
@@ -549,15 +569,23 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		b  string
 	}
 	var tlsRows []row2
-	if rows, err := tx.Query(ctx, `SELECT id, key_pem FROM tls_profiles`); err == nil {
-		for rows.Next() {
-			var row row2
-			if rows.Scan(&row.id, &row.a) == nil {
-				tlsRows = append(tlsRows, row)
-			}
-		}
-		_ = rows.Close()
+	rows, err := tx.Query(ctx, `SELECT id, key_pem FROM tls_profiles`)
+	if err != nil {
+		return nil, errx.Internal("query rekey tls", err)
 	}
+	for rows.Next() {
+		var row row2
+		if err := rows.Scan(&row.id, &row.a); err != nil {
+			_ = rows.Close()
+			return nil, errx.Internal("scan rekey tls", err)
+		}
+		tlsRows = append(tlsRows, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errx.Internal("iterate rekey tls", err)
+	}
+	_ = rows.Close()
 	for _, row := range tlsRows {
 		next, changed, err := r.secrets.ReSeal(row.a)
 		if err != nil {
@@ -571,31 +599,49 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		}
 	}
 
-	var etpRows []row2
-	if rows, err := tx.Query(ctx, `SELECT id, settings_json, COALESCE(tls_json, '') FROM etps`); err == nil {
-		for rows.Next() {
-			var row row2
-			if rows.Scan(&row.id, &row.a, &row.b) == nil {
-				etpRows = append(etpRows, row)
-			}
-		}
-		_ = rows.Close()
+	type etpRekeyRow struct {
+		id         string
+		settings   string
+		tls        sql.NullString
+		connSecret sql.NullString
 	}
+	var etpRows []etpRekeyRow
+	rows, err = tx.Query(ctx, `SELECT id, settings_json, tls_json, connection_secret FROM etps`)
+	if err != nil {
+		return nil, errx.Internal("query rekey etps", err)
+	}
+	for rows.Next() {
+		var row etpRekeyRow
+		if err := rows.Scan(&row.id, &row.settings, &row.tls, &row.connSecret); err != nil {
+			_ = rows.Close()
+			return nil, errx.Internal("scan rekey etps", err)
+		}
+		etpRows = append(etpRows, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errx.Internal("iterate rekey etps", err)
+	}
+	_ = rows.Close()
 	for _, row := range etpRows {
-		sNext, sChanged, err := r.secrets.ReSealJSON(json.RawMessage(row.a), secretbox.ETPSecretKeys)
+		sNext, sChanged, err := r.secrets.ReSealJSON(json.RawMessage(row.settings), secretbox.ETPSecretKeys)
 		if err != nil {
 			return nil, errx.Internal("rekey etp settings "+row.id, err)
 		}
-		tNext, tChanged, err := r.secrets.ReSealJSON(json.RawMessage(row.b), secretbox.TLSSecretKeys)
+		tNext, tChanged, err := r.secrets.ReSealJSON(json.RawMessage(row.tls.String), secretbox.TLSSecretKeys)
 		if err != nil {
 			return nil, errx.Internal("rekey etp tls "+row.id, err)
 		}
-		if sChanged || tChanged {
+		csNext, csChanged, err := r.secrets.ReSeal(row.connSecret.String)
+		if err != nil {
+			return nil, errx.Internal("rekey etp connection_secret "+row.id, err)
+		}
+		if sChanged || tChanged || csChanged {
 			var tArg any
 			if len(tNext) > 0 && string(tNext) != "null" {
 				tArg = string(tNext)
 			}
-			if _, err := tx.Exec(ctx, `UPDATE etps SET settings_json = ?, tls_json = ?, updated_at = ? WHERE id = ?`, string(sNext), tArg, now, row.id); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE etps SET settings_json = ?, tls_json = ?, connection_secret = ?, updated_at = ? WHERE id = ?`, string(sNext), tArg, csNext, now, row.id); err != nil {
 				return nil, errx.Internal("update rekeyed etp "+row.id, err)
 			}
 			res.ETPs++
@@ -603,15 +649,23 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 	}
 
 	var plgRows []row2
-	if rows, err := tx.Query(ctx, `SELECT id, kind, config_json FROM plugins`); err == nil {
-		for rows.Next() {
-			var row row2
-			if rows.Scan(&row.id, &row.a, &row.b) == nil {
-				plgRows = append(plgRows, row)
-			}
-		}
-		_ = rows.Close()
+	rows, err = tx.Query(ctx, `SELECT id, kind, config_json FROM plugins`)
+	if err != nil {
+		return nil, errx.Internal("query rekey plugins", err)
 	}
+	for rows.Next() {
+		var row row2
+		if err := rows.Scan(&row.id, &row.a, &row.b); err != nil {
+			_ = rows.Close()
+			return nil, errx.Internal("scan rekey plugins", err)
+		}
+		plgRows = append(plgRows, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errx.Internal("iterate rekey plugins", err)
+	}
+	_ = rows.Close()
 	for _, row := range plgRows {
 		keys := secretbox.PluginSecretKeys(row.a)
 		if len(keys) == 0 {
@@ -630,15 +684,23 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 	}
 
 	var ctrRows []row2
-	if rows, err := tx.Query(ctx, `SELECT id, config_json FROM containers`); err == nil {
-		for rows.Next() {
-			var row row2
-			if rows.Scan(&row.id, &row.a) == nil {
-				ctrRows = append(ctrRows, row)
-			}
-		}
-		_ = rows.Close()
+	rows, err = tx.Query(ctx, `SELECT id, config_json FROM containers`)
+	if err != nil {
+		return nil, errx.Internal("query rekey containers", err)
 	}
+	for rows.Next() {
+		var row row2
+		if err := rows.Scan(&row.id, &row.a); err != nil {
+			_ = rows.Close()
+			return nil, errx.Internal("scan rekey containers", err)
+		}
+		ctrRows = append(ctrRows, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errx.Internal("iterate rekey containers", err)
+	}
+	_ = rows.Close()
 	for _, row := range ctrRows {
 		cNext, changed, err := r.secrets.ReSealJSON(json.RawMessage(row.a), secretbox.ContainerSecretKeys)
 		if err != nil {
@@ -653,15 +715,26 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 	}
 
 	var upsRows []row2
-	if rows, err := tx.Query(ctx, `SELECT id, COALESCE(tls_json, '') FROM upstreams`); err == nil {
-		for rows.Next() {
-			var row row2
-			if rows.Scan(&row.id, &row.a) == nil && row.a != "" {
-				upsRows = append(upsRows, row)
-			}
-		}
-		_ = rows.Close()
+	rows, err = tx.Query(ctx, `SELECT id, tls_json FROM upstreams WHERE tls_json IS NOT NULL`)
+	if err != nil {
+		return nil, errx.Internal("query rekey upstreams", err)
 	}
+	for rows.Next() {
+		var id string
+		var tlsJSON sql.NullString
+		if err := rows.Scan(&id, &tlsJSON); err != nil {
+			_ = rows.Close()
+			return nil, errx.Internal("scan rekey upstreams", err)
+		}
+		if tlsJSON.Valid && tlsJSON.String != "" {
+			upsRows = append(upsRows, row2{id: id, a: tlsJSON.String})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errx.Internal("iterate rekey upstreams", err)
+	}
+	_ = rows.Close()
 	for _, row := range upsRows {
 		tNext, changed, err := r.secrets.ReSealJSON(json.RawMessage(row.a), secretbox.TLSSecretKeys)
 		if err != nil {
@@ -676,15 +749,24 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 	}
 
 	var obsRows []row2
-	if rows, err := tx.Query(ctx, `SELECT id, COALESCE(auth_json, ''), COALESCE(tls_json, '') FROM obs_connections`); err == nil {
-		for rows.Next() {
-			var row row2
-			if rows.Scan(&row.id, &row.a, &row.b) == nil {
-				obsRows = append(obsRows, row)
-			}
-		}
-		_ = rows.Close()
+	rows, err = tx.Query(ctx, `SELECT id, auth_json, tls_json FROM obs_connections`)
+	if err != nil {
+		return nil, errx.Internal("query rekey obs", err)
 	}
+	for rows.Next() {
+		var id string
+		var authJSON, tlsJSON sql.NullString
+		if err := rows.Scan(&id, &authJSON, &tlsJSON); err != nil {
+			_ = rows.Close()
+			return nil, errx.Internal("scan rekey obs", err)
+		}
+		obsRows = append(obsRows, row2{id: id, a: authJSON.String, b: tlsJSON.String})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errx.Internal("iterate rekey obs", err)
+	}
+	_ = rows.Close()
 	for _, row := range obsRows {
 		aNext, aChanged, err := r.secrets.ReSealJSON(json.RawMessage(row.a), secretbox.ObsSecretKeys)
 		if err != nil {
@@ -695,7 +777,14 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 			return nil, errx.Internal("rekey obs tls "+row.id, err)
 		}
 		if aChanged || tChanged {
-			if _, err := tx.Exec(ctx, `UPDATE obs_connections SET auth_json = ?, tls_json = ?, updated_at = ? WHERE id = ?`, string(aNext), string(tNext), now, row.id); err != nil {
+			var aArg, tArg any
+			if len(aNext) > 0 && string(aNext) != "null" {
+				aArg = string(aNext)
+			}
+			if len(tNext) > 0 && string(tNext) != "null" {
+				tArg = string(tNext)
+			}
+			if _, err := tx.Exec(ctx, `UPDATE obs_connections SET auth_json = ?, tls_json = ?, updated_at = ? WHERE id = ?`, aArg, tArg, now, row.id); err != nil {
 				return nil, errx.Internal("update rekeyed obs "+row.id, err)
 			}
 			res.ObsConnections++

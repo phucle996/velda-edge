@@ -62,5 +62,8 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		}
 		out = append(out, p)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, errx.Internal("iterate tls_profiles", err)
+	}
 	return out, total, nil
 }

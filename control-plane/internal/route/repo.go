@@ -57,5 +57,8 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		_ = json.Unmarshal(pluginsRaw, &rt.Plugins)
 		out = append(out, rt)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, errx.Internal("iterate routes", err)
+	}
 	return out, total, nil
 }

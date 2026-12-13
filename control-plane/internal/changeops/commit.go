@@ -128,6 +128,9 @@ func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, m
 	if err := s.validateAndNormalizeETPAccess(actor, wsPrev, &parsed); err != nil {
 		return nil, err
 	}
+	if err := s.repo.SealResourceImport(wsPrev, &parsed); err != nil {
+		return nil, err
+	}
 
 	canonical, _ := json.Marshal(parsed)
 	sum := sha256.Sum256(canonical)

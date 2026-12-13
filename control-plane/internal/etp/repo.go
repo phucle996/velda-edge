@@ -62,6 +62,9 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		e.Settings = setRaw
 		out = append(out, e)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, errx.Internal("iterate etps", err)
+	}
 	return out, total, nil
 }
 

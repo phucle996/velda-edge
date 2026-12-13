@@ -60,11 +60,15 @@ pub(crate) fn init_grpc_udp_engine(
 
     let table = engines_table();
     let mut write = table.write().unwrap();
-    if !write.contains_key(listener_id) {
-        let pool = GrpcUdpEngineShards::new(Arc::new(quic_cfg), grpc_config);
-        write.insert(listener_id.to_string(), pool);
-    }
+    let pool = GrpcUdpEngineShards::new(Arc::new(quic_cfg), grpc_config);
+    write.insert(listener_id.to_string(), pool);
     Ok(())
+}
+
+pub(crate) fn prune_grpc_udp_engines(active_ids: &[&str]) {
+    let table = engines_table();
+    let mut write = table.write().unwrap();
+    write.retain(|id, _| active_ids.contains(&id.as_str()));
 }
 
 pub(super) fn get_or_init_grpc_udp_engine_for_peer(

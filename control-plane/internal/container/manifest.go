@@ -109,8 +109,12 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		if strings.TrimSpace(k) == "" || len(k) > 128 {
 			return errx.Validation("invalid_config", fmt.Sprintf("container env key %q must be 1..=128 chars", k))
 		}
-		if _, ok := v.(string); !ok {
+		sv, ok := v.(string)
+		if !ok {
 			return errx.Validation("invalid_config", fmt.Sprintf("container env[%q] must be a string", k))
+		}
+		if !secretbox.IsSealed(sv) && len(sv) > 8192 {
+			return errx.Validation("invalid_config", fmt.Sprintf("container env[%q] exceeds maximum of 8192 bytes", k))
 		}
 	}
 
@@ -151,11 +155,11 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	if err := checkAlignedBound("max_log_bytes", 0, 64*1024, 4096); err != nil {
 		return err
 	}
-	if mc, ok := cfg["max_concurrency_per_core"].(float64); !ok || mc < 1 || mc > 64 {
-		return errx.Validation("invalid_config", "container max_concurrency_per_core must be between 1 and 64")
+	if mc, ok := cfg["max_concurrency_per_core"].(float64); !ok || float64(int64(mc)) != mc || mc < 1 || mc > 64 {
+		return errx.Validation("invalid_config", "container max_concurrency_per_core must be an integer between 1 and 64")
 	}
-	if ttl, ok := cfg["idle_ttl_ms"].(float64); !ok || ttl < 0 || ttl > 86400000 {
-		return errx.Validation("invalid_config", "container idle_ttl_ms must be between 0 and 86400000")
+	if ttl, ok := cfg["idle_ttl_ms"].(float64); !ok || float64(int64(ttl)) != ttl || ttl < 0 || ttl > 86400000 {
+		return errx.Validation("invalid_config", "container idle_ttl_ms must be an integer between 0 and 86400000")
 	}
 	if _, ok := cfg["reset_memory_on_reuse"].(bool); !ok {
 		return errx.Validation("invalid_config", "container reset_memory_on_reuse must be a boolean")

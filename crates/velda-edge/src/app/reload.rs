@@ -216,6 +216,7 @@ pub async fn apply_reload(
         upstreams_changed,
         containers_changed,
         plugins_changed,
+        tls_changed,
         etps_changed,
         profile,
     ) = tokio::task::spawn_blocking(move || {
@@ -227,6 +228,7 @@ pub async fn apply_reload(
         let mut upstreams_changed = false;
         let mut containers_changed = false;
         let mut plugins_changed = false;
+        let mut tls_changed = false;
         let mut etps_changed = false;
 
         let hw = velda_core::hardware::global_hardware_topology();
@@ -261,6 +263,7 @@ pub async fn apply_reload(
                         &profile.to_tls_server_params(),
                         &keyring_stage1,
                     )?;
+                    tls_changed = true;
                 }
                 "etp" | "etp.bin" => {
                     config.etps = load_etps(&rdir_stage1)?;
@@ -325,6 +328,7 @@ pub async fn apply_reload(
             upstreams_changed,
             containers_changed,
             plugins_changed,
+            tls_changed,
             etps_changed,
             profile,
         ))
@@ -370,94 +374,119 @@ pub async fn apply_reload(
         plugins_changed || routes_changed || upstreams_changed || listeners_changed || etps_changed;
     let rebuild_containers = containers_changed || etps_changed;
     let keyring_stage3 = Arc::clone(&keyring);
-    let (candidate, bindings) = tokio::task::spawn_blocking(move || {
-        let containers = if rebuild_containers {
-            let artifacts_dir = rdir_stage3
-                .parent()
-                .map(|p| p.join("artifacts"))
-                .unwrap_or_else(velda_plugin::custom::artifacts_dir);
-            Arc::new(crate::runtime::build_container_table(
-                &config.containers,
-                &artifacts_dir,
-                &etp_table,
-                &keyring_stage3,
-            )?)
-        } else {
-            cur_stage3.containers.clone()
-        };
-        let plugins = if rebuild_plugins {
-            Arc::new(crate::runtime::build_plugin_table(
-                &config.plugins,
-                &config.routes,
-                &config.upstreams,
-                &config.listeners,
-                &etp_table,
-                &keyring_stage3,
-            )?)
-        } else {
-            cur_stage3.plugins.clone()
-        };
+    let (candidate, bindings, route_catalog, upstream_catalog) =
+        tokio::task::spawn_blocking(move || {
+            let containers = if rebuild_containers {
+                let artifacts_dir = rdir_stage3
+                    .parent()
+                    .map(|p| p.join("artifacts"))
+                    .unwrap_or_else(velda_plugin::custom::artifacts_dir);
+                Arc::new(crate::runtime::build_container_table(
+                    &config.containers,
+                    &artifacts_dir,
+                    &etp_table,
+                    &keyring_stage3,
+                )?)
+            } else {
+                cur_stage3.containers.clone()
+            };
+            let plugins = if rebuild_plugins {
+                Arc::new(crate::runtime::build_plugin_table(
+                    &config.plugins,
+                    &config.routes,
+                    &config.upstreams,
+                    &config.listeners,
+                    &etp_table,
+                    &keyring_stage3,
+                )?)
+            } else {
+                cur_stage3.plugins.clone()
+            };
 
-        if let Some(tls) = tls_server.as_ref() {
-            for listener in &config.listeners {
-                if listener.transport.protocol.eq_ignore_ascii_case("udp") {
-                    if listener.application.protocol.eq_ignore_ascii_case("http3")
-                        || listener.application.protocol.eq_ignore_ascii_case("http")
-                    {
+            let overload = cur_stage3.overload.clone();
+            let memory_arena = cur_stage3.memory_arena.clone();
+            let io_owner = cur_stage3.io_owner;
+            let (route_to_upstream, route_catalog, upstream_catalog) =
+                crate::runtime::prepare_runtime_luts(
+                    &config.routes,
+                    &config.upstreams,
+                    &config.containers,
+                    &config.etps,
+                );
+            let candidate = Runtime {
+                revision: new_revision,
+                config,
+                router,
+                pipelines,
+                upstreams,
+                containers,
+                route_to_upstream,
+                tls_server,
+                tls_client,
+                plugins,
+                overload,
+                memory_arena,
+                io_owner,
+                etp_table,
+                etp_router,
+            };
+
+            let tcp_cfg = profile.to_tcp_listener_config();
+            let udp_cfg = profile.to_udp_socket_config();
+            let bindings = candidate
+                .config
+                .active_bindings_with_configs(Some(&tcp_cfg), Some(&udp_cfg))?;
+
+            Ok::<_, EdgeError>((candidate, bindings, route_catalog, upstream_catalog))
+        })
+        .await
+        .map_err(|e| EdgeError::Internal(format!("Reload stage-3 task panicked: {e}")))??;
+
+    let prev_runtime = shared_runtime.load_full();
+    let candidate_arc = Arc::new(candidate);
+    velda_router::set_global_route_catalog(route_catalog);
+    velda_upstream::set_global_upstream_catalog(upstream_catalog);
+    shared_runtime.store(Arc::clone(&candidate_arc));
+
+    if let (true, Some(engine)) = (listeners_changed, engine_handle)
+        && let Err(err) = engine.reconcile(bindings).await
+    {
+        let (_, prev_route_cat, prev_ups_cat) = crate::runtime::prepare_runtime_luts(
+            &prev_runtime.config.routes,
+            &prev_runtime.config.upstreams,
+            &prev_runtime.config.containers,
+            &prev_runtime.config.etps,
+        );
+        velda_router::set_global_route_catalog(prev_route_cat);
+        velda_upstream::set_global_upstream_catalog(prev_ups_cat);
+        shared_runtime.store(prev_runtime);
+        return Err(EdgeError::Ingress(err));
+    }
+
+    if tls_changed || listeners_changed {
+        let mut active_h3: Vec<&str> = Vec::new();
+        let mut active_grpc_udp: Vec<&str> = Vec::new();
+        for listener in &candidate_arc.config.listeners {
+            if listener.transport.protocol.eq_ignore_ascii_case("udp") {
+                if listener.application.protocol.eq_ignore_ascii_case("http3")
+                    || listener.application.protocol.eq_ignore_ascii_case("http")
+                {
+                    active_h3.push(listener.id.as_str());
+                    if let Some(tls) = candidate_arc.tls_server.as_ref() {
                         let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
-                    } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
+                    }
+                } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
+                    active_grpc_udp.push(listener.id.as_str());
+                    if let Some(tls) = candidate_arc.tls_server.as_ref() {
                         let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);
                     }
                 }
             }
         }
-
-        let overload = cur_stage3.overload.clone();
-        let memory_arena = cur_stage3.memory_arena.clone();
-        let io_owner = cur_stage3.io_owner;
-        let route_to_upstream = crate::runtime::build_runtime_luts(
-            &config.routes,
-            &config.upstreams,
-            &config.containers,
-            &config.etps,
-        );
-        let candidate = Runtime {
-            revision: new_revision,
-            config,
-            router,
-            pipelines,
-            upstreams,
-            containers,
-            route_to_upstream,
-            tls_server,
-            tls_client,
-            plugins,
-            overload,
-            memory_arena,
-            io_owner,
-            etp_table,
-            etp_router,
-        };
-
-        let tcp_cfg = profile.to_tcp_listener_config();
-        let udp_cfg = profile.to_udp_socket_config();
-        let bindings = candidate
-            .config
-            .active_bindings_with_configs(Some(&tcp_cfg), Some(&udp_cfg))?;
-
-        Ok::<_, EdgeError>((candidate, bindings))
-    })
-    .await
-    .map_err(|e| EdgeError::Internal(format!("Reload stage-3 task panicked: {e}")))??;
-
-    if let (true, Some(engine)) = (listeners_changed, engine_handle) {
-        engine
-            .reconcile(bindings)
-            .await
-            .map_err(EdgeError::Ingress)?;
+        crate::pipeline::http3::prune_h3_engines(&active_h3);
+        crate::pipeline::grpc::udp::prune_grpc_udp_engines(&active_grpc_udp);
     }
 
-    shared_runtime.store(Arc::new(candidate));
     notify_reload(new_revision);
 
     tracing::info!(

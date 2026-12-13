@@ -166,6 +166,9 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error)
 			}
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate user", err)
+	}
 	if !foundUser {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
@@ -242,6 +245,10 @@ func (r *Repository) UpdateProfile(ctx context.Context, userID, firstName, lastN
 				IsSystem: rRec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errx.Internal("iterate user for profile", err)
 	}
 	_ = rows.Close()
 	if !foundUser {
@@ -411,6 +418,9 @@ func (r *Repository) ListUserSessions(ctx context.Context, userID, currentHash s
 		s.Current = tokHash == currentHash
 		out = append(out, s)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate user sessions", err)
+	}
 	return out, nil
 }
 
@@ -443,6 +453,9 @@ func (r *Repository) DeleteOtherSessions(ctx context.Context, userID, keepTokenH
 		if err := rows.Scan(&h); err == nil {
 			hashes = append(hashes, h)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate deleted sessions", err)
 	}
 	return hashes, nil
 }
@@ -630,6 +643,9 @@ func (r *Repository) ListProvidersAndIdentities(ctx context.Context, userID stri
 				lastLoginAt: lastLogin,
 			})
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, errx.Internal("iterate identities", err)
 	}
 
 	identities := make([]UserIdentity, 0, len(rawIdents))
