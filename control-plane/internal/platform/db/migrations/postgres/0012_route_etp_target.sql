@@ -1,0 +1,2 @@
+ALTER TABLE routes ADD COLUMN IF NOT EXISTS etp_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_routes_etp ON routes (etp_id);

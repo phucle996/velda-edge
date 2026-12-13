@@ -72,6 +72,24 @@ pub fn build_plugin_table(
     listeners: &[ListenerConfig],
     etp_registry: &velda_etp::EtpRegistry,
 ) -> Result<PluginTable, EdgeError> {
+    build_plugin_table_with_keyring(
+        plugins,
+        routes,
+        upstreams,
+        listeners,
+        etp_registry,
+        &velda_seal::SealKeyring::empty(),
+    )
+}
+
+pub fn build_plugin_table_with_keyring(
+    plugins: &[PluginConfig],
+    routes: &[RouteConfig],
+    upstreams: &[UpstreamConfig],
+    listeners: &[ListenerConfig],
+    etp_registry: &velda_etp::EtpRegistry,
+    keyring: &velda_seal::SealKeyring,
+) -> Result<PluginTable, EdgeError> {
     if plugins.len() > MAX_GATEWAY_PLUGINS {
         return Err(EdgeError::InvalidConfig {
             detail: format!(
@@ -87,9 +105,19 @@ pub fn build_plugin_table(
     let mut bg_indices: Vec<u8> = Vec::new();
 
     for (i, plugin_cfg) in plugins.iter().enumerate() {
-        let loaded = instantiate_plugin(plugin_cfg, &upstream_ids).map_err(|e| {
+        let mut runtime_cfg = plugin_cfg.clone();
+        let aad = velda_seal::aad_plugin(&runtime_cfg.id);
+        keyring
+            .unseal_json_in_place(&mut runtime_cfg.config, aad.as_bytes())
+            .map_err(|e| EdgeError::InvalidConfig {
+                detail: format!(
+                    "Failed to unseal secrets for plugin '{}': {e}",
+                    runtime_cfg.id
+                ),
+            })?;
+        let loaded = instantiate_plugin(&runtime_cfg, &upstream_ids).map_err(|e| {
             EdgeError::InvalidConfig {
-                detail: format!("Failed to instantiate plugin '{}': {e}", plugin_cfg.id),
+                detail: format!("Failed to instantiate plugin '{}': {e}", runtime_cfg.id),
             }
         })?;
         if loaded.run_in_background() {
@@ -381,6 +409,7 @@ mod tests {
                 timeouts: RouteTimeouts::default(),
                 upstream: "orders-v1".into(),
                 container: String::new(),
+                etp: String::new(),
                 session_affinity: None,
                 plugins: vec![
                     "ip-orders".into(),
@@ -400,6 +429,7 @@ mod tests {
                 timeouts: RouteTimeouts::default(),
                 upstream: "payments-v1".into(),
                 container: String::new(),
+                etp: String::new(),
                 session_affinity: None,
                 plugins: vec!["ip-payments".into(), "canary-payments".into()],
                 phase_plugins: Default::default(),

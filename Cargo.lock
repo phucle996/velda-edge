@@ -99,6 +99,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b281d307588d634de920874890732659e2e7672f72b5e10e81badc1a8a83621e"
 dependencies = [
  "aws-lc-sys",
+ "untrusted 0.7.1",
  "zeroize",
 ]
 
@@ -1230,7 +1231,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -1305,7 +1306,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -1767,6 +1768,12 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
+
+[[package]]
+name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
@@ -1828,6 +1835,7 @@ dependencies = [
  "thiserror",
  "velda-core",
  "velda-observability",
+ "velda-seal",
  "zstd",
 ]
 
@@ -1895,6 +1903,7 @@ dependencies = [
  "velda-plugin",
  "velda-rdma",
  "velda-router",
+ "velda-seal",
  "velda-sock",
  "velda-sync",
  "velda-tls",
@@ -1921,7 +1930,9 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "velda-core",
+ "velda-seal",
  "webpki-roots",
+ "zstd",
 ]
 
 [[package]]
@@ -2063,6 +2074,7 @@ dependencies = [
  "velda-etp",
  "velda-observability",
  "velda-router",
+ "velda-seal",
  "velda-sock",
  "velda-tls",
  "velda-upstream",
@@ -2093,6 +2105,17 @@ dependencies = [
  "tokio",
  "tracing",
  "velda-core",
+]
+
+[[package]]
+name = "velda-seal"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "serde_json",
+ "thiserror",
+ "zstd",
 ]
 
 [[package]]
@@ -2134,6 +2157,7 @@ dependencies = [
  "velda-core",
  "velda-etp",
  "velda-plugin",
+ "velda-seal",
  "velda-tls",
  "x509-parser",
  "zstd",

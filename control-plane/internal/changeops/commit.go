@@ -40,6 +40,12 @@ func (s *Service) SetSecrets(box *secretbox.Box) {
 	}
 }
 
+func (s *Service) SetDPSealer(dp *secretbox.DPSealer) {
+	if s.repo != nil {
+		s.repo.SetDPSealer(dp)
+	}
+}
+
 func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	g := v1.Group("/changes", mw.Admin)
 	g.GET("/draft-diff", middleware.WithTimeout(15*time.Second), mw.Perm("changes:read"), svc.handleDraftDiff)

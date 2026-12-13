@@ -1,4 +1,5 @@
 use velda_sync::domain::container::ContainerSyncConfig;
+use velda_sync::domain::etp::EtpSyncConfig;
 use velda_sync::domain::route::RouteConfig;
 use velda_sync::domain::upstream::UpstreamConfig;
 
@@ -6,9 +7,11 @@ pub fn build_runtime_luts(
     routes: &[RouteConfig],
     upstreams: &[UpstreamConfig],
     containers: &[ContainerSyncConfig],
+    etps: &[EtpSyncConfig],
 ) -> Box<[u16]> {
     debug_assert!(upstreams.len() <= velda_core::MAX_UPSTREAM_TARGETS);
     debug_assert!(containers.len() <= velda_core::MAX_CONTAINER_TARGETS);
+    debug_assert!(etps.len() <= velda_core::MAX_ETP_TARGETS);
 
     let route_catalog = velda_router::RouteCatalog::build(routes.iter().map(|r| r.id.as_str()));
     let upstream_catalog =
@@ -20,7 +23,12 @@ pub fn build_runtime_luts(
     routes
         .iter()
         .map(|r| {
-            if !r.container.is_empty() {
+            if !r.etp.is_empty() {
+                etps.iter()
+                    .position(|e| e.id == r.etp)
+                    .map(|i| velda_core::etp_target_id(i as u16))
+                    .unwrap_or(velda_core::UNASSIGNED_UPSTREAM_ID)
+            } else if !r.container.is_empty() {
                 containers
                     .iter()
                     .position(|c| c.id == r.container)
@@ -30,7 +38,7 @@ pub fn build_runtime_luts(
                 upstreams
                     .iter()
                     .position(|u| u.id == r.upstream)
-                    .map(|i| i as u16)
+                    .map(|i| velda_core::upstream_target_id(i as u16))
                     .unwrap_or(velda_core::UNASSIGNED_UPSTREAM_ID)
             }
         })
@@ -94,6 +102,7 @@ mod tests {
                 timeouts: RouteTimeouts::default(),
                 upstream: "srv-orders".into(),
                 container: String::new(),
+                etp: String::new(),
                 session_affinity: None,
                 plugins: vec![],
                 phase_plugins: Default::default(),
@@ -109,13 +118,14 @@ mod tests {
                 timeouts: RouteTimeouts::default(),
                 upstream: "srv-payments".into(),
                 container: String::new(),
+                etp: String::new(),
                 session_affinity: None,
                 plugins: vec![],
                 phase_plugins: Default::default(),
             },
         ];
 
-        let route_to_upstream = build_runtime_luts(&routes, &upstreams, &[]);
+        let route_to_upstream = build_runtime_luts(&routes, &upstreams, &[], &[]);
 
         assert_eq!(route_to_upstream.len(), 2);
         assert_eq!(route_to_upstream[0], 0);

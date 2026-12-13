@@ -11,7 +11,7 @@ pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-const CURRENT_COMPILER_VERSION: u32 = 1;
+const CURRENT_COMPILER_VERSION: u32 = 2;
 const TAG_TLS: [u8; 8] = *b"TLS\0\0\0\0\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +23,8 @@ pub struct TlsFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsConfig {
+    #[serde(default)]
+    pub id: String,
     #[serde(default)]
     pub sni: Vec<String>,
     pub cert_pem: String,
@@ -154,6 +156,13 @@ pub(crate) fn extract_cert_snis(cert_pem: &str) -> Result<Vec<String>, SyncError
 }
 
 pub(crate) fn validate_private_key_pem(key_pem: &str) -> Result<(), SyncError> {
+    if velda_seal::is_sealed(key_pem) {
+        velda_seal::validate_envelope_format(key_pem).map_err(|e| SyncError::Validation {
+            domain: "tls".into(),
+            reason: format!("Invalid sealed private key envelope: {e}"),
+        })?;
+        return Ok(());
+    }
     PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).map_err(|e| SyncError::Validation {
         domain: "tls".into(),
         reason: format!("Failed to parse private key PEM: {e}"),
@@ -347,6 +356,7 @@ mod tests {
 
         let mut tls = vec![
             TlsConfig {
+                id: "tls-1".into(),
                 sni: vec![],
                 cert_pem: cert1,
                 key_pem: key1,
@@ -355,6 +365,7 @@ mod tests {
                 alpn: vec![],
             },
             TlsConfig {
+                id: "tls-2".into(),
                 sni: vec![],
                 cert_pem: cert2,
                 key_pem: key2,
@@ -371,6 +382,7 @@ mod tests {
     #[test]
     fn reject_invalid_cert() {
         let mut tls = vec![TlsConfig {
+            id: "tls-bad".into(),
             sni: vec![],
             cert_pem: "NOT_A_VALID_PEM".into(),
             key_pem: "NOT_A_VALID_KEY".into(),
@@ -390,6 +402,7 @@ mod tests {
         let (cert, key) = make_test_cert(vec!["valid.com".into()]);
 
         let empty_sni = vec![TlsConfig {
+            id: "tls-empty".into(),
             sni: vec![],
             versions: vec!["tls1.3".into()],
             alpn: vec!["h2".into()],

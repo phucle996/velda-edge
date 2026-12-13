@@ -10,6 +10,7 @@ pub enum ProtocolFamily {
     Raw,
     Http,
     Grpc,
+    Etp,
 }
 
 impl ProtocolFamily {
@@ -19,6 +20,7 @@ impl ProtocolFamily {
             Self::Raw => "raw",
             Self::Http => "http",
             Self::Grpc => "grpc",
+            Self::Etp => "etp",
         }
     }
 
@@ -28,6 +30,7 @@ impl ProtocolFamily {
             "raw" | "l4" | "tcp" | "udp" => Some(Self::Raw),
             "http" | "http1" | "http2" | "http3" => Some(Self::Http),
             "grpc" => Some(Self::Grpc),
+            "etp" => Some(Self::Etp),
             _ => None,
         }
     }
@@ -48,6 +51,7 @@ impl ProtocolFamily {
             (Self::Grpc, TransportProtocol::Tcp) => &["h2"],
             (Self::Grpc, TransportProtocol::Udp) => &["grpc-quic", "h3"],
             (Self::Raw, _) => &[],
+            (Self::Etp, _) => &["velda-etp/1"],
         }
     }
 
@@ -57,6 +61,7 @@ impl ProtocolFamily {
             Self::Http => matches!(alpn, "h2" | "http/1.1" | "h3"),
             Self::Grpc => matches!(alpn, "h2" | "grpc-quic" | "h3"),
             Self::Raw => false,
+            Self::Etp => alpn == "velda-etp/1",
         }
     }
 }

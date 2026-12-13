@@ -15,6 +15,9 @@ pub fn build_router(
     let mut builder = RouterBuilder::new();
 
     for (idx, route) in routes.iter().enumerate() {
+        if !route.etp.is_empty() {
+            continue;
+        }
         let route_id = idx as u16;
         let listener_id = route.listener_id();
         let up_idx = upstreams
@@ -353,6 +356,7 @@ mod tests {
                 timeouts: RouteTimeouts::default(),
                 upstream: "postgres-backend".into(),
                 container: String::new(),
+                etp: String::new(),
                 session_affinity: None,
                 plugins: vec![],
                 phase_plugins: Default::default(),
@@ -368,6 +372,7 @@ mod tests {
                 timeouts: RouteTimeouts::default(),
                 upstream: "dns-backend".into(),
                 container: String::new(),
+                etp: String::new(),
                 session_affinity: None,
                 plugins: vec![],
                 phase_plugins: Default::default(),
@@ -383,6 +388,7 @@ mod tests {
                 timeouts: RouteTimeouts::default(),
                 upstream: "dns-backend".into(),
                 container: String::new(),
+                etp: String::new(),
                 session_affinity: Some(velda_sync::domain::route::SessionAffinityConfig::token(
                     0, 8,
                 )),
@@ -400,6 +406,7 @@ mod tests {
                 timeouts: RouteTimeouts::default(),
                 upstream: "http-backend".into(),
                 container: String::new(),
+                etp: String::new(),
                 session_affinity: None,
                 plugins: vec![],
                 phase_plugins: Default::default(),
@@ -415,6 +422,7 @@ mod tests {
                 timeouts: RouteTimeouts::default(),
                 upstream: "http-backend".into(),
                 container: String::new(),
+                etp: String::new(),
                 session_affinity: None,
                 plugins: vec![],
                 phase_plugins: Default::default(),

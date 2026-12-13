@@ -1,0 +1,12 @@
+[package]
+name = "velda-seal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aws-lc-rs = "1"
+base64 = "0.23"
+serde_json = "1.0"
+thiserror = "2.0"
+zstd = "0.14"

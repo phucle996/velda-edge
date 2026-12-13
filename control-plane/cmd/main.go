@@ -50,9 +50,30 @@ func main() {
 		log.Fatalf("[ControlPlane] invalid %s TLS config: %v", middleware.PlaneSync, err)
 	}
 
-	secrets := secretbox.NewWithFallbacks(cfg.SecretKey, cfg.SecretKeyPrev)
+	localKey := cfg.SecretKey
+	localKeySrc := "env"
+	if cfg.CPLocalKeyFile != "" {
+		loaded, err := secretbox.LoadLocalKeyFromFile(cfg.CPLocalKeyFile)
+		if err != nil {
+			log.Fatalf("[ControlPlane] failed to load VELDA_CP_LOCAL_KEY_FILE %q: %v", cfg.CPLocalKeyFile, err)
+		}
+		localKey = loaded
+		localKeySrc = "file"
+	}
+	secrets := secretbox.NewWithFallbacks(localKey, cfg.SecretKeyPrev)
 	if !secrets.Enabled() {
-		log.Fatalf("[ControlPlane] VELDA_CP_SECRET_KEY is required")
+		log.Fatalf("[ControlPlane] VELDA_CP_LOCAL_KEY_FILE or VELDA_CP_SECRET_KEY is required")
+	}
+	var dpSealer *secretbox.DPSealer
+	if cfg.DPSealPubFile != "" {
+		loaded, err := secretbox.NewDPSealerFromFile(cfg.DPSealPubFile)
+		if err != nil {
+			log.Fatalf("[ControlPlane] failed to load VELDA_DP_SEAL_PUB_FILE %q: %v", cfg.DPSealPubFile, err)
+		}
+		dpSealer = loaded
+		log.Printf("[ControlPlane] crypto: cp_local=%s dp_seal_pub=enabled key_id=%s", localKeySrc, dpSealer.KeyIDHex())
+	} else {
+		log.Printf("[ControlPlane] crypto: cp_local=%s dp_seal_pub=disabled (set VELDA_DP_SEAL_PUB_FILE for zero-trust DP envelope sealing)", localKeySrc)
 	}
 
 	store, err := db.Open(ctx, cfg.DatabaseURL, cfg.SQLitePath)
@@ -95,7 +116,10 @@ func main() {
 
 	syncSvc := syncbranch.NewService(store, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
 	syncSvc.SetSecrets(secrets)
-	syncSvc.SetEdgeSealer(secretbox.NewEdgeSealer(cfg.EdgeSealKey))
+	syncSvc.SetDPSealer(dpSealer)
+	if cfg.EdgeSealKey != "" {
+		syncSvc.SetEdgeSealer(secretbox.NewEdgeSealer(cfg.EdgeSealKey))
+	}
 	if err := syncSvc.LoadActiveCache(ctx); err != nil {
 		log.Fatalf("[ControlPlane] load active release cache failed: %v", err)
 	}
@@ -103,9 +127,11 @@ func main() {
 
 	configSvc := configops.NewService(store, syncSvc)
 	configSvc.SetSecrets(secrets)
+	configSvc.SetDPSealer(dpSealer)
 
 	changeSvc := changeops.NewService(store, syncSvc, configSvc)
 	changeSvc.SetSecrets(secrets)
+	changeSvc.SetDPSealer(dpSealer)
 	configSvc.SetImportStager(changeSvc.StageImportCommit)
 
 	obsSvc := obs.NewService(store, secrets)

@@ -195,7 +195,7 @@ func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
 	return out
 }
 
-func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.ImportRequest, secrets *secretbox.Box) (syncbranch.WorkingDraft, error) {
+func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.ImportRequest, dpSealer *secretbox.DPSealer, secrets *secretbox.Box) (syncbranch.WorkingDraft, error) {
 	replace := strings.EqualFold(strings.TrimSpace(req.Mode), "replace")
 	now := time.Now().UTC()
 
@@ -297,7 +297,7 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			createdAt = prev.CreatedAt
 			existingTLS = prev.TLS
 		}
-		tlsRaw, err := secrets.SealJSON(item.TLS, existingTLS, secretbox.TLSSecretKeys)
+		tlsRaw, err := secretbox.SealDPJSON(dpSealer, secrets, item.TLS, existingTLS, secretbox.TLSSecretKeys, secretbox.AADUpstream(id))
 		if err != nil {
 			return syncbranch.WorkingDraft{}, err
 		}
@@ -338,7 +338,7 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			createdAt = prev.CreatedAt
 			existingKey = prev.KeyPEM
 		}
-		sealedKey, err := secrets.SealString(item.KeyPEM, existingKey)
+		sealedKey, err := secretbox.SealDPString(dpSealer, secrets, item.KeyPEM, existingKey, secretbox.AADTLS(id))
 		if err != nil {
 			return syncbranch.WorkingDraft{}, err
 		}
@@ -368,32 +368,46 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 		ver := int64(1)
 		createdAt := now
 		var existingTLS, existingSettings json.RawMessage
+		var existingConnKey, existingConnSecret string
 		if existed {
 			ver = prev.Version + 1
 			createdAt = prev.CreatedAt
 			existingTLS = prev.TLS
 			existingSettings = prev.Settings
+			existingConnKey = prev.ConnectionKey
+			existingConnSecret = prev.ConnectionSecret
 		}
-		tlsRaw, err := secrets.SealJSON(item.TLS, existingTLS, secretbox.TLSSecretKeys)
+		aad := secretbox.AADETP(id)
+		tlsRaw, err := secretbox.SealDPJSON(dpSealer, secrets, item.TLS, existingTLS, secretbox.TLSSecretKeys, aad)
 		if err != nil {
 			return syncbranch.WorkingDraft{}, err
 		}
-		settingsRaw, err := secrets.SealJSON(item.Settings, existingSettings, secretbox.ETPSecretKeys)
+		settingsRaw, err := secretbox.SealDPJSON(dpSealer, secrets, item.Settings, existingSettings, secretbox.ETPSecretKeys, aad)
+		if err != nil {
+			return syncbranch.WorkingDraft{}, err
+		}
+		connKey := strings.TrimSpace(item.ConnectionKey)
+		if connKey == "" {
+			connKey = existingConnKey
+		}
+		connSecret, err := secretbox.SealDPString(dpSealer, secrets, item.ConnectionSecret, existingConnSecret, aad)
 		if err != nil {
 			return syncbranch.WorkingDraft{}, err
 		}
 		enabled := item.Enabled == nil || *item.Enabled
 		etpMap[id] = etp.ETP{
-			ID:        id,
-			Kind:      item.Kind,
-			Security:  item.Security,
-			Pool:      item.Pool,
-			TLS:       tlsRaw,
-			Settings:  settingsRaw,
-			Enabled:   enabled,
-			Version:   ver,
-			CreatedAt: createdAt,
-			UpdatedAt: now,
+			ID:               id,
+			Kind:             item.Kind,
+			Security:         item.Security,
+			Pool:             item.Pool,
+			TLS:              tlsRaw,
+			Settings:         settingsRaw,
+			ConnectionKey:    connKey,
+			ConnectionSecret: connSecret,
+			Enabled:          enabled,
+			Version:          ver,
+			CreatedAt:        createdAt,
+			UpdatedAt:        now,
 		}
 	}
 
@@ -412,7 +426,7 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			createdAt = prev.CreatedAt
 			existingCfg = prev.Config
 		}
-		cfgRaw, err := secrets.SealJSON(item.Config, existingCfg, secretbox.PluginSecretKeys(item.Kind))
+		cfgRaw, err := secretbox.SealDPJSON(dpSealer, secrets, item.Config, existingCfg, secretbox.PluginSecretKeys(item.Kind), secretbox.AADPlugin(id))
 		if err != nil {
 			return syncbranch.WorkingDraft{}, err
 		}
@@ -443,7 +457,7 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			createdAt = prev.CreatedAt
 			existingCfg = prev.Config
 		}
-		cfgRaw, err := secrets.SealJSON(item.Config, existingCfg, secretbox.ContainerSecretKeys)
+		cfgRaw, err := secretbox.SealDPJSON(dpSealer, secrets, item.Config, existingCfg, secretbox.ContainerSecretKeys, secretbox.AADContainer(id))
 		if err != nil {
 			return syncbranch.WorkingDraft{}, err
 		}
@@ -478,6 +492,7 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			ListenerID:      item.ListenerID,
 			UpstreamID:      item.UpstreamID,
 			ContainerID:     item.ContainerID,
+			ETPID:           item.ETPID,
 			Match:           item.Match,
 			Timeouts:        item.Timeouts,
 			SessionAffinity: item.SessionAffinity,

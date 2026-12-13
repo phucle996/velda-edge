@@ -132,3 +132,34 @@ func TestEdgeSealerAndMapSecrets(t *testing.T) {
 		t.Fatalf("RedactJSON failed: %s", redacted)
 	}
 }
+
+func TestVSealRoundtripAndAAD(t *testing.T) {
+	pubPEM, privPEM, keyID, err := GenerateDPKeypairPEM()
+	if err != nil || keyID == "" {
+		t.Fatalf("GenerateDPKeypairPEM: err=%v keyID=%q", err, keyID)
+	}
+	sealer, err := NewDPSealerFromPEM(pubPEM)
+	if err != nil {
+		t.Fatalf("NewDPSealerFromPEM: %v", err)
+	}
+	unsealer, err := NewDPUnsealerFromPEM(privPEM)
+	if err != nil {
+		t.Fatalf("NewDPUnsealerFromPEM: %v", err)
+	}
+	aad := AADETP("pg-main")
+	env, err := sealer.SealBytes([]byte("s3cr3t-pg-pass"), aad)
+	if err != nil || !IsVSealed(env) {
+		t.Fatalf("SealBytes: env=%q err=%v", env, err)
+	}
+	plain, err := unsealer.UnsealBytes(env, aad)
+	if err != nil || string(plain) != "s3cr3t-pg-pass" {
+		t.Fatalf("UnsealBytes: plain=%q err=%v", plain, err)
+	}
+	if _, err := unsealer.UnsealBytes(env, AADETP("other-etp")); err == nil {
+		t.Fatal("expected AAD mismatch failure")
+	}
+	redacted := RedactJSON(json.RawMessage(`{"password":"`+env+`","host":"db.internal"}`), ETPSecretKeys)
+	if strings.Contains(string(redacted), VSealPrefix) || !strings.Contains(string(redacted), `"db.internal"`) {
+		t.Fatalf("RedactJSON vseal failed: %s", redacted)
+	}
+}

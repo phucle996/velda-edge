@@ -113,8 +113,9 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 	}
 
 	const (
-		maxUpstreamTargets  = 32768
-		maxContainerTargets = 32767
+		maxUpstreamTargets  = 16384
+		maxContainerTargets = 16384
+		maxEtpTargets       = 16384
 	)
 	upstreamMap := make(map[string]upstream.Upstream, len(draft.Upstreams))
 	for _, u := range draft.Upstreams {
@@ -141,6 +142,9 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		if e.Enabled {
 			etpMap[e.ID] = e
 		}
+	}
+	if len(etpMap) > maxEtpTargets {
+		return errx.Validation("etp_limit_exceeded", fmt.Sprintf("gateway declares more than %d enabled ETPs", maxEtpTargets))
 	}
 
 	for _, c := range containerMap {
@@ -275,7 +279,17 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		lsnProto := strings.ToLower(strings.TrimSpace(lsn.ApplicationProtocol))
 		lsnTrans := strings.ToLower(strings.TrimSpace(lsn.TransportProtocol))
 
-		if rt.ContainerID != "" {
+		if rt.ETPID != "" {
+			if rt.UpstreamID != "" || rt.ContainerID != "" {
+				return errx.Validation("invalid_target", fmt.Sprintf("route %q cannot combine etp_id with upstream_id or container_id", rt.ID))
+			}
+			if _, ok := etpMap[rt.ETPID]; !ok {
+				return errx.Validation("unknown_route_etp", fmt.Sprintf("route %q references unknown or disabled ETP %q", rt.ID, rt.ETPID))
+			}
+			if rt.Kind != "l4" || lsnProto != "etp" || lsnTrans != "tcp" {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: ETP %q requires an L4 TCP 'etp' listener, got %s/%s/%s", rt.ID, rt.ETPID, rt.Kind, lsnTrans, lsnProto))
+			}
+		} else if rt.ContainerID != "" {
 			if rt.UpstreamID != "" {
 				return errx.Validation("invalid_target", fmt.Sprintf("route %q cannot specify both upstream_id and container_id", rt.ID))
 			}
@@ -286,6 +300,9 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: container %q requires an L7 HTTP listener, got %s/%s", rt.ID, rt.ContainerID, rt.Kind, lsnProto))
 			}
 		} else {
+			if lsnProto == "etp" {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: etp listener %q requires an etp_id target", rt.ID, lsn.ID))
+			}
 			ups, ok := upstreamMap[rt.UpstreamID]
 			if !ok {
 				return errx.Validation("unknown_route_upstream", fmt.Sprintf("route %q references unknown or disabled upstream %q", rt.ID, rt.UpstreamID))
@@ -709,6 +726,7 @@ func buildTLSDomain(items []tlspkg.Profile) (json.RawMessage, error) {
 			continue
 		}
 		entry := map[string]any{
+			"id":       t.ID,
 			"sni":      t.SNI,
 			"cert_pem": t.CertPEM,
 			"key_pem":  t.KeyPEM,
@@ -729,12 +747,29 @@ func buildETPDomain(items []etp.ETP) (json.RawMessage, error) {
 		if !e.Enabled {
 			continue
 		}
+		if e.SealedPayload != "" && e.EdgeWrappedSecret != "" {
+			out = append(out, map[string]any{
+				"id":                  e.ID,
+				"kind":                e.Kind,
+				"security":            e.Security,
+				"connection_key":      e.ConnectionKey,
+				"edge_wrapped_secret": e.EdgeWrappedSecret,
+				"sealed_payload":      e.SealedPayload,
+			})
+			continue
+		}
 		entry := map[string]any{
 			"id":       e.ID,
 			"kind":     e.Kind,
 			"security": e.Security,
 			"pool":     e.Pool,
 			"settings": e.Settings,
+		}
+		if e.ConnectionKey != "" {
+			entry["connection_key"] = e.ConnectionKey
+		}
+		if e.ConnectionSecret != "" && strings.HasPrefix(e.ConnectionSecret, "vseal:v1:") {
+			entry["connection_secret"] = e.ConnectionSecret
 		}
 		if len(e.TLS) > 0 && string(e.TLS) != "null" {
 			entry["tls"] = e.TLS
@@ -793,7 +828,9 @@ func buildRoutesDomain(items []route.Route) (json.RawMessage, error) {
 			"match":    rt.Match,
 			"plugins":  rt.Plugins,
 		}
-		if rt.ContainerID != "" {
+		if rt.ETPID != "" {
+			entry["etp"] = rt.ETPID
+		} else if rt.ContainerID != "" {
 			entry["container"] = rt.ContainerID
 		} else {
 			entry["upstream"] = rt.UpstreamID

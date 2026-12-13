@@ -313,12 +313,14 @@ impl SyncComposition {
             && (changed_raw.contains_key("routes")
                 || changed_raw.contains_key("plugins")
                 || changed_raw.contains_key("listeners")
-                || changed_raw.contains_key("containers"))
+                || changed_raw.contains_key("containers")
+                || changed_raw.contains_key("etp"))
         {
             if !eff_listeners.is_empty() {
                 domain::route::validate_routes_with_listeners(&eff_routes, &eff_listeners)?;
             }
             domain::route::validate_routes_with_containers(&eff_routes, &eff_containers)?;
+            domain::route::validate_routes_with_etps(&eff_routes, &eff_etps)?;
             domain::route::validate_routes_with_plugins(&eff_routes, &eff_plugins, &eff_listeners)?;
         }
         if !eff_listeners.is_empty() && !eff_routes.is_empty() && !eff_upstreams.is_empty() {

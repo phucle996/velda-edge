@@ -6,7 +6,7 @@ pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-const CURRENT_COMPILER_VERSION: u32 = 3;
+const CURRENT_COMPILER_VERSION: u32 = 4;
 const TAG_ROUTES: [u8; 8] = *b"ROUTES\0\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +80,8 @@ pub struct RouteConfig {
     #[serde(default)]
     pub container: String,
     #[serde(default)]
+    pub etp: String,
+    #[serde(default)]
     pub session_affinity: Option<SessionAffinityConfig>,
     #[serde(default)]
     pub plugins: Vec<String>,
@@ -113,6 +115,8 @@ struct IngestRouteConfig {
     upstream: String,
     #[serde(default)]
     container: String,
+    #[serde(default)]
+    etp: String,
     #[serde(default)]
     session_affinity: Option<SessionAffinityConfig>,
     #[serde(default, deserialize_with = "deserialize_route_plugins")]
@@ -232,6 +236,7 @@ pub fn parse_routes(payload: &[u8]) -> Result<Vec<RouteConfig>, SyncError> {
             timeouts: r.timeouts,
             upstream: r.upstream,
             container: r.container,
+            etp: r.etp,
             session_affinity: r.session_affinity,
             plugins: r.plugins.0,
             phase_plugins: r.plugins.1,
@@ -249,6 +254,7 @@ pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
         trim_in_place(&mut route.listener);
         trim_in_place(&mut route.upstream);
         trim_in_place(&mut route.container);
+        trim_in_place(&mut route.etp);
 
         if route.id.is_empty() {
             return Err(SyncError::Validation {
@@ -283,23 +289,33 @@ pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
             });
         }
 
-        let has_upstream = !route.upstream.is_empty();
-        let has_container = !route.container.is_empty();
-        if has_upstream == has_container {
+        let target_count = usize::from(!route.upstream.is_empty())
+            + usize::from(!route.container.is_empty())
+            + usize::from(!route.etp.is_empty());
+        if target_count != 1 {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
                 reason: format!(
-                    "Route '{}' must specify exactly one target: either 'upstream' or 'container'",
+                    "Route '{}' must specify exactly one target: 'upstream', 'container', or 'etp'",
                     route.id
                 ),
             });
         }
-        if has_container && is_l4 {
+        if !route.container.is_empty() && is_l4 {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
                 reason: format!(
                     "Route '{}' is L4 and cannot target container '{}'; containers are strictly L7 HTTP targets",
                     route.id, route.container
+                ),
+            });
+        }
+        if !route.etp.is_empty() && !is_l4 {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' targets ETP '{}' and must use kind 'l4'",
+                    route.id, route.etp
                 ),
             });
         }
@@ -484,6 +500,45 @@ pub fn validate_routes_with_listeners(
                 ),
             });
         }
+        if !route.etp.is_empty()
+            && (listener_proto != "etp" || !listener_transport.eq_ignore_ascii_case("tcp"))
+        {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' targets ETP '{}' on listener '{}' ({}/{}); ETP routes require an L4 TCP 'etp' listener",
+                    route.id, route.etp, route.listener, listener_transport, listener_proto
+                ),
+            });
+        }
+        if listener_proto == "etp" && route.etp.is_empty() {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' on ETP listener '{}' must target an 'etp'",
+                    route.id, route.listener
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_routes_with_etps(
+    routes: &[RouteConfig],
+    etps: &[super::etp::EtpSyncConfig],
+) -> Result<(), SyncError> {
+    let ids: HashSet<&str> = etps.iter().map(|e| e.id.as_str()).collect();
+    for route in routes {
+        if !route.etp.is_empty() && !ids.contains(route.etp.as_str()) {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' references unknown ETP ID '{}'",
+                    route.id, route.etp
+                ),
+            });
+        }
     }
     Ok(())
 }
@@ -652,6 +707,7 @@ mod tests {
             timeouts: Default::default(),
             upstream: "users".into(),
             container: String::new(),
+            etp: String::new(),
             session_affinity: None,
             plugins: vec![],
             phase_plugins: RoutePhasePlugins::default(),
@@ -726,6 +782,7 @@ mod tests {
             },
             upstream: "backend".into(),
             container: String::new(),
+            etp: String::new(),
             session_affinity: None,
             plugins: vec!["rate-limit".into()],
             phase_plugins: RoutePhasePlugins::default(),

@@ -92,6 +92,12 @@ func (s *Service) SetSecrets(box *secretbox.Box) {
 	}
 }
 
+func (s *Service) SetDPSealer(dp *secretbox.DPSealer) {
+	if s.repo != nil {
+		s.repo.SetDPSealer(dp)
+	}
+}
+
 func (s *Service) SetEdgeSealer(sealer *secretbox.EdgeSealer) {
 	if s.repo != nil {
 		s.repo.SetEdgeSealer(sealer)

@@ -1,4 +1,5 @@
 pub mod container;
+pub mod etp_router;
 mod ingress;
 pub mod lut;
 pub mod pipeline;
@@ -6,12 +7,17 @@ pub mod plugin;
 pub mod router;
 pub mod tls;
 
-pub use container::{ContainerTable, ContainerWorker, build_container_table};
+pub use container::{
+    ContainerTable, ContainerWorker, build_container_table, build_container_table_with_keyring,
+};
 pub use lut::build_runtime_luts;
 pub use pipeline::{PipelineTable, TcpPipeline, TcpProtocol, UdpPipeline, UdpProtocol};
-pub use plugin::{PluginTable, build_plugin_table};
+pub use plugin::{PluginTable, build_plugin_table, build_plugin_table_with_keyring};
 pub use router::build_router;
-pub use tls::{compile_tls_client, compile_tls_server};
+pub use tls::{
+    compile_tls_client, compile_tls_client_with_keyring, compile_tls_server,
+    compile_tls_server_with_keyring,
+};
 
 use crate::upstream::UpstreamTable;
 
@@ -74,6 +80,7 @@ pub struct Runtime {
     pub memory_arena: Arc<velda_core::memory::MemoryArena>,
     pub io_owner: velda_core::memory::OwnerId,
     pub etp_table: Arc<velda_etp::EtpRegistry>,
+    pub etp_router: Arc<etp_router::EtpRouter>,
 }
 
 impl Default for Runtime {
@@ -95,6 +102,7 @@ impl Default for Runtime {
             memory_arena,
             io_owner,
             etp_table: Arc::default(),
+            etp_router: Arc::default(),
         }
     }
 }

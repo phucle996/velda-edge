@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 velda-core = { path = "../velda-core" }
+velda-seal = { path = "../velda-seal" }
 velda-observability = { path = "../velda-observability" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

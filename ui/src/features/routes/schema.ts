@@ -1,7 +1,7 @@
 import type { Listener, Plugin, Route, Upstream } from '../../api/types';
 
 export type RouteKind = 'l7' | 'l4';
-export type RouteProtocol = 'http' | 'grpc' | 'tcp' | 'udp';
+export type RouteProtocol = 'http' | 'grpc' | 'tcp' | 'udp' | 'etp';
 export type PathMatchMode = 'prefix' | 'exact';
 export type AffinityType = 'client_ip' | 'token';
 
@@ -27,7 +27,7 @@ export const HTTP_ONLY_PLUGIN_KINDS = new Set([
   'custom_script',
 ]);
 
-export type RouteTargetType = 'upstream' | 'container';
+export type RouteTargetType = 'upstream' | 'container' | 'etp';
 
 export interface RouteFormState {
   id: string;
@@ -35,6 +35,7 @@ export interface RouteFormState {
   targetType: RouteTargetType;
   upstreamId: string;
   containerId: string;
+  etpId: string;
   host: string;
   pathMode: PathMatchMode;
   pathValue: string;
@@ -57,6 +58,7 @@ function positiveNum(raw: unknown, fallback: number): number {
 export function resolveListenerProtocol(listener?: Listener): RouteProtocol | null {
   if (!listener) return null;
   if (listener.application_protocol === 'grpc') return 'grpc';
+  if (listener.application_protocol === 'etp') return 'etp';
   if (listener.application_protocol === 'raw') {
     return listener.transport_protocol === 'udp' ? 'udp' : 'tcp';
   }
@@ -66,6 +68,7 @@ export function resolveListenerProtocol(listener?: Listener): RouteProtocol | nu
 export function resolveRouteProtocol(route: Route, listener?: Listener): RouteProtocol {
   const fromListener = resolveListenerProtocol(listener);
   if (fromListener) return fromListener;
+  if (route.etp_id?.trim()) return 'etp';
   if (route.kind === 'l4') {
     return route.match?.protocol === 'udp' ? 'udp' : 'tcp';
   }
@@ -73,7 +76,7 @@ export function resolveRouteProtocol(route: Route, listener?: Listener): RoutePr
 }
 
 export function protocolToKind(proto: RouteProtocol): RouteKind {
-  return proto === 'tcp' || proto === 'udp' ? 'l4' : 'l7';
+  return proto === 'tcp' || proto === 'udp' || proto === 'etp' ? 'l4' : 'l7';
 }
 
 export function isUpstreamCompatible(upstream: Upstream, proto: RouteProtocol): boolean {
@@ -90,11 +93,13 @@ export function isUpstreamCompatible(upstream: Upstream, proto: RouteProtocol): 
       return upstream.application_protocol === 'raw' && upstream.transport_protocol === 'tcp';
     case 'udp':
       return upstream.application_protocol === 'raw' && upstream.transport_protocol === 'udp';
+    case 'etp':
+      return false;
   }
 }
 
 export function isPluginCompatible(plugin: Plugin, proto: RouteProtocol): boolean {
-  if (proto === 'tcp' || proto === 'udp') return false;
+  if (proto === 'tcp' || proto === 'udp' || proto === 'etp') return false;
   if (plugin.phase === 'background') return false;
   if (proto === 'grpc' && HTTP_ONLY_PLUGIN_KINDS.has(plugin.kind)) return false;
   return true;
@@ -109,6 +114,7 @@ export function protocolTone(proto: RouteProtocol): 'blue' | 'emerald' | 'purple
     case 'tcp':
       return 'purple';
     case 'udp':
+    case 'etp':
       return 'amber';
   }
 }
@@ -123,6 +129,8 @@ export function protocolLabel(proto: RouteProtocol): string {
       return 'TCP';
     case 'udp':
       return 'UDP';
+    case 'etp':
+      return 'ETP';
   }
 }
 
@@ -171,9 +179,10 @@ export function createDefaultRouteForm(
   return {
     id: '',
     listenerId: listener?.id ?? '',
-    targetType: 'upstream',
+    targetType: proto === 'etp' ? 'etp' : 'upstream',
     upstreamId: compatibleUpstream?.id ?? '',
     containerId: '',
+    etpId: '',
     host: '',
     pathMode: 'prefix',
     pathValue: proto === 'http' ? '/' : '',
@@ -195,13 +204,15 @@ export function hydrateRouteForm(item: Route, listener?: Listener): RouteFormSta
   const hasExact = Boolean(item.match?.path?.trim());
 
   const isContainer = Boolean(item.container_id?.trim());
+  const isEtp = Boolean(item.etp_id?.trim());
 
   return {
     id: item.id,
     listenerId: item.listener_id,
-    targetType: isContainer ? 'container' : 'upstream',
+    targetType: isEtp ? 'etp' : isContainer ? 'container' : 'upstream',
     upstreamId: item.upstream_id ?? '',
     containerId: item.container_id ?? '',
+    etpId: item.etp_id ?? '',
     host: item.match?.host ?? '',
     pathMode: hasExact ? 'exact' : 'prefix',
     pathValue: hasExact ? (item.match?.path ?? '') : (item.match?.path_prefix ?? ''),
@@ -247,17 +258,20 @@ export function buildRoutePayload(form: RouteFormState, listener?: Listener) {
               : { path_prefix: pathVal }
             : {}),
         }
-      : { protocol: proto };
+      : { protocol: proto === 'etp' ? 'tcp' : proto };
 
+  const useEtp = proto === 'etp';
   const useContainer = proto === 'http' && form.targetType === 'container';
 
   return {
     id: form.id.trim(),
     kind,
     listener_id: form.listenerId,
-    ...(useContainer
-      ? { container_id: form.containerId }
-      : { upstream_id: form.upstreamId }),
+    ...(useEtp
+      ? { etp_id: form.etpId }
+      : useContainer
+        ? { container_id: form.containerId }
+        : { upstream_id: form.upstreamId }),
     match,
     timeouts: {
       downstream_idle_ms: form.downstreamIdleMs,
@@ -293,7 +307,13 @@ export function getRouteValidationWarnings(
   const upstream = upstreams.find((u) => u.id === form.upstreamId);
   const proto = resolveListenerProtocol(listener) ?? form.fallbackProtocol;
 
-  if (form.targetType === 'container') {
+  if (proto === 'etp' || form.targetType === 'etp') {
+    if (proto !== 'etp') {
+      warnings.push(`ETPs can only be exposed on L4 ETP listeners, not ${protocolLabel(proto)}.`);
+    } else if (!form.etpId) {
+      warnings.push('Select an ETP target to expose on this ETP listener.');
+    }
+  } else if (form.targetType === 'container') {
     if (proto !== 'http') {
       warnings.push(`Containers can only be targeted by HTTP listeners, not ${protocolLabel(proto)}.`);
     } else if (!form.containerId) {

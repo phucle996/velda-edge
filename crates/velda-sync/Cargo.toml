@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 velda-core = { path = "../velda-core" }
+velda-seal = { path = "../velda-seal" }
 velda-container = { path = "../velda-container" }
 velda-etp = { path = "../velda-etp" }
 velda-plugin = { path = "../velda-plugin" }

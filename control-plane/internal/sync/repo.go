@@ -26,6 +26,7 @@ import (
 type Repository struct {
 	store      *db.Store
 	secrets    *secretbox.Box
+	dpSealer   *secretbox.DPSealer
 	edgeSealer *secretbox.EdgeSealer
 }
 
@@ -35,6 +36,10 @@ func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
 
 func (r *Repository) SetSecrets(box *secretbox.Box) {
 	r.secrets = box
+}
+
+func (r *Repository) SetDPSealer(dp *secretbox.DPSealer) {
+	r.dpSealer = dp
 }
 
 func (r *Repository) SetEdgeSealer(sealer *secretbox.EdgeSealer) {
@@ -76,8 +81,11 @@ func (r *Repository) ListenReleases(ctx context.Context, onReady func(), onNotif
 }
 
 func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
-	if r == nil || r.secrets == nil {
+	if r == nil || (r.secrets == nil && !r.dpSealer.Enabled()) {
 		return draft, nil
+	}
+	if r.dpSealer.Enabled() {
+		return r.prepareDraftVSeal(draft)
 	}
 	out := draft
 	if len(draft.Upstreams) > 0 {
@@ -116,6 +124,56 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 				return WorkingDraft{}, errx.Internal("decrypt etp tls", err)
 			}
 			out.ETPs[i].TLS = tOpened
+			connKey := strings.TrimSpace(out.ETPs[i].ConnectionKey)
+			connSecret := strings.TrimSpace(out.ETPs[i].ConnectionSecret)
+			if connSecret != "" {
+				openedSecret, err := r.secrets.Open(connSecret)
+				if err != nil {
+					return WorkingDraft{}, errx.Internal("decrypt etp connection_secret", err)
+				}
+				connSecret = openedSecret
+			}
+			if (connKey == "" || connSecret == "") && r.store != nil {
+				if k, sec, err := etp.NewRepository(r.store).EnsureCredentials(context.Background(), out.ETPs[i].ID, nil, r.secrets); err == nil {
+					connKey = k
+					if opened, openErr := r.secrets.Open(sec); openErr == nil {
+						connSecret = opened
+					} else {
+						connSecret = sec
+					}
+				}
+			}
+			if connKey == "" || connSecret == "" {
+				if k, sec, err := secretbox.GenerateETPCredentials(); err == nil {
+					connKey, connSecret = k, sec
+				}
+			}
+			out.ETPs[i].ConnectionKey = connKey
+			out.ETPs[i].ConnectionSecret = connSecret
+
+			if r.edgeSealer.Enabled() {
+				inner := map[string]any{
+					"pool":     out.ETPs[i].Pool,
+					"settings": out.ETPs[i].Settings,
+				}
+				if len(bytes.TrimSpace(out.ETPs[i].TLS)) > 0 && string(bytes.TrimSpace(out.ETPs[i].TLS)) != "null" {
+					inner["tls"] = out.ETPs[i].TLS
+				}
+				innerJSON, err := json.Marshal(inner)
+				if err != nil {
+					return WorkingDraft{}, errx.Internal("marshal etp inner payload", err)
+				}
+				blob, err := secretbox.SealETPBlob(out.ETPs[i].ID, connKey, connSecret, innerJSON)
+				if err != nil {
+					return WorkingDraft{}, errx.Internal("seal etp payload", err)
+				}
+				wrapped, err := r.edgeSealer.WrapETPSecret(out.ETPs[i].ID, connKey, connSecret)
+				if err != nil {
+					return WorkingDraft{}, errx.Validation("edge_seal_required", err.Error())
+				}
+				out.ETPs[i].SealedPayload = blob
+				out.ETPs[i].EdgeWrappedSecret = wrapped
+			}
 		}
 	}
 	if len(draft.Plugins) > 0 {
@@ -147,6 +205,95 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 			sealed, err := r.edgeSealer.SealContainerEnvJSON(opened)
 			if err != nil {
 				return WorkingDraft{}, errx.Validation("edge_seal_required", err.Error())
+			}
+			out.Containers[i].Config = sealed
+		}
+	}
+	return out, nil
+}
+
+func (r *Repository) prepareDraftVSeal(draft WorkingDraft) (WorkingDraft, error) {
+	out := draft
+	if len(draft.Upstreams) > 0 {
+		out.Upstreams = make([]upstream.Upstream, len(draft.Upstreams))
+		copy(out.Upstreams, draft.Upstreams)
+		for i := range out.Upstreams {
+			sealed, err := secretbox.MigrateJSONToDP(r.dpSealer, r.secrets, out.Upstreams[i].TLS, secretbox.TLSSecretKeys, secretbox.AADUpstream(out.Upstreams[i].ID))
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("seal upstream tls for sync", err)
+			}
+			out.Upstreams[i].TLS = sealed
+		}
+	}
+	if len(draft.TLS) > 0 {
+		out.TLS = make([]tlspkg.Profile, len(draft.TLS))
+		copy(out.TLS, draft.TLS)
+		for i := range out.TLS {
+			sealed, err := secretbox.MigrateStringToDP(r.dpSealer, r.secrets, out.TLS[i].KeyPEM, secretbox.AADTLS(out.TLS[i].ID))
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("seal tls key_pem for sync", err)
+			}
+			out.TLS[i].KeyPEM = sealed
+		}
+	}
+	if len(draft.ETPs) > 0 {
+		out.ETPs = make([]etp.ETP, len(draft.ETPs))
+		copy(out.ETPs, draft.ETPs)
+		for i := range out.ETPs {
+			aad := secretbox.AADETP(out.ETPs[i].ID)
+			sSealed, err := secretbox.MigrateJSONToDP(r.dpSealer, r.secrets, out.ETPs[i].Settings, secretbox.ETPSecretKeys, aad)
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("seal etp settings for sync", err)
+			}
+			out.ETPs[i].Settings = sSealed
+			tSealed, err := secretbox.MigrateJSONToDP(r.dpSealer, r.secrets, out.ETPs[i].TLS, secretbox.TLSSecretKeys, aad)
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("seal etp tls for sync", err)
+			}
+			out.ETPs[i].TLS = tSealed
+			connKey := strings.TrimSpace(out.ETPs[i].ConnectionKey)
+			connSecret := strings.TrimSpace(out.ETPs[i].ConnectionSecret)
+			if (connKey == "" || connSecret == "") && r.store != nil {
+				if k, sec, err := etp.NewRepository(r.store).EnsureCredentials(context.Background(), out.ETPs[i].ID, r.dpSealer, r.secrets); err == nil {
+					connKey, connSecret = k, sec
+				}
+			}
+			if connKey == "" || connSecret == "" {
+				if k, sec, err := secretbox.GenerateETPCredentials(); err == nil {
+					connKey, connSecret = k, sec
+				}
+			}
+			sealedSecret, err := secretbox.MigrateStringToDP(r.dpSealer, r.secrets, connSecret, aad)
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("seal etp connection_secret for sync", err)
+			}
+			out.ETPs[i].ConnectionKey = connKey
+			out.ETPs[i].ConnectionSecret = sealedSecret
+			out.ETPs[i].SealedPayload = ""
+			out.ETPs[i].EdgeWrappedSecret = ""
+		}
+	}
+	if len(draft.Plugins) > 0 {
+		out.Plugins = make([]plugin.Plugin, len(draft.Plugins))
+		copy(out.Plugins, draft.Plugins)
+		for i := range out.Plugins {
+			keys := secretbox.PluginSecretKeys(out.Plugins[i].Kind)
+			if len(keys) > 0 {
+				sealed, err := secretbox.MigrateJSONToDP(r.dpSealer, r.secrets, out.Plugins[i].Config, keys, secretbox.AADPlugin(out.Plugins[i].ID))
+				if err != nil {
+					return WorkingDraft{}, errx.Internal("seal plugin config for sync", err)
+				}
+				out.Plugins[i].Config = sealed
+			}
+		}
+	}
+	if len(draft.Containers) > 0 {
+		out.Containers = make([]container.Container, len(draft.Containers))
+		copy(out.Containers, draft.Containers)
+		for i := range out.Containers {
+			sealed, err := secretbox.MigrateJSONToDP(r.dpSealer, r.secrets, out.Containers[i].Config, secretbox.ContainerSecretKeys, secretbox.AADContainer(out.Containers[i].ID))
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("seal container config for sync", err)
 			}
 			out.Containers[i].Config = sealed
 		}
@@ -443,7 +590,7 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 				}
 				if v, ok := item["tls"]; ok && v != nil {
 					b, _ := json.Marshal(v)
-					sealed, err := r.secrets.SealJSON(b, nil, secretbox.TLSSecretKeys)
+					sealed, err := secretbox.SealDPJSON(r.dpSealer, r.secrets, b, nil, secretbox.TLSSecretKeys, secretbox.AADUpstream(id))
 					if err != nil {
 						return errx.Internal("seal rollback upstream tls", err)
 					}
@@ -483,13 +630,9 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 						id = fmt.Sprintf("tls-%d", idx+1)
 					}
 				}
-				keyPEM := item.KeyPEM
-				if r.secrets != nil {
-					sealed, err := r.secrets.Seal(keyPEM)
-					if err != nil {
-						return errx.Internal("seal rollback tls key_pem", err)
-					}
-					keyPEM = sealed
+				keyPEM, err := secretbox.SealDPString(r.dpSealer, r.secrets, item.KeyPEM, "", secretbox.AADTLS(id))
+				if err != nil {
+					return errx.Internal("seal rollback tls key_pem", err)
 				}
 				sniBytes, _ := json.Marshal(item.SNI)
 				verBytes, _ := json.Marshal(item.Versions)
@@ -506,25 +649,70 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 		if raw, ok := domains["etp"]; ok && len(raw) > 0 {
 			var doc struct {
 				ETPs []struct {
-					ID       string          `json:"id"`
-					Kind     string          `json:"kind"`
-					Security string          `json:"security"`
-					Pool     json.RawMessage `json:"pool"`
-					TLS      json.RawMessage `json:"tls"`
-					Settings json.RawMessage `json:"settings"`
+					ID                string          `json:"id"`
+					Kind              string          `json:"kind"`
+					Security          string          `json:"security"`
+					Pool              json.RawMessage `json:"pool"`
+					TLS               json.RawMessage `json:"tls"`
+					Settings          json.RawMessage `json:"settings"`
+					ConnectionKey     string          `json:"connection_key"`
+					ConnectionSecret  string          `json:"connection_secret"`
+					EdgeWrappedSecret string          `json:"edge_wrapped_secret"`
+					SealedPayload     string          `json:"sealed_payload"`
 				} `json:"etps"`
 			}
 			if err := json.Unmarshal(raw, &doc); err != nil {
 				return errx.Internal("decode rollback etp", err)
 			}
 			for _, item := range doc.ETPs {
-				sealedSettings, err := r.secrets.SealJSON(item.Settings, nil, secretbox.ETPSecretKeys)
+				connKey := strings.TrimSpace(item.ConnectionKey)
+				connSecret := strings.TrimSpace(item.ConnectionSecret)
+				if item.SealedPayload != "" && item.EdgeWrappedSecret != "" {
+					unwrapped, err := r.edgeSealer.UnwrapETPSecret(item.ID, connKey, item.EdgeWrappedSecret)
+					if err != nil {
+						return errx.Internal("unwrap rollback etp secret", err)
+					}
+					connSecret = unwrapped
+					plainJSON, err := secretbox.UnsealETPBlob(item.ID, connKey, connSecret, item.SealedPayload)
+					if err != nil {
+						return errx.Internal("unseal rollback etp payload", err)
+					}
+					var inner struct {
+						Pool     json.RawMessage `json:"pool"`
+						TLS      json.RawMessage `json:"tls"`
+						Settings json.RawMessage `json:"settings"`
+					}
+					if err := json.Unmarshal(plainJSON, &inner); err != nil {
+						return errx.Internal("decode rollback etp inner payload", err)
+					}
+					item.Pool = inner.Pool
+					item.TLS = inner.TLS
+					item.Settings = inner.Settings
+				}
+				if connKey == "" || connSecret == "" {
+					genKey, genSecret, err := secretbox.GenerateETPCredentials()
+					if err != nil {
+						return errx.Internal("generate rollback etp credentials", err)
+					}
+					if connKey == "" {
+						connKey = genKey
+					}
+					if connSecret == "" {
+						connSecret = genSecret
+					}
+				}
+				aad := secretbox.AADETP(item.ID)
+				sealedConnSecret, err := secretbox.SealDPString(r.dpSealer, r.secrets, connSecret, "", aad)
+				if err != nil {
+					return errx.Internal("seal rollback etp connection_secret", err)
+				}
+				sealedSettings, err := secretbox.SealDPJSON(r.dpSealer, r.secrets, item.Settings, nil, secretbox.ETPSecretKeys, aad)
 				if err != nil {
 					return errx.Internal("seal rollback etp settings", err)
 				}
 				var tlsArg any
 				if len(bytes.TrimSpace(item.TLS)) > 0 && string(bytes.TrimSpace(item.TLS)) != "null" {
-					sealedTLS, err := r.secrets.SealJSON(item.TLS, nil, secretbox.TLSSecretKeys)
+					sealedTLS, err := secretbox.SealDPJSON(r.dpSealer, r.secrets, item.TLS, nil, secretbox.TLSSecretKeys, aad)
 					if err != nil {
 						return errx.Internal("seal rollback etp tls", err)
 					}
@@ -535,9 +723,9 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 					poolStr = `{"prewarm":0,"connect_timeout_ms":2000,"idle_timeout_ms":60000}`
 				}
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, enabled, version)
-					VALUES (?,?,?,?,?,?,TRUE,1)
-				`, item.ID, item.Kind, item.Security, poolStr, tlsArg, string(sealedSettings)); err != nil {
+					INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, connection_key, connection_secret, enabled, version)
+					VALUES (?,?,?,?,?,?,?,?,TRUE,1)
+				`, item.ID, item.Kind, item.Security, poolStr, tlsArg, string(sealedSettings), connKey, sealedConnSecret); err != nil {
 					return errx.Internal("restore etp "+item.ID, err)
 				}
 			}
@@ -562,7 +750,7 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 				cfg := item.Config
 				if keys := secretbox.PluginSecretKeys(item.Kind); len(keys) > 0 {
 					var err error
-					cfg, err = r.secrets.SealJSON(cfg, nil, keys)
+					cfg, err = secretbox.SealDPJSON(r.dpSealer, r.secrets, cfg, nil, keys, secretbox.AADPlugin(item.ID))
 					if err != nil {
 						return errx.Internal("seal rollback plugin config", err)
 					}
@@ -594,7 +782,7 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 					cfgMap[k] = v
 				}
 				cfgBytes, _ := json.Marshal(cfgMap)
-				sealed, err := r.secrets.SealJSON(cfgBytes, nil, secretbox.ContainerSecretKeys)
+				sealed, err := secretbox.SealDPJSON(r.dpSealer, r.secrets, cfgBytes, nil, secretbox.ContainerSecretKeys, secretbox.AADContainer(id))
 				if err != nil {
 					return errx.Internal("seal rollback container config", err)
 				}
@@ -615,6 +803,7 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 					Listener        string          `json:"listener"`
 					Upstream        string          `json:"upstream"`
 					Container       string          `json:"container"`
+					ETP             string          `json:"etp"`
 					Match           json.RawMessage `json:"match"`
 					Timeouts        json.RawMessage `json:"timeouts"`
 					SessionAffinity json.RawMessage `json:"session_affinity"`
@@ -638,9 +827,9 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 					plgStr = `{}`
 				}
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO routes (id, kind, listener_id, upstream_id, container_id, match_json, timeouts_json, session_affinity_json, plugins_json, enabled, version)
-					VALUES (?,?,?,?,?,?,?,?,?,TRUE,1)
-				`, item.ID, item.Kind, item.Listener, item.Upstream, item.Container, string(item.Match), toStr, affArg, plgStr); err != nil {
+					INSERT INTO routes (id, kind, listener_id, upstream_id, container_id, etp_id, match_json, timeouts_json, session_affinity_json, plugins_json, enabled, version)
+					VALUES (?,?,?,?,?,?,?,?,?,?,TRUE,1)
+				`, item.ID, item.Kind, item.Listener, item.Upstream, item.Container, item.ETP, string(item.Match), toStr, affArg, plgStr); err != nil {
 					return errx.Internal("restore route "+item.ID, err)
 				}
 			}

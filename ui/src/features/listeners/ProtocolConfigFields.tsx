@@ -577,7 +577,7 @@ export function ProtocolConfigFields({
           onChange={(grpc) => onChange({ grpc })}
         />
       )}
-      {appProto === 'raw' && (
+      {(appProto === 'raw' || appProto === 'etp') && (
         <RawSection
           value={form.raw}
           disabled={disabled}

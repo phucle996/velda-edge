@@ -1,3 +1,4 @@
+pub mod etp;
 pub(crate) mod grpc;
 pub mod http1;
 pub(crate) mod http2;
@@ -150,6 +151,19 @@ pub(crate) fn build_tcp_pipeline_runner(
                 let lid = Arc::clone(&lid);
                 Box::pin(async move {
                     tcp::handle_l4_tcp(connection, lid, config, &rt).await;
+                })
+            })
+        }
+        Some(TcpPipeline::Etp {
+            tls_enabled,
+            config,
+        }) => {
+            let lid = Arc::clone(&lid);
+            Arc::new(move |connection: Connection| {
+                let rt = runtime.clone();
+                let lid = Arc::clone(&lid);
+                Box::pin(async move {
+                    etp::handle_l4_etp(connection, lid, tls_enabled, config, rt).await;
                 })
             })
         }

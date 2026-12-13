@@ -4,24 +4,59 @@ use crate::lut::HttpMethod;
 
 pub const UNMATCHED_ROUTE_ID: u16 = u16::MAX;
 pub const UNASSIGNED_UPSTREAM_ID: u16 = u16::MAX;
-pub const TARGET_CONTAINER_BIT: u16 = 0x8000;
-pub const TARGET_INDEX_MASK: u16 = 0x7FFF;
-pub const MAX_UPSTREAM_TARGETS: usize = 32_768;
-pub const MAX_CONTAINER_TARGETS: usize = 32_767;
+pub const TARGET_KIND_MASK: u16 = 0xC000;
+pub const TARGET_INDEX_MASK: u16 = 0x3FFF;
+pub const TARGET_KIND_UPSTREAM: u16 = 0x0000;
+pub const TARGET_KIND_CONTAINER: u16 = 0x4000;
+pub const TARGET_KIND_ETP: u16 = 0x8000;
+pub const TARGET_CONTAINER_BIT: u16 = TARGET_KIND_CONTAINER;
+pub const MAX_UPSTREAM_TARGETS: usize = 16_384;
+pub const MAX_CONTAINER_TARGETS: usize = 16_384;
+pub const MAX_ETP_TARGETS: usize = 16_384;
+
+#[inline(always)]
+pub const fn target_index(id: u16) -> usize {
+    (id & TARGET_INDEX_MASK) as usize
+}
+
+#[inline(always)]
+pub const fn is_upstream_target(id: u16) -> bool {
+    id != UNASSIGNED_UPSTREAM_ID && (id & TARGET_KIND_MASK) == TARGET_KIND_UPSTREAM
+}
 
 #[inline(always)]
 pub const fn is_container_target(id: u16) -> bool {
-    id != UNASSIGNED_UPSTREAM_ID && (id & TARGET_CONTAINER_BIT) != 0
+    id != UNASSIGNED_UPSTREAM_ID && (id & TARGET_KIND_MASK) == TARGET_KIND_CONTAINER
+}
+
+#[inline(always)]
+pub const fn is_etp_target(id: u16) -> bool {
+    id != UNASSIGNED_UPSTREAM_ID && (id & TARGET_KIND_MASK) == TARGET_KIND_ETP
+}
+
+#[inline(always)]
+pub const fn upstream_target_id(index: u16) -> u16 {
+    TARGET_KIND_UPSTREAM | (index & TARGET_INDEX_MASK)
 }
 
 #[inline(always)]
 pub const fn container_target_id(index: u16) -> u16 {
-    TARGET_CONTAINER_BIT | (index & TARGET_INDEX_MASK)
+    TARGET_KIND_CONTAINER | (index & TARGET_INDEX_MASK)
+}
+
+#[inline(always)]
+pub const fn etp_target_id(index: u16) -> u16 {
+    TARGET_KIND_ETP | (index & TARGET_INDEX_MASK)
 }
 
 #[inline(always)]
 pub const fn container_target_index(id: u16) -> usize {
-    (id & TARGET_INDEX_MASK) as usize
+    target_index(id)
+}
+
+#[inline(always)]
+pub const fn etp_target_index(id: u16) -> usize {
+    target_index(id)
 }
 
 #[inline]

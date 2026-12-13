@@ -24,6 +24,7 @@ pub const OP_BODY_SET: u8 = 3;
 pub const OP_RESPOND: u8 = 4;
 pub const OP_REJECT: u8 = 5;
 pub const OP_SET_STATUS: u8 = 6;
+pub const OP_RESP_HEADER_SET: u8 = 7;
 
 #[inline(always)]
 pub(crate) fn put_u32(buf: &mut [u8], off: usize, val: u32) {
@@ -299,6 +300,8 @@ pub(crate) fn apply_mutation_log(
 ) -> Action {
     let mut respond_status: Option<StatusCode> = None;
     let mut respond_body: Option<Bytes> = None;
+    let mut respond_headers: Vec<(HeaderName, HeaderValue)> = Vec::new();
+    let mut respond_has_content_type = false;
     let mut respond_json = false;
     let mut reject_status: Option<StatusCode> = None;
     let mut reject_msg: Option<Bytes> = None;
@@ -326,6 +329,7 @@ pub(crate) fn apply_mutation_log(
                         HeaderName::from_bytes(k_bytes),
                         HeaderValue::from_bytes(v_bytes),
                     )
+                    && !headers.is_bypass(&name)
                 {
                     headers.insert(name, val);
                 }
@@ -343,6 +347,7 @@ pub(crate) fn apply_mutation_log(
                 cur += klen;
                 if meta.header_mode.is_mut()
                     && let Ok(name) = HeaderName::from_bytes(k_bytes)
+                    && !headers.is_bypass(&name)
                 {
                     headers.remove(&name);
                 }
@@ -410,6 +415,30 @@ pub(crate) fn apply_mutation_log(
                     *st_ref = st;
                 }
             }
+            OP_RESP_HEADER_SET => {
+                if cur + 4 > log.len() {
+                    break;
+                }
+                let klen = get_u16(log, cur) as usize;
+                let vlen = get_u16(log, cur + 2) as usize;
+                cur += 4;
+                if cur + klen + vlen > log.len() {
+                    break;
+                }
+                let k_bytes = &log[cur..cur + klen];
+                let v_bytes = &log[cur + klen..cur + klen + vlen];
+                cur += klen + vlen;
+                if let (Ok(name), Ok(val)) = (
+                    HeaderName::from_bytes(k_bytes),
+                    HeaderValue::from_bytes(v_bytes),
+                ) && !headers.is_bypass(&name)
+                {
+                    if name == http::header::CONTENT_TYPE {
+                        respond_has_content_type = true;
+                    }
+                    respond_headers.push((name, val));
+                }
+            }
             _ => break,
         }
     }
@@ -419,8 +448,14 @@ pub(crate) fn apply_mutation_log(
         ACTION_RESPOND if phase != PHASE_POST_RESPONSE => {
             let st = respond_status.unwrap_or(StatusCode::OK);
             let b = respond_body.unwrap_or_default();
+            let has_body = !b.is_empty();
             let mut resp = L7Response::from_bytes(st, b);
-            if respond_json {
+            for (name, val) in respond_headers {
+                if !resp.headers.is_bypass(&name) {
+                    resp.headers.append(name, val);
+                }
+            }
+            if respond_json && !respond_has_content_type && has_body {
                 resp.headers.insert(
                     HeaderName::from_static("content-type"),
                     HeaderValue::from_static("application/json"),
@@ -434,5 +469,74 @@ pub(crate) fn apply_mutation_log(
             Action::Respond(L7Response::from_bytes(st, b))
         }
         _ => Action::Continue,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abi::meta::{BodyMode, HeaderMode};
+
+    fn push_kv(log: &mut Vec<u8>, op: u8, k: &[u8], v: &[u8]) {
+        log.push(op);
+        log.extend_from_slice(&(k.len() as u16).to_le_bytes());
+        log.extend_from_slice(&(v.len() as u16).to_le_bytes());
+        log.extend_from_slice(k);
+        log.extend_from_slice(v);
+    }
+
+    #[test]
+    fn bypass_headers_immutable_to_container() {
+        let mut ws = HeaderWorkspace::empty(8);
+        ws.insert_bypass(
+            HeaderName::from_static("x-request-id"),
+            HeaderValue::from_static("orig-rid"),
+        );
+        ws.insert(
+            HeaderName::from_static("x-normal"),
+            HeaderValue::from_static("before"),
+        );
+
+        let mut log = Vec::new();
+        push_kv(&mut log, OP_HEADER_SET, b"x-request-id", b"spoofed");
+        log.push(OP_HEADER_DEL);
+        log.extend_from_slice(&(12u16).to_le_bytes());
+        log.extend_from_slice(b"x-request-id");
+        push_kv(&mut log, OP_HEADER_SET, b"x-normal", b"after");
+        push_kv(&mut log, OP_RESP_HEADER_SET, b"x-request-id", b"spoofed");
+        push_kv(&mut log, OP_RESP_HEADER_SET, b"x-custom", b"ok");
+        log.push(OP_RESPOND);
+        log.extend_from_slice(&200u16.to_le_bytes());
+        log.extend_from_slice(&2u32.to_le_bytes());
+        log.extend_from_slice(b"{}");
+
+        let meta = VeldaMeta {
+            abi_version: 1,
+            header_mode: HeaderMode::RefMut,
+            body_mode: BodyMode::None,
+            header_max_bytes: 0,
+            body_max_bytes: 0,
+        };
+        let mut body = Body::Empty;
+        let act = apply_mutation_log(
+            &log,
+            meta,
+            PHASE_PRE_UPSTREAM,
+            ACTION_RESPOND,
+            &mut ws,
+            &mut body,
+            None,
+        );
+
+        assert_eq!(ws.get("x-request-id").unwrap(), "orig-rid");
+        assert!(ws.is_bypass("x-request-id"));
+        assert_eq!(ws.get("x-normal").unwrap(), "after");
+
+        let Action::Respond(resp) = act else {
+            panic!("expected Action::Respond");
+        };
+        assert_ne!(resp.headers.get("x-request-id").unwrap(), "spoofed");
+        assert!(resp.headers.is_bypass("x-request-id"));
+        assert_eq!(resp.headers.get("x-custom").unwrap(), "ok");
     }
 }

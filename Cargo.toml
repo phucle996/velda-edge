@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/velda-core",
+    "crates/velda-seal",
     "crates/velda-sync",
     "crates/velda-ingress",
     "crates/velda-sock",

@@ -21,12 +21,16 @@ pub static MALLOC_CONF: &[u8] =
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first_arg = std::env::args().nth(1);
+    if matches!(first_arg.as_deref(), Some("keygen")) {
+        return run_keygen_cli();
+    }
     if matches!(first_arg.as_deref(), Some("-h" | "--help" | "help")) {
         println!(
             "Velda Edge — High-Performance Edge Traffic Engine\n\n\
-             USAGE:\n    velda-edge [OPTIONS]\n\n\
+             USAGE:\n    velda-edge [OPTIONS|SUBCOMMAND]\n\n\
+             SUBCOMMANDS:\n    keygen [--out <dir>] [--force]    Generate X25519 dp-seal.pub, dp-seal.key, and cp-local.key\n\n\
              OPTIONS:\n    -v, --version, version    Print version and build provenance information\n    -h, --help, help          Print help information\n\n\
-             ENVIRONMENT:\n    VELDA_RUNTIME_DIR         Directory containing compiled runtime profiles and configurations\n"
+             ENVIRONMENT:\n    VELDA_RUNTIME_DIR             Directory containing compiled runtime profiles and configurations\n    VELDA_DP_SEAL_KEY_FILE        Path to X25519 PKCS#8 private key PEM for RAM unsealing\n    VELDA_DP_SEAL_KEY_PREV_FILES  Comma-separated paths to previous X25519 private key PEMs for rotation\n"
         );
         return Ok(());
     }
@@ -228,4 +232,74 @@ fn auto_elevate_memlock_limit() {
             "Elevated soft locked memory limit to hard limit (RLIMIT_MEMLOCK)"
         );
     }
+}
+
+fn run_keygen_cli() -> Result<(), Box<dyn std::error::Error>> {
+    let mut out_dir = std::path::PathBuf::from(".");
+    let mut force = false;
+    let mut args = std::env::args().skip(2);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--out" | "-o" => {
+                let val = args
+                    .next()
+                    .ok_or("missing directory argument after --out")?;
+                out_dir = std::path::PathBuf::from(val);
+            }
+            "--force" | "-f" => force = true,
+            other => return Err(format!("unknown keygen flag: {other}").into()),
+        }
+    }
+
+    std::fs::create_dir_all(&out_dir)?;
+    let pub_path = out_dir.join("dp-seal.pub");
+    let priv_path = out_dir.join("dp-seal.key");
+    let local_path = out_dir.join("cp-local.key");
+
+    if !force {
+        for p in [&pub_path, &priv_path, &local_path] {
+            if p.exists() {
+                return Err(format!(
+                    "refusing to overwrite existing key file {} (pass --force to replace)",
+                    p.display()
+                )
+                .into());
+            }
+        }
+    }
+
+    let kp = velda_seal::generate_keypair_pem()?;
+    let local_key = velda_seal::generate_local_key_hex()?;
+
+    write_key_file(&pub_path, kp.public_pem.as_bytes(), 0o644)?;
+    write_key_file(&priv_path, kp.private_pem.as_bytes(), 0o400)?;
+    write_key_file(&local_path, format!("{local_key}\n").as_bytes(), 0o400)?;
+
+    println!(
+        "Generated Velda 3-key set (dp key_id={}):\n  {} (0644 -> Control Plane VELDA_DP_SEAL_PUB_FILE)\n  {} (0400 -> Data Plane VELDA_DP_SEAL_KEY_FILE)\n  {} (0400 -> Control Plane VELDA_CP_LOCAL_KEY_FILE)",
+        kp.key_id_hex,
+        pub_path.display(),
+        priv_path.display(),
+        local_path.display()
+    );
+    Ok(())
+}
+
+fn write_key_file(path: &std::path::Path, content: &[u8], mode: u32) -> std::io::Result<()> {
+    if path.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::remove_file(path)?;
+    }
+    std::fs::write(path, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    let _ = mode;
+    Ok(())
 }

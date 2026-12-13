@@ -18,16 +18,28 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	req.ListenerID = strings.TrimSpace(req.ListenerID)
 	req.UpstreamID = strings.TrimSpace(req.UpstreamID)
 	req.ContainerID = strings.TrimSpace(req.ContainerID)
+	req.ETPID = strings.TrimSpace(req.ETPID)
 	if req.ListenerID == "" {
 		return errx.Validation("missing_target", "listener_id is required")
 	}
-	hasUps := req.UpstreamID != ""
-	hasCtr := req.ContainerID != ""
-	if hasUps == hasCtr {
-		return errx.Validation("missing_target", "route must specify exactly one target: either upstream_id or container_id")
+	targetCount := 0
+	if req.UpstreamID != "" {
+		targetCount++
 	}
-	if hasCtr && req.Kind == "l4" {
+	if req.ContainerID != "" {
+		targetCount++
+	}
+	if req.ETPID != "" {
+		targetCount++
+	}
+	if targetCount != 1 {
+		return errx.Validation("missing_target", "route must specify exactly one target: upstream_id, container_id, or etp_id")
+	}
+	if req.ContainerID != "" && req.Kind == "l4" {
 		return errx.Validation("invalid_target", "l4 routes cannot target a container; containers are strictly L7 HTTP targets")
+	}
+	if req.ETPID != "" && req.Kind != "l4" {
+		return errx.Validation("invalid_target", "etp routes must use kind 'l4' on an ETP listener")
 	}
 
 	if req.Kind == "l7" {

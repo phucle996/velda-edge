@@ -23,6 +23,8 @@ type Config struct {
 	AuditRetentionDays int
 	SecretKey          string
 	SecretKeyPrev      []string
+	CPLocalKeyFile     string
+	DPSealPubFile      string
 	EdgeSealKey        string
 	AIProvider         string
 	AIEndpoint         string
@@ -79,6 +81,8 @@ func Load() Config {
 		AuditRetentionDays: auditRetentionDays,
 		SecretKey:          strings.TrimSpace(os.Getenv("VELDA_CP_SECRET_KEY")),
 		SecretKeyPrev:      prevKeys,
+		CPLocalKeyFile:     strings.TrimSpace(os.Getenv("VELDA_CP_LOCAL_KEY_FILE")),
+		DPSealPubFile:      strings.TrimSpace(os.Getenv("VELDA_DP_SEAL_PUB_FILE")),
 		EdgeSealKey:        strings.TrimSpace(os.Getenv("VELDA_EDGE_SEAL_KEY")),
 		AIProvider:         strings.TrimSpace(os.Getenv("VELDA_CP_AI_PROVIDER")),
 		AIEndpoint:         strings.TrimSpace(os.Getenv("VELDA_CP_AI_ENDPOINT")),

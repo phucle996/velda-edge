@@ -14,8 +14,9 @@ import (
 )
 
 type Repository struct {
-	store   *db.Store
-	secrets *secretbox.Box
+	store    *db.Store
+	secrets  *secretbox.Box
+	dpSealer *secretbox.DPSealer
 }
 
 func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
@@ -24,6 +25,10 @@ func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
 
 func (r *Repository) SetSecrets(box *secretbox.Box) {
 	r.secrets = box
+}
+
+func (r *Repository) SetDPSealer(dp *secretbox.DPSealer) {
+	r.dpSealer = dp
 }
 
 func (r *Repository) ExportCommits(ctx context.Context) ([]ExportCommit, error) {
@@ -271,7 +276,7 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 		if mode == "merge" {
 			_ = tx.QueryRow(ctx, `SELECT tls_json FROM upstreams WHERE id = ?`, id).Scan(db.ScanJSON(&existingTLS))
 		}
-		tlsRaw, err := r.secrets.SealJSON(item.TLS, existingTLS, secretbox.TLSSecretKeys)
+		tlsRaw, err := secretbox.SealDPJSON(r.dpSealer, r.secrets, item.TLS, existingTLS, secretbox.TLSSecretKeys, secretbox.AADUpstream(id))
 		if err != nil {
 			return errx.Internal("seal upstream tls "+id, err)
 		}
@@ -332,7 +337,7 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 		if mode == "merge" {
 			_ = tx.QueryRow(ctx, `SELECT key_pem FROM tls_profiles WHERE id = ?`, id).Scan(&existingKey)
 		}
-		sealedKey, err := r.secrets.SealString(item.KeyPEM, existingKey)
+		sealedKey, err := secretbox.SealDPString(r.dpSealer, r.secrets, item.KeyPEM, existingKey, secretbox.AADTLS(id))
 		if err != nil {
 			return errx.Internal("seal tls key "+id, err)
 		}
@@ -358,34 +363,63 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 		id := strings.TrimSpace(item.ID)
 		enabled := item.Enabled == nil || *item.Enabled
 		var existingSettings, existingTLS json.RawMessage
+		var existingConnKey, existingConnSecret string
 		if mode == "merge" {
-			_ = tx.QueryRow(ctx, `SELECT settings_json, tls_json FROM etps WHERE id = ?`, id).Scan(db.ScanJSON(&existingSettings), db.ScanJSON(&existingTLS))
+			_ = tx.QueryRow(ctx, `SELECT settings_json, tls_json, connection_key, connection_secret FROM etps WHERE id = ?`, id).
+				Scan(db.ScanJSON(&existingSettings), db.ScanJSON(&existingTLS), &existingConnKey, &existingConnSecret)
 		}
-		sealedSettings, err := r.secrets.SealJSON(item.Settings, existingSettings, secretbox.ETPSecretKeys)
+		aad := secretbox.AADETP(id)
+		sealedSettings, err := secretbox.SealDPJSON(r.dpSealer, r.secrets, item.Settings, existingSettings, secretbox.ETPSecretKeys, aad)
 		if err != nil {
 			return errx.Internal("seal etp settings "+id, err)
 		}
-		sealedTLS, err := r.secrets.SealJSON(item.TLS, existingTLS, secretbox.TLSSecretKeys)
+		sealedTLS, err := secretbox.SealDPJSON(r.dpSealer, r.secrets, item.TLS, existingTLS, secretbox.TLSSecretKeys, aad)
 		if err != nil {
 			return errx.Internal("seal etp tls "+id, err)
+		}
+		connKey := strings.TrimSpace(item.ConnectionKey)
+		if connKey == "" {
+			connKey = strings.TrimSpace(existingConnKey)
+		}
+		connSecret := strings.TrimSpace(item.ConnectionSecret)
+		if connSecret == "" {
+			connSecret = strings.TrimSpace(existingConnSecret)
+		}
+		if connKey == "" || connSecret == "" {
+			genKey, genSecret, err := secretbox.GenerateETPCredentials()
+			if err != nil {
+				return errx.Internal("generate etp credentials "+id, err)
+			}
+			if connKey == "" {
+				connKey = genKey
+			}
+			if connSecret == "" {
+				connSecret = genSecret
+			}
+		}
+		sealedConnSecret, err := secretbox.SealDPString(r.dpSealer, r.secrets, connSecret, existingConnSecret, aad)
+		if err != nil {
+			return errx.Internal("seal etp connection_secret "+id, err)
 		}
 		var tlsArg any
 		if len(sealedTLS) > 0 && string(sealedTLS) != "null" {
 			tlsArg = string(sealedTLS)
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, enabled, version, updated_at)
-			VALUES (?,?,?,?,?,?,?,1,?)
+			INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, connection_key, connection_secret, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,1,?)
 			ON CONFLICT(id) DO UPDATE SET
 				kind = excluded.kind,
 				security = excluded.security,
 				pool_json = excluded.pool_json,
 				tls_json = excluded.tls_json,
 				settings_json = excluded.settings_json,
+				connection_key = excluded.connection_key,
+				connection_secret = excluded.connection_secret,
 				enabled = excluded.enabled,
 				version = etps.version + 1,
 				updated_at = excluded.updated_at
-		`, id, item.Kind, item.Security, string(item.Pool), tlsArg, string(sealedSettings), enabled, now); err != nil {
+		`, id, item.Kind, item.Security, string(item.Pool), tlsArg, string(sealedSettings), connKey, sealedConnSecret, enabled, now); err != nil {
 			return errx.Internal("upsert etp "+id, err)
 		}
 	}
@@ -400,7 +434,7 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 				_ = tx.QueryRow(ctx, `SELECT config_json FROM plugins WHERE id = ?`, id).Scan(db.ScanJSON(&existingCfg))
 			}
 			var err error
-			cfg, err = r.secrets.SealJSON(cfg, existingCfg, keys)
+			cfg, err = secretbox.SealDPJSON(r.dpSealer, r.secrets, cfg, existingCfg, keys, secretbox.AADPlugin(id))
 			if err != nil {
 				return errx.Internal("seal plugin config "+id, err)
 			}
@@ -427,7 +461,7 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 		if mode == "merge" {
 			_ = tx.QueryRow(ctx, `SELECT config_json FROM containers WHERE id = ?`, id).Scan(db.ScanJSON(&existingCfg))
 		}
-		cfg, err := r.secrets.SealJSON(item.Config, existingCfg, secretbox.ContainerSecretKeys)
+		cfg, err := secretbox.SealDPJSON(r.dpSealer, r.secrets, item.Config, existingCfg, secretbox.ContainerSecretKeys, secretbox.AADContainer(id))
 		if err != nil {
 			return errx.Internal("seal container config "+id, err)
 		}
@@ -455,13 +489,14 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 			affArg = string(item.SessionAffinity)
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO routes (id, kind, listener_id, upstream_id, container_id, match_json, timeouts_json, session_affinity_json, plugins_json, enabled, version, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,1,?)
+			INSERT INTO routes (id, kind, listener_id, upstream_id, container_id, etp_id, match_json, timeouts_json, session_affinity_json, plugins_json, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)
 			ON CONFLICT(id) DO UPDATE SET
 				kind = excluded.kind,
 				listener_id = excluded.listener_id,
 				upstream_id = excluded.upstream_id,
 				container_id = excluded.container_id,
+				etp_id = excluded.etp_id,
 				match_json = excluded.match_json,
 				timeouts_json = excluded.timeouts_json,
 				session_affinity_json = excluded.session_affinity_json,
@@ -469,7 +504,7 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 				enabled = excluded.enabled,
 				version = routes.version + 1,
 				updated_at = excluded.updated_at
-		`, id, item.Kind, item.ListenerID, item.UpstreamID, item.ContainerID, string(matchBytes), string(item.Timeouts), affArg, string(pluginsBytes), enabled, now); err != nil {
+		`, id, item.Kind, item.ListenerID, item.UpstreamID, item.ContainerID, item.ETPID, string(matchBytes), string(item.Timeouts), affArg, string(pluginsBytes), enabled, now); err != nil {
 			return errx.Internal("upsert route "+id, err)
 		}
 	}

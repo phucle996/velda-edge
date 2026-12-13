@@ -147,7 +147,7 @@ export interface Listener {
   id: string;
   address: string;
   transport_protocol: 'tcp' | 'udp';
-  application_protocol: 'http' | 'grpc' | 'raw';
+  application_protocol: 'http' | 'grpc' | 'raw' | 'etp';
   streaming: ('client' | 'server')[];
   tls_enabled: boolean;
   telemetry_sampling?: { rate: number } | null;
@@ -213,6 +213,7 @@ export interface Route {
   listener_id: string;
   upstream_id?: string;
   container_id?: string;
+  etp_id?: string;
   match: MatchRule;
   timeouts: Record<string, unknown>;
   session_affinity?: Record<string, unknown> | null;
@@ -258,6 +259,7 @@ export interface ETP {
   pool: Record<string, unknown>;
   tls?: Record<string, unknown> | null;
   settings: Record<string, unknown>;
+  connection_key?: string;
   enabled: boolean;
   version: number;
   created_at: string;

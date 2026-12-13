@@ -279,7 +279,7 @@ export function hydrateListenerForm(item: Listener): ListenerFormState {
   const pc = (item.protocol_config ?? {}) as Record<string, unknown>;
   const rawProto = item.application_protocol as string;
   const appProto: AppProto =
-    rawProto === 'grpc' || rawProto === 'raw' ? rawProto : 'http';
+    rawProto === 'grpc' || rawProto === 'raw' || rawProto === 'etp' ? rawProto : 'http';
   return {
     id: item.id,
     address: item.address,
@@ -366,6 +366,7 @@ export function formatBytes(bytes?: number | null): string {
 export function listenerProtoLabel(transport: 'tcp' | 'udp', appProto: AppProto): string {
   if (appProto === 'http') return transport === 'udp' ? 'HTTP/3' : 'HTTP';
   if (appProto === 'grpc') return transport === 'udp' ? 'gRPC/H3' : 'gRPC';
+  if (appProto === 'etp') return 'ETP L4';
   return transport === 'udp' ? 'RAW UDP' : 'RAW TCP';
 }
 
@@ -375,6 +376,7 @@ export function listenerProtoTone(
 ): 'blue' | 'emerald' | 'purple' | 'amber' {
   if (appProto === 'http') return 'blue';
   if (appProto === 'grpc') return 'emerald';
+  if (appProto === 'etp') return 'amber';
   return transport === 'udp' ? 'amber' : 'purple';
 }
 
@@ -405,7 +407,10 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
       `${listenerProtoLabel(form.transport, form.appProto)} runs over QUIC and requires TLS Termination enabled.`,
     );
   }
-  if (form.appProto !== 'raw' && (!Number.isFinite(form.samplingRate) || form.samplingRate < 0 || form.samplingRate > 1)) {
+  if (form.appProto === 'etp' && form.transport !== 'tcp') {
+    warnings.push('ETP L4 listener requires TCP transport.');
+  }
+  if (form.appProto !== 'raw' && form.appProto !== 'etp' && (!Number.isFinite(form.samplingRate) || form.samplingRate < 0 || form.samplingRate > 1)) {
     warnings.push('Telemetry sampling rate must be between 0.0 and 1.0.');
   }
   if (form.appProto === 'http' && form.transport === 'tcp') {
@@ -421,7 +426,7 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
 
 export function buildListenerPayload(form: ListenerFormState) {
   const streaming: string[] = [];
-  if (form.appProto !== 'raw') {
+  if (form.appProto !== 'raw' && form.appProto !== 'etp') {
     if (form.streamClient) streaming.push('client');
     if (form.streamServer) streaming.push('server');
   }
@@ -435,7 +440,7 @@ export function buildListenerPayload(form: ListenerFormState) {
     }
   } else if (form.appProto === 'grpc') {
     protocol_config.grpc = { ...form.grpc };
-  } else if (form.appProto === 'raw') {
+  } else if (form.appProto === 'raw' || form.appProto === 'etp') {
     protocol_config.raw = { ...form.raw };
   }
 
@@ -446,7 +451,7 @@ export function buildListenerPayload(form: ListenerFormState) {
     application_protocol: form.appProto,
     streaming,
     tls_enabled: form.tlsEnabled,
-    telemetry_sampling: form.appProto === 'raw' ? null : { rate: form.samplingRate },
+    telemetry_sampling: form.appProto === 'raw' || form.appProto === 'etp' ? null : { rate: form.samplingRate },
     protocol_config,
     enabled: form.enabled,
   };

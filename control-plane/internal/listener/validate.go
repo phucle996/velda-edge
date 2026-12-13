@@ -106,9 +106,13 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 
 	req.ApplicationProtocol = strings.ToLower(strings.TrimSpace(req.ApplicationProtocol))
 	switch req.ApplicationProtocol {
-	case "http", "grpc", "raw":
+	case "http", "grpc", "raw", "etp":
 	default:
-		return errx.Validation("invalid_application", "application_protocol is required and must be a protocol family: http, grpc, or raw")
+		return errx.Validation("invalid_application", "application_protocol is required and must be a protocol family: http, grpc, raw, or etp")
+	}
+
+	if req.ApplicationProtocol == "etp" && req.TransportProtocol != "tcp" {
+		return errx.Validation("invalid_transport", "etp listener requires transport_protocol = 'tcp'")
 	}
 
 	if req.TransportProtocol == "udp" && (req.ApplicationProtocol == "http" || req.ApplicationProtocol == "grpc") && !req.TLSEnabled {
@@ -122,8 +126,8 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		if v != "client" && v != "server" {
 			return errx.Validation("invalid_streaming", fmt.Sprintf("invalid streaming mode %q (expected client or server)", s))
 		}
-		if req.ApplicationProtocol == "raw" {
-			return errx.Validation("invalid_streaming", "raw listener does not support L7 streaming")
+		if req.ApplicationProtocol == "raw" || req.ApplicationProtocol == "etp" {
+			return errx.Validation("invalid_streaming", req.ApplicationProtocol+" listener does not support L7 streaming")
 		}
 		if !seen[v] {
 			seen[v] = true
@@ -132,7 +136,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 	req.Streaming = cleanStreaming
 
-	if req.ApplicationProtocol == "raw" {
+	if req.ApplicationProtocol == "raw" || req.ApplicationProtocol == "etp" {
 		req.TelemetrySampling = nil
 	} else {
 		if len(req.TelemetrySampling) == 0 || string(req.TelemetrySampling) == "null" {
@@ -178,7 +182,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 			return err
 		}
 		normalized = ProtocolConfig{Grpc: pc.Grpc}
-	case "raw":
+	case "raw", "etp":
 		if err := validateRaw(pc.Raw); err != nil {
 			return err
 		}

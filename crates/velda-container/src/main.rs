@@ -138,6 +138,8 @@ struct SimulateOutput {
     action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_status: Option<u16>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    response_headers: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -407,6 +409,7 @@ fn sim_error(msg: &str, fuel_limit: u64) -> SimulateOutput {
         wasm_zstd_base64: None,
         action: "error".into(),
         response_status: None,
+        response_headers: BTreeMap::new(),
         response_body: None,
         final_status: None,
         final_headers: BTreeMap::new(),
@@ -544,6 +547,7 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
             wasm_zstd_base64: Some(z_b64),
             action: "continue".into(),
             response_status: None,
+            response_headers: BTreeMap::new(),
             response_body: None,
             final_status: Some(final_status),
             final_headers,
@@ -592,15 +596,29 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
     let diff = compute_header_diff(&before_headers, &final_headers);
     let final_body = String::from_utf8_lossy(body.as_slice()).into_owned();
 
-    let (action_str, resp_status, resp_body) = match &outcome.action {
-        Action::Continue => ("continue".to_string(), None, None),
-        Action::Respond(r) => (
-            "respond".to_string(),
-            Some(r.status.as_u16()),
-            Some(String::from_utf8_lossy(r.body.as_slice()).into_owned()),
-        ),
-        Action::Status(reason) => (format!("status:{reason:?}"), None, None),
-        Action::Delay { .. } => ("delay".to_string(), None, None),
+    let (action_str, resp_status, resp_headers, resp_body) = match &outcome.action {
+        Action::Continue => ("continue".to_string(), None, BTreeMap::new(), None),
+        Action::Respond(r) => {
+            let mut rh = BTreeMap::new();
+            for (k, v) in r.headers.iter() {
+                if let Ok(vs) = v.to_str() {
+                    rh.entry(k.as_str().to_string())
+                        .and_modify(|cur: &mut String| {
+                            cur.push_str(", ");
+                            cur.push_str(vs);
+                        })
+                        .or_insert_with(|| vs.to_string());
+                }
+            }
+            (
+                "respond".to_string(),
+                Some(r.status.as_u16()),
+                rh,
+                Some(String::from_utf8_lossy(r.body.as_slice()).into_owned()),
+            )
+        }
+        Action::Status(reason) => (format!("status:{reason:?}"), None, BTreeMap::new(), None),
+        Action::Delay { .. } => ("delay".to_string(), None, BTreeMap::new(), None),
     };
 
     let latency = if outcome.telemetry.trap.is_none() {
@@ -642,6 +660,7 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
         wasm_zstd_base64: Some(z_b64),
         action: action_str,
         response_status: resp_status,
+        response_headers: resp_headers,
         response_body: resp_body,
         final_status: None,
         final_headers,

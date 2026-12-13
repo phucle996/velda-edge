@@ -170,12 +170,12 @@ fn validate_telemetry_sampling(
     app_protocol: &str,
     telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
 ) -> Result<(), SyncError> {
-    if app_protocol == "raw" {
+    if app_protocol == "raw" || app_protocol == "etp" {
         if telemetry_sampling.is_some() {
             return Err(SyncError::Validation {
                 domain: "listeners".into(),
                 reason: format!(
-                    "Listener '{id}' has protocol 'raw' which does not support telemetry_sampling"
+                    "Listener '{id}' has protocol '{app_protocol}' which does not support telemetry_sampling"
                 ),
             });
         }
@@ -408,7 +408,16 @@ pub fn validate_listeners_with_lkg(
                     validate_http3(&listener.id, h3)?;
                 }
             }
-            "raw" => {
+            "raw" | "etp" => {
+                if listener.application.protocol == "etp" && listener.transport.protocol != "tcp" {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "Listener '{}' has protocol 'etp' which requires transport 'tcp'",
+                            listener.id
+                        ),
+                    });
+                }
                 if listener.http1.is_some()
                     || listener.http2.is_some()
                     || listener.grpc.is_some()
@@ -417,8 +426,8 @@ pub fn validate_listeners_with_lkg(
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
                         reason: format!(
-                            "Listener '{}' has protocol 'raw' but configures conflicting protocol blocks",
-                            listener.id
+                            "Listener '{}' has protocol '{}' but configures conflicting protocol blocks",
+                            listener.id, listener.application.protocol
                         ),
                     });
                 }
@@ -430,22 +439,23 @@ pub fn validate_listeners_with_lkg(
                 return Err(SyncError::Validation {
                     domain: "listeners".into(),
                     reason: format!(
-                        "Listener '{}' has unsupported application protocol '{other}'; must be 'raw', 'http', 'http1', 'http2', 'http3', or 'grpc'",
+                        "Listener '{}' has unsupported application protocol '{other}'; must be 'raw', 'etp', 'http', 'http1', 'http2', 'http3', or 'grpc'",
                         listener.id
                     ),
                 });
             }
         }
 
-        if listener.application.protocol == "raw"
+        if matches!(listener.application.protocol.as_str(), "raw" | "etp")
             && listener.application.streaming.is_streaming_enabled()
         {
             return Err(SyncError::Validation {
                 domain: "listeners".into(),
                 reason: format!(
-                    "Listener '{}' has streaming mode '{}' enabled, but protocol 'raw' does not support L7 streaming; must be 'disable'",
+                    "Listener '{}' has streaming mode '{}' enabled, but protocol '{}' does not support L7 streaming; must be 'disable'",
                     listener.id,
-                    listener.application.streaming.as_str()
+                    listener.application.streaming.as_str(),
+                    listener.application.protocol
                 ),
             });
         }

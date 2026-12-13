@@ -169,7 +169,11 @@ impl ContainerHostCtx {
                     return Ok(HostDispatch::Return(Some(-4)));
                 };
                 // SAFETY: `headers_ptr` uniquely borrows the active `HeaderWorkspace` during this synchronous call.
-                unsafe { &mut *self.headers_ptr }.insert(name, val);
+                let ws = unsafe { &mut *self.headers_ptr };
+                if ws.is_bypass(&name) {
+                    return Ok(HostDispatch::Return(Some(-5)));
+                }
+                ws.insert(name, val);
                 Ok(HostDispatch::Return(Some(0)))
             }
             HostFuncId::HeaderDel => {
@@ -188,7 +192,11 @@ impl ContainerHostCtx {
                     return Ok(HostDispatch::Return(Some(-4)));
                 };
                 // SAFETY: `headers_ptr` uniquely borrows the active `HeaderWorkspace` during this synchronous call.
-                unsafe { &mut *self.headers_ptr }.remove(&name);
+                let ws = unsafe { &mut *self.headers_ptr };
+                if ws.is_bypass(&name) {
+                    return Ok(HostDispatch::Return(Some(-5)));
+                }
+                ws.remove(&name);
                 Ok(HostDispatch::Return(Some(0)))
             }
             HostFuncId::EtpCall => {

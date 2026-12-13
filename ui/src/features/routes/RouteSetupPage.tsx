@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { Container, Listener, ListResponse, Plugin, Route, Upstream } from '../../api/types';
+import type { Container, ETP, Listener, ListResponse, Plugin, Route, Upstream } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
@@ -113,6 +113,7 @@ export function RouteSetupPage() {
   const [listeners, setListeners] = useState<Listener[]>([]);
   const [upstreams, setUpstreams] = useState<Upstream[]>([]);
   const [containers, setContainers] = useState<Container[]>([]);
+  const [etps, setEtps] = useState<ETP[]>([]);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [form, setForm] = useState<RouteFormState>(() => createDefaultRouteForm([], []));
 
@@ -121,12 +122,16 @@ export function RouteSetupPage() {
     const init = async () => {
       setLoading(true);
       try {
-        const [rRes, lRes, uRes, cRes, pRes] = await Promise.all([
+        const [rRes, lRes, uRes, cRes, eRes, pRes] = await Promise.all([
           apiRequest<ListResponse<Route>>('/api/v1/routes?limit=500'),
           apiRequest<ListResponse<Listener>>('/api/v1/listeners?limit=500'),
           apiRequest<ListResponse<Upstream>>('/api/v1/upstreams?limit=500'),
           apiRequest<ListResponse<Container>>('/api/v1/containers?limit=500').catch(() => ({
             items: [] as Container[],
+            total: 0,
+          })),
+          apiRequest<ListResponse<ETP>>('/api/v1/etps?limit=500').catch(() => ({
+            items: [] as ETP[],
             total: 0,
           })),
           apiRequest<ListResponse<Plugin>>('/api/v1/plugins?limit=500'),
@@ -137,12 +142,14 @@ export function RouteSetupPage() {
         const lList = lRes.items ?? [];
         const uList = uRes.items ?? [];
         const cList = cRes.items ?? [];
+        const eList = eRes.items ?? [];
         const pList = pRes.items ?? [];
 
         setAllRoutes(rList);
         setListeners(lList);
         setUpstreams(uList);
         setContainers(cList);
+        setEtps(eList);
         setPlugins(pList);
 
         if (editId) {
@@ -212,6 +219,10 @@ export function RouteSetupPage() {
     () => containers.find((c) => c.id === form.containerId),
     [containers, form.containerId],
   );
+  const selectedEtp = useMemo(
+    () => etps.find((e) => e.id === form.etpId),
+    [etps, form.etpId],
+  );
   const upstreamOptions = useMemo(() => {
     if (selectedUpstream && !isUpstreamCompatible(selectedUpstream, proto)) {
       return [selectedUpstream, ...compatibleUpstreams];
@@ -257,9 +268,13 @@ export function RouteSetupPage() {
 
     const patch: Partial<RouteFormState> = {
       listenerId: nextListenerId,
-      upstreamId: nextUpstreamId,
+      upstreamId: nextProto === 'etp' ? '' : nextUpstreamId,
       fallbackProtocol: nextProto,
-      ...(nextProto !== 'http' ? { targetType: 'upstream', containerId: '' } : {}),
+      ...(nextProto === 'etp'
+        ? { targetType: 'etp', containerId: '', etpId: form.etpId || etps[0]?.id || '' }
+        : nextProto !== 'http'
+          ? { targetType: 'upstream', containerId: '', etpId: '' }
+          : { etpId: '' }),
     };
 
     if (nextProto === 'grpc') {
@@ -509,13 +524,15 @@ export function RouteSetupPage() {
                     </Select>
                   </Field>
                   <Field
-                    label={proto === 'http' ? 'Target' : 'Upstream'}
+                    label={proto === 'etp' ? 'ETP Target' : proto === 'http' ? 'Target' : 'Upstream'}
                     hint={
-                      proto === 'http'
-                        ? form.targetType === 'container'
-                          ? 'Serverless .wasm target'
-                          : 'HTTP upstream'
-                        : `${protocolLabel(proto)} compatible`
+                      proto === 'etp'
+                        ? 'Expose ETP on this L4 ETP listener'
+                        : proto === 'http'
+                          ? form.targetType === 'container'
+                            ? 'Serverless .wasm target'
+                            : 'HTTP upstream'
+                          : `${protocolLabel(proto)} compatible`
                     }
                     required
                   >
@@ -553,7 +570,22 @@ export function RouteSetupPage() {
                           </button>
                         </div>
                       )}
-                      {proto === 'http' && form.targetType === 'container' ? (
+                      {proto === 'etp' ? (
+                        <Select
+                          value={form.etpId}
+                          disabled={!canWrite}
+                          onChange={(e) => updateForm({ targetType: 'etp', etpId: e.target.value })}
+                        >
+                          <option value="">
+                            {etps.length === 0 ? 'No ETP transports configured' : 'Select ETP…'}
+                          </option>
+                          {etps.map((e) => (
+                            <option key={e.id} value={e.id}>
+                              {e.id} ({e.kind})
+                            </option>
+                          ))}
+                        </Select>
+                      ) : proto === 'http' && form.targetType === 'container' ? (
                         <Select
                           value={form.containerId}
                           disabled={!canWrite}
@@ -1002,17 +1034,33 @@ export function RouteSetupPage() {
               <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] px-3 py-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-[#7D8596]">
-                    {proto === 'http' && form.targetType === 'container'
-                      ? 'Serverless Container'
-                      : 'Backend Upstream'}
+                    {proto === 'etp'
+                      ? 'Exposed ETP Transport'
+                      : proto === 'http' && form.targetType === 'container'
+                        ? 'Serverless Container'
+                        : 'Backend Upstream'}
                   </span>
-                  {proto === 'http' && form.targetType === 'container' ? (
+                  {proto === 'etp' ? (
+                    <Badge tone="amber">ETP L4</Badge>
+                  ) : proto === 'http' && form.targetType === 'container' ? (
                     <Badge tone="purple">Wasm</Badge>
                   ) : (
                     selectedUpstream?.tls && <Badge tone="green">TLS</Badge>
                   )}
                 </div>
-                {proto === 'http' && form.targetType === 'container' ? (
+                {proto === 'etp' ? (
+                  <>
+                    <div className="flex items-center gap-1.5 mt-1 mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                      <Server className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span className="truncate">{selectedEtp?.id ?? 'Unbound'}</span>
+                    </div>
+                    {selectedEtp && (
+                      <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5] mt-0.5">
+                        {selectedEtp.kind} · {selectedEtp.connection_key || 'pending key'}
+                      </div>
+                    )}
+                  </>
+                ) : proto === 'http' && form.targetType === 'container' ? (
                   <>
                     <div className="flex items-center gap-1.5 mt-1 mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
                       <Box className="w-3.5 h-3.5 text-purple-500 shrink-0" />

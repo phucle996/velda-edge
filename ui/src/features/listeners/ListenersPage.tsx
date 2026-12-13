@@ -31,7 +31,7 @@ import {
 } from '../../components/ui';
 import { listenerProtoLabel, listenerProtoTone } from './schema';
 
-type ProtoFilter = 'all' | 'http' | 'grpc' | 'raw' | 'disabled';
+type ProtoFilter = 'all' | 'http' | 'grpc' | 'raw' | 'etp' | 'disabled';
 type TransportFilter = 'all' | 'tcp' | 'udp';
 
 export function ListenersPage() {
@@ -80,10 +80,11 @@ export function ListenersPage() {
   }, [routes]);
 
   const counts = useMemo(() => {
-    const c = { total: items.length, http: 0, grpc: 0, raw: 0, disabled: 0 };
+    const c = { total: items.length, http: 0, grpc: 0, raw: 0, etp: 0, disabled: 0 };
     for (const l of items) {
       if (l.application_protocol === 'grpc') c.grpc += 1;
       else if (l.application_protocol === 'raw') c.raw += 1;
+      else if (l.application_protocol === 'etp') c.etp += 1;
       else c.http += 1;
       if (!l.enabled) c.disabled += 1;
     }
@@ -129,7 +130,10 @@ export function ListenersPage() {
     return sortRows(filtered, sort, {
       id: (i) => i.id,
       address: (i) => i.address,
-      pipeline: (i) => (i.application_protocol === 'raw' ? -1 : (i.telemetry_sampling?.rate ?? -1)),
+      pipeline: (i) =>
+        i.application_protocol === 'raw' || i.application_protocol === 'etp'
+          ? -1
+          : (i.telemetry_sampling?.rate ?? -1),
       usage: (i) => routesByListener.get(i.id)?.length ?? 0,
     });
   }, [items, protoFilter, transportFilter, search, sort, routesByListener]);
@@ -160,6 +164,7 @@ export function ListenersPage() {
               { key: 'http', label: 'HTTP', count: counts.http },
               { key: 'grpc', label: 'gRPC', count: counts.grpc },
               { key: 'raw', label: 'Raw', count: counts.raw },
+              { key: 'etp', label: 'ETP', count: counts.etp },
               ...(counts.disabled > 0
                 ? [{ key: 'disabled' as const, label: 'Disabled', count: counts.disabled }]
                 : []),
@@ -304,7 +309,7 @@ export function ListenersPage() {
                   </td>
 
                   <td className="py-2.5 px-3 align-middle whitespace-nowrap">
-                    {item.application_protocol === 'raw' ? (
+                    {item.application_protocol === 'raw' || item.application_protocol === 'etp' ? (
                       <span className="text-xs text-slate-400 dark:text-[#7D8596] mono">
                         L4 direct tunnel
                       </span>

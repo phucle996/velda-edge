@@ -209,7 +209,7 @@ export function RoutesPage() {
   }, [upstreams]);
 
   const counts = useMemo(() => {
-    const c = { total: items.length, http: 0, grpc: 0, tcp: 0, udp: 0, disabled: 0 };
+    const c = { total: items.length, http: 0, grpc: 0, tcp: 0, udp: 0, etp: 0, disabled: 0 };
     for (const r of items) {
       const p = resolveRouteProtocol(r, listenerMap.get(r.listener_id));
       c[p] += 1;
@@ -272,6 +272,7 @@ export function RoutesPage() {
         i.listener_id.toLowerCase().includes(q) ||
         (i.upstream_id ?? '').toLowerCase().includes(q) ||
         (i.container_id ?? '').toLowerCase().includes(q) ||
+        (i.etp_id ?? '').toLowerCase().includes(q) ||
         (i.match?.host?.toLowerCase().includes(q) ?? false) ||
         (i.match?.path?.toLowerCase().includes(q) ?? false) ||
         (i.match?.path_prefix?.toLowerCase().includes(q) ?? false) ||
@@ -286,7 +287,7 @@ export function RoutesPage() {
         i.kind === 'l4'
           ? (i.match?.protocol ?? '')
           : [i.match?.host, i.match?.path, i.match?.path_prefix].filter(Boolean).join(' '),
-      binding: (i) => `${i.listener_id}->${i.container_id || i.upstream_id || ''}`,
+      binding: (i) => `${i.listener_id}->${i.etp_id || i.container_id || i.upstream_id || ''}`,
       plugins: (i) => getAttachedPlugins(i).all.length,
     });
   }, [items, listenerMap, protocolFilter, listenerFilter, upstreamFilter, search, sort]);
@@ -339,6 +340,7 @@ export function RoutesPage() {
               { key: 'grpc', label: 'gRPC', count: counts.grpc },
               { key: 'tcp', label: 'TCP', count: counts.tcp },
               { key: 'udp', label: 'UDP', count: counts.udp },
+              { key: 'etp', label: 'ETP', count: counts.etp },
               ...(counts.disabled > 0
                 ? [{ key: 'disabled' as const, label: 'Disabled', count: counts.disabled }]
                 : []),
@@ -537,7 +539,15 @@ export function RoutesPage() {
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 text-[12px] mono text-[#24292E] dark:text-[#F0F2F5] pl-1">
-                        {item.container_id ? (
+                        {item.etp_id ? (
+                          <>
+                            <CornerDownRight className="w-3 h-3 text-amber-500 shrink-0" />
+                            <span>{item.etp_id}</span>
+                            <Badge tone="amber" className="text-[9.5px]">
+                              etp
+                            </Badge>
+                          </>
+                        ) : item.container_id ? (
                           <>
                             <Box className="w-3 h-3 text-purple-500 shrink-0" />
                             <span>{item.container_id}</span>
@@ -668,7 +678,13 @@ export function RoutesPage() {
                         <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
 
                         <span className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#14171D] px-2 py-0.5 mono text-[12px] text-[#24292E] dark:text-[#F0F2F5] whitespace-nowrap">
-                          {item.container_id ? (
+                          {item.etp_id ? (
+                            <>
+                              <Server className="w-3 h-3 text-amber-500" />
+                              {item.etp_id}
+                              <span className="text-[10.5px] text-amber-500">· etp</span>
+                            </>
+                          ) : item.container_id ? (
                             <>
                               <Box className="w-3 h-3 text-purple-500" />
                               {item.container_id}
@@ -731,7 +747,7 @@ export function RoutesPage() {
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Delete Draft Route?"
-        message={`Delete route "${deleteTarget?.id}" (${deleteTarget?.listener_id} → ${deleteTarget?.container_id || deleteTarget?.upstream_id}) from the Working Draft?`}
+        message={`Delete route "${deleteTarget?.id}" (${deleteTarget?.listener_id} → ${deleteTarget?.etp_id || deleteTarget?.container_id || deleteTarget?.upstream_id}) from the Working Draft?`}
         confirmLabel="Delete Route"
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void confirmRemove()}

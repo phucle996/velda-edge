@@ -31,6 +31,7 @@ pub enum TcpProtocol {
     HttpAuto,
     Grpc,
     Raw,
+    Etp,
 }
 
 impl TcpProtocol {
@@ -42,6 +43,7 @@ impl TcpProtocol {
             Self::HttpAuto => "http",
             Self::Grpc => "grpc",
             Self::Raw => "raw",
+            Self::Etp => "etp",
         }
     }
 
@@ -51,6 +53,7 @@ impl TcpProtocol {
             Self::Http1 | Self::Http2 | Self::HttpAuto => ProtocolFamily::Http,
             Self::Grpc => ProtocolFamily::Grpc,
             Self::Raw => ProtocolFamily::Raw,
+            Self::Etp => ProtocolFamily::Etp,
         }
     }
 }
@@ -115,6 +118,10 @@ pub enum TcpPipeline {
     Raw {
         config: L4TcpConfig,
     },
+    Etp {
+        tls_enabled: bool,
+        config: L4TcpConfig,
+    },
 }
 
 impl TcpPipeline {
@@ -126,6 +133,7 @@ impl TcpPipeline {
             Self::HttpAuto { .. } => TcpProtocol::HttpAuto,
             Self::Grpc { .. } => TcpProtocol::Grpc,
             Self::Raw { .. } => TcpProtocol::Raw,
+            Self::Etp { .. } => TcpProtocol::Etp,
         }
     }
 
@@ -142,6 +150,7 @@ impl TcpPipeline {
             Self::HttpAuto { tls_enabled, .. } => *tls_enabled,
             Self::Grpc { tls_enabled, .. } => *tls_enabled,
             Self::Raw { .. } => false,
+            Self::Etp { tls_enabled, .. } => *tls_enabled,
         }
     }
 }
@@ -218,8 +227,8 @@ impl PipelineTable {
             let streaming = listener.application.streaming;
             let transport = listener.transport.protocol.to_ascii_lowercase();
 
-            if app == "raw" {
-                if transport == "udp" {
+            if app == "raw" || app == "etp" {
+                if app == "raw" && transport == "udp" {
                     let max_sessions = velda_core::hardware::global_hardware_topology()
                         .worker_threads
                         .max(4)
@@ -252,7 +261,17 @@ impl PipelineTable {
                         idle_timeout,
                         max_connections,
                     };
-                    tcp.insert(lid, TcpPipeline::Raw { config });
+                    if app == "etp" {
+                        tcp.insert(
+                            lid,
+                            TcpPipeline::Etp {
+                                tls_enabled: is_tls,
+                                config,
+                            },
+                        );
+                    } else {
+                        tcp.insert(lid, TcpPipeline::Raw { config });
+                    }
                 }
                 continue;
             }

@@ -1081,6 +1081,22 @@ impl HeaderWorkspace {
     }
 
     #[inline]
+    pub fn is_bypass<K: AsHeaderName>(&self, name: K) -> bool {
+        let name_str = name.as_str();
+        let target_bypass = fold_tag_hash7(header_key(name_str.as_bytes())) | TAG_BYTE_BYPASS_BIT;
+        let tags = self.tags();
+        let slots = self.slots();
+        let mut i = 0usize;
+        while i < tags.len() {
+            if tags[i] == target_bypass && slots[i].name.as_str().eq_ignore_ascii_case(name_str) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    #[inline]
     pub fn remove_prehashed(&mut self, key: &HeaderKey) -> Option<HeaderValue> {
         let first_idx = self.find_first_name(key.tag7, &key.name)?;
         let first_val = self.remove_at_shift(first_idx).map(|s| s.value);

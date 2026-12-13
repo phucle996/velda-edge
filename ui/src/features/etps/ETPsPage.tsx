@@ -5,6 +5,8 @@ import { toast } from 'sonner';
 import {
   ArrowRight,
   Code2,
+  Copy,
+  KeyRound,
   Layers,
   Pencil,
   Plug,
@@ -75,6 +77,12 @@ export function ETPsPage() {
   const [categoryFilter, setCategoryFilter] = useState<'all' | EtpCategory>('all');
   const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ETP | null>(null);
+  const [rotatedCreds, setRotatedCreds] = useState<{
+    id: string;
+    connection_key: string;
+    connection_secret: string;
+  } | null>(null);
+  const [rotatingId, setRotatingId] = useState<string | null>(null);
 
   // Create from JSON modal state
   const [jsonModalOpen, setJsonModalOpen] = useState(false);
@@ -105,6 +113,24 @@ export function ETPsPage() {
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete ETP');
+    }
+  };
+
+  const rotateKey = async (item: ETP) => {
+    setRotatingId(item.id);
+    try {
+      const res = await apiRequest<{
+        id: string;
+        connection_key: string;
+        connection_secret: string;
+      }>(`/api/v1/etps/${encodeURIComponent(item.id)}/rotate-key`, { method: 'POST' });
+      setRotatedCreds(res);
+      toast.success(`Rotated ETP credentials for ${item.id}`);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to rotate ETP credentials');
+    } finally {
+      setRotatingId(null);
     }
   };
 
@@ -339,6 +365,19 @@ export function ETPsPage() {
                         <div className="flex items-center gap-1">
                           <Button
                             size="sm"
+                            onClick={() => void rotateKey(item)}
+                            disabled={rotatingId === item.id}
+                            title={
+                              item.connection_key
+                                ? `Rotate connection key (${item.connection_key})`
+                                : 'Generate & rotate connection key'
+                            }
+                            aria-label={`Rotate key ${item.id}`}
+                          >
+                            <KeyRound className="w-3 h-3" />
+                          </Button>
+                          <Button
+                            size="sm"
                             onClick={() => navigate(`/etps/${encodeURIComponent(item.id)}`)}
                             title="Configure transport"
                             aria-label={`Configure ${item.id}`}
@@ -495,6 +534,73 @@ export function ETPsPage() {
             />
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(rotatedCreds)}
+        onClose={() => setRotatedCreds(null)}
+        title={`ETP Connection Credentials — ${rotatedCreds?.id ?? ''}`}
+      >
+        {rotatedCreds && (
+          <div className="space-y-3 text-xs">
+            <p className="text-slate-600 dark:text-[#A5AEBE]">
+              Copy <span className="mono font-medium">connection_secret</span> now — it is shown once and used to
+              authenticate &amp; unseal this ETP for standalone / dev runs.
+            </p>
+            <Field label="Connection Key (public ID)">
+              <div className="flex items-center gap-2">
+                <Input readOnly value={rotatedCreds.connection_key} className="mono" />
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(rotatedCreds.connection_key);
+                    toast.success('Copied connection_key');
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </Field>
+            <Field label="Connection Secret (shown once)">
+              <div className="flex items-center gap-2">
+                <Input readOnly value={rotatedCreds.connection_secret} className="mono" />
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(rotatedCreds.connection_secret);
+                    toast.success('Copied connection_secret');
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </Field>
+            <Field label="velda-pack Link Command (replace host:port with your ETP Listener)">
+              <div className="flex items-center gap-2">
+                <Input
+                  readOnly
+                  value={`velda-pack link "velda://${rotatedCreds.connection_key}:${rotatedCreds.connection_secret}@${window.location.hostname}:9443/${rotatedCreds.id}"`}
+                  className="mono"
+                />
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const cmd = `velda-pack link "velda://${rotatedCreds.connection_key}:${rotatedCreds.connection_secret}@${window.location.hostname}:9443/${rotatedCreds.id}"`;
+                    void navigator.clipboard.writeText(cmd);
+                    toast.success('Copied velda-pack link command');
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </Field>
+            <div className="flex justify-end pt-2">
+              <Button variant="primary" onClick={() => setRotatedCreds(null)}>
+                Done
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <ConfirmDialog

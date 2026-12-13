@@ -56,7 +56,7 @@ impl SupportedProtocols {
         match family {
             ProtocolFamily::Http => self.intersects(Self::ALL_HTTP),
             ProtocolFamily::Grpc => self.contains(Self::GRPC),
-            ProtocolFamily::Raw => self.intersects(Self::ALL_L4),
+            ProtocolFamily::Raw | ProtocolFamily::Etp => self.intersects(Self::ALL_L4),
         }
     }
 }

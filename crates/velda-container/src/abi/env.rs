@@ -88,6 +88,15 @@ impl BakedEnvTable {
         env: &BTreeMap<String, String>,
         edge_seal_key: Option<&str>,
     ) -> Result<Self, ContainerError> {
+        Self::build_with_keyring(env, None, b"", edge_seal_key)
+    }
+
+    pub fn build_with_keyring(
+        env: &BTreeMap<String, String>,
+        keyring: Option<&velda_seal::SealKeyring>,
+        aad: &[u8],
+        edge_seal_key: Option<&str>,
+    ) -> Result<Self, ContainerError> {
         let total_entries = env.len();
         if total_entries == 0 {
             return Ok(Self::empty());
@@ -100,7 +109,18 @@ impl BakedEnvTable {
             if k.is_empty() || k.len() > u16::MAX as usize {
                 return Err(ContainerError::Config(format!("invalid env key '{k}'")));
             }
-            let plain = unseal_edge_secret(edge_seal_key, k, v)?;
+            let plain = if velda_seal::is_sealed(v) {
+                let ring = keyring.ok_or_else(|| {
+                    ContainerError::Config(format!(
+                        "VELDA_DP_SEAL_KEY_FILE is required to unseal vseal:v1 env secret '{k}'"
+                    ))
+                })?;
+                ring.unseal(v, aad).map_err(|e| {
+                    ContainerError::Config(format!("failed to unseal vseal:v1 env '{k}': {e}"))
+                })?
+            } else {
+                unseal_edge_secret(edge_seal_key, k, v)?
+            };
             pool_bytes += k.len() + plain.len();
             resolved.push((k.as_str(), plain));
         }

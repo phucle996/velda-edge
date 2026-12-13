@@ -16,6 +16,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
@@ -79,6 +80,7 @@ func RegisterResourceRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set
 	etpGrp.GET("/:id", mw.Perm("etp:read"), getHandler(svc, "etp", func(ws syncbranch.WorkingDraft) []etp.ETP { return ws.ETPs }, func(v etp.ETP) (string, int64) { return v.ID, v.Version }, etp.Redact))
 	etpGrp.POST("", mw.Perm("etp:write"), svc.saveETP(true))
 	etpGrp.PUT("/:id", mw.Perm("etp:write"), svc.saveETP(false))
+	etpGrp.POST("/:id/rotate-key", mw.Perm("etp:write"), svc.rotateETPKey())
 	etpGrp.DELETE("/:id", mw.Perm("etp:write"), deleteHandler(svc, "etp", func(ws syncbranch.WorkingDraft) []etp.ETP { return ws.ETPs }, func(v etp.ETP) string { return v.ID }, func(id string) *configops.ResourceDeletes { return &configops.ResourceDeletes{ETPs: []string{id}} }))
 }
 
@@ -452,6 +454,17 @@ func (s *Service) saveETP(isCreate bool) gin.HandlerFunc {
 			errx.Write(c, err)
 			return
 		}
+		var plainConnSecret string
+		if isCreate && strings.TrimSpace(req.ConnectionKey) == "" && strings.TrimSpace(req.ConnectionSecret) == "" {
+			gk, gs, err := secretbox.GenerateETPCredentials()
+			if err != nil {
+				errx.Write(c, errx.Internal("generate etp credentials", err))
+				return
+			}
+			req.ConnectionKey = gk
+			req.ConnectionSecret = gs
+			plainConnSecret = gs
+		}
 		imp := configops.ImportRequest{ETPs: []etp.UpsertRequest{req}}
 		if err := s.repo.SealResourceImport(wsPrev, &imp); err != nil {
 			errx.Write(c, err)
@@ -463,7 +476,46 @@ func (s *Service) saveETP(isCreate bool) gin.HandlerFunc {
 			errx.Write(c, err)
 			return
 		}
+		if plainConnSecret != "" {
+			c.Header("X-Velda-Commit-ID", cmt.ID)
+			c.JSON(code, gin.H{
+				"id":                id,
+				"kind":              req.Kind,
+				"security":          req.Security,
+				"connection_key":    req.ConnectionKey,
+				"connection_secret": plainConnSecret,
+				"commit_id":         cmt.ID,
+			})
+			return
+		}
 		writeSaved(c, s, actor.ID, id, cmt.ID, code, func(ws syncbranch.WorkingDraft) []etp.ETP { return ws.ETPs }, func(v etp.ETP) (string, int64) { return v.ID, v.Version }, etp.Redact, req)
+	}
+}
+
+func (s *Service) rotateETPKey() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := strings.TrimSpace(c.Param("id"))
+		if id == "" {
+			errx.Write(c, errx.Validation("missing_id", "etp id is required"))
+			return
+		}
+		actor := user.ActorFromContext(c)
+		etpRepo := etp.NewRepository(s.repo.store)
+		newKey, newSecret, err := etpRepo.RotateCredentials(c.Request.Context(), id, s.repo.dpSealer, s.repo.secrets)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		var rev uint64
+		if rel, pubErr := s.syncSvc.PublishWorkingDraft(c.Request.Context(), "rotate etp key "+id, nil, actor.Username); pubErr == nil && rel != nil {
+			rev = rel.Revision
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"id":                id,
+			"connection_key":    newKey,
+			"connection_secret": newSecret,
+			"revision":          rev,
+		})
 	}
 }
 

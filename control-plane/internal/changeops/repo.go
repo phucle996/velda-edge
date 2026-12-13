@@ -17,8 +17,9 @@ import (
 )
 
 type Repository struct {
-	store   *db.Store
-	secrets *secretbox.Box
+	store    *db.Store
+	secrets  *secretbox.Box
+	dpSealer *secretbox.DPSealer
 }
 
 func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
@@ -29,8 +30,12 @@ func (r *Repository) SetSecrets(box *secretbox.Box) {
 	r.secrets = box
 }
 
+func (r *Repository) SetDPSealer(dp *secretbox.DPSealer) {
+	r.dpSealer = dp
+}
+
 func (r *Repository) ApplyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.ImportRequest) (syncbranch.WorkingDraft, error) {
-	return applyImportToWorkingDraft(base, req, r.secrets)
+	return applyImportToWorkingDraft(base, req, r.dpSealer, r.secrets)
 }
 
 func (r *Repository) SealResourceImport(wsPrev syncbranch.WorkingDraft, req *configops.ImportRequest) error {
@@ -43,7 +48,7 @@ func (r *Repository) SealResourceImport(wsPrev syncbranch.WorkingDraft, req *con
 			}
 		}
 		var err error
-		req.Upstreams[i].TLS, err = r.secrets.SealJSON(req.Upstreams[i].TLS, existingTLS, secretbox.TLSSecretKeys)
+		req.Upstreams[i].TLS, err = secretbox.SealDPJSON(r.dpSealer, r.secrets, req.Upstreams[i].TLS, existingTLS, secretbox.TLSSecretKeys, secretbox.AADUpstream(req.Upstreams[i].ID))
 		if err != nil {
 			return errx.Internal("seal upstream tls", err)
 		}
@@ -57,7 +62,7 @@ func (r *Repository) SealResourceImport(wsPrev syncbranch.WorkingDraft, req *con
 			}
 		}
 		var err error
-		req.Containers[i].Config, err = r.secrets.SealJSON(req.Containers[i].Config, existingCfg, secretbox.ContainerSecretKeys)
+		req.Containers[i].Config, err = secretbox.SealDPJSON(r.dpSealer, r.secrets, req.Containers[i].Config, existingCfg, secretbox.ContainerSecretKeys, secretbox.AADContainer(req.Containers[i].ID))
 		if err != nil {
 			return errx.Internal("seal container config", err)
 		}
@@ -71,7 +76,7 @@ func (r *Repository) SealResourceImport(wsPrev syncbranch.WorkingDraft, req *con
 			}
 		}
 		var err error
-		req.Plugins[i].Config, err = r.secrets.SealJSON(req.Plugins[i].Config, existingCfg, secretbox.PluginSecretKeys(req.Plugins[i].Kind))
+		req.Plugins[i].Config, err = secretbox.SealDPJSON(r.dpSealer, r.secrets, req.Plugins[i].Config, existingCfg, secretbox.PluginSecretKeys(req.Plugins[i].Kind), secretbox.AADPlugin(req.Plugins[i].ID))
 		if err != nil {
 			return errx.Internal("seal plugin config", err)
 		}
@@ -85,28 +90,39 @@ func (r *Repository) SealResourceImport(wsPrev syncbranch.WorkingDraft, req *con
 			}
 		}
 		var err error
-		req.TLS[i].KeyPEM, err = r.secrets.SealString(req.TLS[i].KeyPEM, existingKey)
+		req.TLS[i].KeyPEM, err = secretbox.SealDPString(r.dpSealer, r.secrets, req.TLS[i].KeyPEM, existingKey, secretbox.AADTLS(req.TLS[i].ID))
 		if err != nil {
 			return errx.Internal("seal tls key", err)
 		}
 	}
 	for i := range req.ETPs {
 		var existingTLS, existingSettings json.RawMessage
+		var existingConnKey, existingConnSecret string
 		for _, it := range wsPrev.ETPs {
 			if it.ID == req.ETPs[i].ID {
 				existingTLS = it.TLS
 				existingSettings = it.Settings
+				existingConnKey = it.ConnectionKey
+				existingConnSecret = it.ConnectionSecret
 				break
 			}
 		}
 		var err error
-		req.ETPs[i].TLS, err = r.secrets.SealJSON(req.ETPs[i].TLS, existingTLS, secretbox.TLSSecretKeys)
+		aad := secretbox.AADETP(req.ETPs[i].ID)
+		req.ETPs[i].TLS, err = secretbox.SealDPJSON(r.dpSealer, r.secrets, req.ETPs[i].TLS, existingTLS, secretbox.TLSSecretKeys, aad)
 		if err != nil {
 			return errx.Internal("seal etp tls", err)
 		}
-		req.ETPs[i].Settings, err = r.secrets.SealJSON(req.ETPs[i].Settings, existingSettings, secretbox.ETPSecretKeys)
+		req.ETPs[i].Settings, err = secretbox.SealDPJSON(r.dpSealer, r.secrets, req.ETPs[i].Settings, existingSettings, secretbox.ETPSecretKeys, aad)
 		if err != nil {
 			return errx.Internal("seal etp settings", err)
+		}
+		if strings.TrimSpace(req.ETPs[i].ConnectionKey) == "" {
+			req.ETPs[i].ConnectionKey = existingConnKey
+		}
+		req.ETPs[i].ConnectionSecret, err = secretbox.SealDPString(r.dpSealer, r.secrets, req.ETPs[i].ConnectionSecret, existingConnSecret, aad)
+		if err != nil {
+			return errx.Internal("seal etp connection_secret", err)
 		}
 	}
 	return nil

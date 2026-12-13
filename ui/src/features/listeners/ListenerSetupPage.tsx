@@ -139,6 +139,7 @@ export function ListenerSetupPage() {
 
   const streamingSummary = useMemo(() => {
     if (form.appProto === 'raw') return 'L4 direct';
+    if (form.appProto === 'etp') return 'L4 ETP Router';
     if (form.streamClient && form.streamServer) return 'duplex';
     if (form.streamClient) return 'client';
     if (form.streamServer) return 'server';
@@ -367,6 +368,7 @@ export function ListenerSetupPage() {
                           form.transport === 'udp' && (next === 'http' || next === 'grpc');
                         updateForm({
                           appProto: next,
+                          ...(next === 'etp' ? { transport: 'tcp' } : {}),
                           ...(needsQuicTls ? { tlsEnabled: true } : {}),
                         });
                       }}
@@ -374,6 +376,7 @@ export function ListenerSetupPage() {
                       <option value="http">http (HTTP/1.1, H2, H3)</option>
                       <option value="grpc">grpc (gRPC H2 / QUIC)</option>
                       <option value="raw">raw (L4 TCP / UDP)</option>
+                      <option value="etp">etp (L4 Binary ETP Router)</option>
                     </Select>
                   </Field>
                 </div>
@@ -389,7 +392,7 @@ export function ListenerSetupPage() {
                     <span>TLS Termination (matches profiles under TLS / mTLS)</span>
                   </label>
 
-                  {form.appProto !== 'raw' && (
+                  {form.appProto !== 'raw' && form.appProto !== 'etp' && (
                     <div className="flex items-center gap-4">
                       <span className="text-[11.5px] font-medium text-slate-500 dark:text-[#8E95A5]">
                         Streaming:
@@ -417,7 +420,7 @@ export function ListenerSetupPage() {
                 </div>
               </Panel>
 
-              {form.appProto !== 'raw' && (
+              {form.appProto !== 'raw' && form.appProto !== 'etp' && (
                 <Panel
                   title="Telemetry Sampling"
                   subtitle="Explicit per-listener observability sampling ratio (0.0 disables, 1.0 samples 100% of requests)."
@@ -496,7 +499,7 @@ export function ListenerSetupPage() {
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-slate-500 dark:text-[#8E95A5]">Sampling</dt>
                 <dd className="mono text-[#24292E] dark:text-[#F0F2F5]">
-                  {form.appProto === 'raw'
+                  {form.appProto === 'raw' || form.appProto === 'etp'
                     ? '—'
                     : `${Math.round(Math.max(0, Math.min(1, form.samplingRate)) * 100)}%`}
                 </dd>
