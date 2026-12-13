@@ -320,26 +320,43 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, roleSet bool, ne
 }
 
 func (r *Repository) DeleteUser(ctx context.Context, id string) error {
-	tx, err := r.store.Begin(ctx)
+	res, err := r.store.Exec(ctx, `
+		WITH owned AS (
+			SELECT 1 FROM etps WHERE owner_id = ? LIMIT 1
+		)
+		DELETE FROM iam_users
+		WHERE id = ? AND NOT EXISTS (SELECT 1 FROM owned)
+	`, id, id)
 	if err != nil {
-		return errx.Internal("begin delete user", err)
+		return errx.Internal("delete user", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	if affected, _ := res.RowsAffected(); affected > 0 {
+		return nil
+	}
 
-	ownedRows, err := tx.Query(ctx, `SELECT id FROM etps WHERE owner_id = ? ORDER BY id ASC LIMIT 5`, id)
+	rows, err := r.store.Query(ctx, `
+		WITH target AS (
+			SELECT id FROM iam_users WHERE id = ?
+		)
+		SELECT e.id
+		FROM etps e
+		JOIN target t ON e.owner_id = t.id
+		ORDER BY e.id ASC
+		LIMIT 5
+	`, id)
 	if err != nil {
 		return errx.Internal("check user owned etps", err)
 	}
+	defer func() { _ = rows.Close() }()
+
 	var ownedETPs []string
-	for ownedRows.Next() {
+	for rows.Next() {
 		var etpID string
-		if scanErr := ownedRows.Scan(&etpID); scanErr != nil {
-			_ = ownedRows.Close()
+		if scanErr := rows.Scan(&etpID); scanErr != nil {
 			return errx.Internal("scan owned etp", scanErr)
 		}
 		ownedETPs = append(ownedETPs, etpID)
 	}
-	_ = ownedRows.Close()
 	if len(ownedETPs) > 0 {
 		return errx.Conflict(
 			"user_owns_resources",
@@ -347,17 +364,7 @@ func (r *Repository) DeleteUser(ctx context.Context, id string) error {
 			map[string]any{"etp_ids": ownedETPs},
 		)
 	}
-
-	_, _ = tx.Exec(ctx, `DELETE FROM iam_sessions WHERE user_id = ?`, id)
-	res, err := tx.Exec(ctx, `DELETE FROM iam_users WHERE id = ?`, id)
-	if err != nil {
-		return errx.Internal("delete user", err)
-	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
-	}
-	return tx.Commit()
+	return errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 }
 
 func (r *Repository) DisableUserTOTP(ctx context.Context, userID string) error {

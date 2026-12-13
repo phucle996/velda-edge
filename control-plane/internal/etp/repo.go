@@ -10,6 +10,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 type Repository struct {
@@ -62,37 +63,6 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		out = append(out, e)
 	}
 	return out, total, nil
-}
-
-func (r *Repository) GetByID(ctx context.Context, id string) (*ETP, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, errx.NotFound("etp_not_found", "etp not found")
-	}
-	var e ETP
-	var poolRaw, tlsRaw, setRaw json.RawMessage
-	err := r.store.QueryRow(ctx, `
-		SELECT id, kind, security, pool_json, tls_json, settings_json,
-		       connection_key, connection_secret, owner_id, owner_level, enabled, version, created_at, updated_at
-		FROM etps
-		WHERE id = ?
-	`, id).Scan(
-		&e.ID, &e.Kind, &e.Security, db.ScanJSON(&poolRaw), db.ScanJSON(&tlsRaw), db.ScanJSON(&setRaw),
-		&e.ConnectionKey, &e.ConnectionSecret, &e.OwnerID, &e.OwnerLevel, &e.Enabled, &e.Version,
-		db.ScanTime(&e.CreatedAt), db.ScanTime(&e.UpdatedAt),
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errx.NotFound("etp_not_found", "etp "+id+" not found")
-	}
-	if err != nil {
-		return nil, errx.Internal("get etp by id", err)
-	}
-	e.Pool = poolRaw
-	if len(tlsRaw) > 0 {
-		e.TLS = tlsRaw
-	}
-	e.Settings = setRaw
-	return &e, nil
 }
 
 func (r *Repository) GetByConnectionKey(ctx context.Context, connectionKey string) (*ETP, error) {
@@ -150,7 +120,8 @@ func (r *Repository) EnsureCredentials(ctx context.Context, id string, dpSealer 
 	return newKey, storedSecret, nil
 }
 
-func (r *Repository) RotateCredentials(ctx context.Context, id string, dpSealer *secretbox.DPSealer, secrets *secretbox.Box) (string, string, error) {
+func (r *Repository) RotateCredentials(ctx context.Context, actor user.Actor, id string, dpSealer *secretbox.DPSealer, secrets *secretbox.Box) (string, string, error) {
+	id = strings.TrimSpace(id)
 	newKey, newSecret, err := secretbox.GenerateETPCredentials()
 	if err != nil {
 		return "", "", errx.Internal("generate etp credentials", err)
@@ -159,10 +130,17 @@ func (r *Repository) RotateCredentials(ctx context.Context, id string, dpSealer 
 	if err != nil {
 		return "", "", errx.Internal("seal rotated etp secret", err)
 	}
+	eff := actor.EffectiveLevel()
 	res, err := r.store.Exec(ctx, `
-		UPDATE etps SET connection_key = ?, connection_secret = ?, version = version + 1, updated_at = ?
-		WHERE id = ?
-	`, newKey, storedSecret, r.store.NowArg(), id)
+		WITH authorized AS (
+			SELECT id FROM etps
+			WHERE id = ?
+			  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
+		)
+		UPDATE etps
+		SET connection_key = ?, connection_secret = ?, version = version + 1, updated_at = ?
+		WHERE id IN (SELECT id FROM authorized)
+	`, id, eff, eff, actor.ID, eff, newKey, storedSecret, r.store.NowArg())
 	if err != nil {
 		return "", "", errx.Internal("rotate etp credentials", err)
 	}
@@ -172,16 +150,37 @@ func (r *Repository) RotateCredentials(ctx context.Context, id string, dpSealer 
 	return newKey, newSecret, nil
 }
 
-func (r *Repository) TransferOwnership(ctx context.Context, id, newOwnerID string, newOwnerLevel int) error {
-	res, err := r.store.Exec(ctx, `
-		UPDATE etps SET owner_id = ?, owner_level = ?, version = version + 1, updated_at = ?
-		WHERE id = ?
-	`, strings.TrimSpace(newOwnerID), newOwnerLevel, r.store.NowArg(), strings.TrimSpace(id))
+func (r *Repository) TransferOwnership(ctx context.Context, actor user.Actor, id, newOwnerID string, newOwnerLevel int) (*ETP, error) {
+	id = strings.TrimSpace(id)
+	eff := actor.EffectiveLevel()
+	var e ETP
+	var poolRaw, tlsRaw, setRaw json.RawMessage
+	err := r.store.QueryRow(ctx, `
+		WITH authorized AS (
+			SELECT id FROM etps
+			WHERE id = ?
+			  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
+		)
+		UPDATE etps
+		SET owner_id = ?, owner_level = ?, version = version + 1, updated_at = ?
+		WHERE id IN (SELECT id FROM authorized)
+		RETURNING id, kind, security, pool_json, tls_json, settings_json,
+		          connection_key, connection_secret, owner_id, owner_level, enabled, version, created_at, updated_at
+	`, id, eff, eff, actor.ID, eff, strings.TrimSpace(newOwnerID), newOwnerLevel, r.store.NowArg()).Scan(
+		&e.ID, &e.Kind, &e.Security, db.ScanJSON(&poolRaw), db.ScanJSON(&tlsRaw), db.ScanJSON(&setRaw),
+		&e.ConnectionKey, &e.ConnectionSecret, &e.OwnerID, &e.OwnerLevel, &e.Enabled, &e.Version,
+		db.ScanTime(&e.CreatedAt), db.ScanTime(&e.UpdatedAt),
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errx.NotFound("etp_not_found", "etp "+id+" not found")
+	}
 	if err != nil {
-		return errx.Internal("transfer etp ownership", err)
+		return nil, errx.Internal("transfer etp ownership", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return errx.NotFound("etp_not_found", "etp "+id+" not found")
+	e.Pool = poolRaw
+	if len(tlsRaw) > 0 {
+		e.TLS = tlsRaw
 	}
-	return nil
+	e.Settings = setRaw
+	return &e, nil
 }

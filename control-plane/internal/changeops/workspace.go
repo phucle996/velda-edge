@@ -628,12 +628,7 @@ func (s *Service) rotateETPKey() gin.HandlerFunc {
 		}
 		actor := user.ActorFromContext(c)
 		etpRepo := etp.NewRepository(s.repo.store)
-		existing, err := etpRepo.GetByID(c.Request.Context(), id)
-		if err != nil || !etp.CanAccess(actor, existing.OwnerID, existing.OwnerLevel) {
-			errx.Write(c, errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id)))
-			return
-		}
-		newKey, newSecret, err := etpRepo.RotateCredentials(c.Request.Context(), id, s.repo.dpSealer, s.repo.secrets)
+		newKey, newSecret, err := etpRepo.RotateCredentials(c.Request.Context(), actor, id, s.repo.dpSealer, s.repo.secrets)
 		if err != nil {
 			errx.Write(c, err)
 			return
@@ -672,22 +667,13 @@ func (s *Service) transferETP() gin.HandlerFunc {
 		}
 		ctx := c.Request.Context()
 		actor := user.ActorFromContext(c)
-		etpRepo := etp.NewRepository(s.repo.store)
-		existing, err := etpRepo.GetByID(ctx, id)
-		if err != nil || !etp.CanAccess(actor, existing.OwnerID, existing.OwnerLevel) {
-			errx.Write(c, errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id)))
-			return
-		}
 		newOwnerID, newOwnerLevel, err := s.resolveETPOwner(ctx, actor, targetOwnerID)
 		if err != nil {
 			errx.Write(c, err)
 			return
 		}
-		if err := etpRepo.TransferOwnership(ctx, id, newOwnerID, newOwnerLevel); err != nil {
-			errx.Write(c, err)
-			return
-		}
-		updated, err := etpRepo.GetByID(ctx, id)
+		etpRepo := etp.NewRepository(s.repo.store)
+		updated, err := etpRepo.TransferOwnership(ctx, actor, id, newOwnerID, newOwnerLevel)
 		if err != nil {
 			errx.Write(c, err)
 			return
