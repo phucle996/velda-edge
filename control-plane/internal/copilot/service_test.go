@@ -20,6 +20,7 @@ import (
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 func openTestService(t *testing.T) *Service {
@@ -82,7 +83,7 @@ func TestChatAutoRepairAndSettingsRedaction(t *testing.T) {
 		t.Fatalf("UpdateSettings mask preserve: %v", err)
 	}
 
-	resp, err := svc.Chat(ctx, "user-alice", []ChatMessage{{Role: "user", Content: "Add HTTPS redirect plugin"}}, true, true, "")
+	resp, err := svc.Chat(ctx, user.Actor{ID: "user-alice"}, "user-alice", []ChatMessage{{Role: "user", Content: "Add HTTPS redirect plugin"}}, true, true, "")
 	if err != nil {
 		t.Fatalf("Chat: %v", err)
 	}
@@ -269,7 +270,7 @@ func TestHarnessCompactTOCAndLookupLoop(t *testing.T) {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 
-	resp, err := svc.Chat(ctx, "user-alice", []ChatMessage{{Role: "user", Content: "Help secure my API"}}, true, true, "/plugins")
+	resp, err := svc.Chat(ctx, user.Actor{ID: "user-alice"}, "user-alice", []ChatMessage{{Role: "user", Content: "Help secure my API"}}, true, true, "/plugins")
 	if err != nil {
 		t.Fatalf("Chat: %v", err)
 	}

@@ -365,8 +365,8 @@ func (s *Service) ListTokens(ctx context.Context, actor user.Actor) ([]APIToken,
 	}
 	visible := make([]APIToken, 0, len(items))
 	for _, tok := range items {
-		if actor.CanViewLevel(tok.Level) {
-			tok.Manageable = actor.CanManageLevel(tok.Level)
+		if actor.CanManageLevel(tok.Level) {
+			tok.Manageable = true
 			visible = append(visible, tok)
 		}
 	}
@@ -409,7 +409,7 @@ func (s *Service) DeleteToken(ctx context.Context, actor user.Actor, id string) 
 		return err
 	}
 	if !actor.CanManageLevel(tok.Level) {
-		return errx.Forbidden("forbidden", "insufficient permissions")
+		return errx.NotFound("api_token_not_found", "api token not found")
 	}
 	apiKey, err := s.repo.DeleteAPIToken(ctx, tok.ID)
 	if err != nil {

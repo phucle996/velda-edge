@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import {
   ArrowLeft,
   Code2,
+  Copy,
   Layers,
   Plus,
   Shield,
@@ -11,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { ETP, EtpSecurityMode, ListResponse } from '../../api/types';
+import type { ETP, EtpSecurityMode, ListResponse, User } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
 import {
@@ -21,6 +22,7 @@ import {
   ConfirmDialog,
   Field,
   Input,
+  Modal,
   Panel,
   Select,
   Switch,
@@ -271,15 +273,23 @@ function HeadersMapEditor({
 export function ETPSetupPage() {
   const { kind: kindParam, id: idParam } = useParams<{ kind?: string; id?: string }>();
   const navigate = useNavigate();
-  const { can } = useAuth();
+  const { user, can } = useAuth();
   const canWrite = can('etp:write');
   const canCommit = can('changes:commit');
+  const canReadUsers = can('users:read');
 
   const [loading, setLoading] = useState(Boolean(idParam));
   const [editing, setEditing] = useState<ETP | null>(null);
   const [tab, setTab] = useState<SetupTab>('settings');
   const [saving, setSaving] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [visibleUsers, setVisibleUsers] = useState<User[]>([]);
+  const [ownerId, setOwnerId] = useState('');
+  const [createdCreds, setCreatedCreds] = useState<{
+    id: string;
+    connection_key: string;
+    connection_secret: string;
+  } | null>(null);
 
   const [id, setId] = useState('');
   const [kind, setKind] = useState(kindParam ?? 'redis');
@@ -296,6 +306,19 @@ export function ETPSetupPage() {
   );
 
   useEffect(() => {
+    if (canReadUsers) {
+      apiRequest<ListResponse<User>>('/api/v1/users')
+        .then((res) => setVisibleUsers(res.items ?? []))
+        .catch(() => {});
+    }
+  }, [canReadUsers]);
+
+  const delegatableUsers = useMemo(
+    () => visibleUsers.filter((u) => u.id === user?.id || u.manageable),
+    [visibleUsers, user],
+  );
+
+  useEffect(() => {
     if (idParam) {
       setLoading(true);
       apiRequest<ListResponse<ETP>>('/api/v1/etps?limit=500')
@@ -309,6 +332,7 @@ export function ETPSetupPage() {
           setEditing(found);
           setId(found.id);
           setKind(found.kind);
+          setOwnerId(found.owner_id ?? '');
           setSecurity(found.security);
           setSettings(hydrateSettingsForKind(found.kind, found.settings));
           setPool(hydratePool(found.pool));
@@ -331,18 +355,19 @@ export function ETPSetupPage() {
     setEditing(null);
     setId(`${foundSpec.kind.replace(/_/g, '-')}-main`);
     setKind(foundSpec.kind);
+    setOwnerId(user?.id ?? '');
     setSecurity(foundSpec.defaultSecurity);
     setSettings({ ...foundSpec.defaultSettings });
     setPool({ ...DEFAULT_ETP_POOL });
     setTls({ ...DEFAULT_TLS_FORM });
-  }, [idParam, kindParam, navigate]);
+  }, [idParam, kindParam, navigate, user?.id]);
 
   const compiledPayload = useMemo(() => {
     const cleanedSettings = spec ? cleanSettingsForPayload(spec, settings) : settings;
     const prewarm = Number(pool.prewarm);
     const connTimeout = Number(pool.connect_timeout_ms);
     const idleTimeout = Number(pool.idle_timeout_ms);
-    return {
+    const payload: Record<string, unknown> = {
       id: id.trim(),
       kind,
       security,
@@ -355,7 +380,20 @@ export function ETPSetupPage() {
       settings: cleanedSettings,
       enabled: true,
     };
-  }, [id, kind, security, pool, tls, settings, spec]);
+    if (ownerId.trim()) {
+      payload.owner_id = ownerId.trim();
+    }
+    return payload as {
+      id: string;
+      kind: string;
+      security: EtpSecurityMode;
+      owner_id?: string;
+      pool: { prewarm: number; connect_timeout_ms: number; idle_timeout_ms: number };
+      tls: Record<string, unknown> | null;
+      settings: Record<string, unknown>;
+      enabled: boolean;
+    };
+  }, [id, kind, ownerId, security, pool, tls, settings, spec]);
 
   // Sync Raw JSON editor whenever entering the JSON tab
   useEffect(() => {
@@ -441,27 +479,36 @@ export function ETPSetupPage() {
 
     setSaving(true);
     try {
+      const msg = message.trim() || `etp: ${editing ? 'update' : 'add'} ${body.id}`;
+      const headers = { 'X-Commit-Message': msg };
       if (editing) {
         await apiRequest(`/api/v1/etps/${encodeURIComponent(editing.id)}`, {
           method: 'PUT',
           body,
           etag: `"${editing.version}"`,
-        });
-      } else {
-        await apiRequest('/api/v1/etps', { method: 'POST', body });
-      }
-      if (canCommit) {
-        const msg = message.trim() || `etp: ${editing ? 'update' : 'add'} ${body.id}`;
-        await apiRequest('/api/v1/changes/commits', {
-          method: 'POST',
-          body: { message: msg, mode: 'merge', payload: { etp: [body] } },
+          headers,
         });
         toast.success(`Committed ETP ${body.id} ("${msg}")`);
+        window.dispatchEvent(new Event('velda:draft-changed'));
+        navigate('/etps');
       } else {
-        toast.success(`${editing ? 'Updated' : 'Created'} draft ETP ${body.id}`);
+        const created = await apiRequest<{
+          id?: string;
+          connection_key?: string;
+          connection_secret?: string;
+        }>('/api/v1/etps', { method: 'POST', body, headers });
+        toast.success(`Committed ETP ${body.id} ("${msg}")`);
+        window.dispatchEvent(new Event('velda:draft-changed'));
+        if (created?.connection_key && created?.connection_secret) {
+          setCreatedCreds({
+            id: created.id || body.id,
+            connection_key: created.connection_key,
+            connection_secret: created.connection_secret,
+          });
+        } else {
+          navigate('/etps');
+        }
       }
-      window.dispatchEvent(new Event('velda:draft-changed'));
-      navigate('/etps');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to commit ETP');
     } finally {
@@ -660,7 +707,7 @@ export function ETPSetupPage() {
       {tab === 'settings' && (
         <div className="space-y-4">
           <Panel title="Transport Identity" subtitle="Unique identifier referenced by Velda Edge plugins (etp_id)">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
               <Field label="ETP ID" hint="immutable slug" required>
                 <Input
                   className="mono"
@@ -672,6 +719,32 @@ export function ETPSetupPage() {
               </Field>
               <Field label="Provider Kind" hint="fixed by provider">
                 <Input className="mono" value={spec.kind} disabled />
+              </Field>
+              <Field
+                label="Owner"
+                hint={delegatableUsers.length > 1 ? 'self or subordinate delegation' : 'hierarchical owner'}
+              >
+                {delegatableUsers.length > 0 ? (
+                  <Select
+                    value={ownerId || user?.id || ''}
+                    onChange={(e) => setOwnerId(e.target.value)}
+                    disabled={!canWrite}
+                  >
+                    {delegatableUsers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.username}
+                        {u.id === user?.id ? ' (you)' : ''}
+                        {u.role ? ` — ${u.role}` : ''}
+                      </option>
+                    ))}
+                  </Select>
+                ) : (
+                  <Input
+                    className="mono"
+                    value={ownerId ? (ownerId === user?.id ? `${user.username} (you)` : ownerId) : user?.username ?? 'you'}
+                    disabled
+                  />
+                )}
               </Field>
             </div>
           </Panel>
@@ -881,6 +954,83 @@ export function ETPSetupPage() {
           <JsonEditor label="ETP JSON Payload" value={rawJsonDraft} onChange={setRawJsonDraft} rows={20} />
         </Panel>
       )}
+
+      <Modal
+        open={Boolean(createdCreds)}
+        onClose={() => {
+          setCreatedCreds(null);
+          navigate('/etps');
+        }}
+        title={`ETP Connection Credentials — ${createdCreds?.id ?? ''}`}
+      >
+        {createdCreds && (
+          <div className="space-y-3 text-xs">
+            <p className="text-slate-600 dark:text-[#A5AEBE]">
+              Copy <span className="mono font-medium">connection_secret</span> now — it is shown{' '}
+              <span className="font-semibold text-amber-600 dark:text-amber-400">once only</span>. Closing or refreshing
+              this page hides it permanently (use Rotate Key to issue a new pair).
+            </p>
+            <Field label="Connection Key (public ID)">
+              <div className="flex items-center gap-2">
+                <Input readOnly value={createdCreds.connection_key} className="mono" />
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(createdCreds.connection_key);
+                    toast.success('Copied connection_key');
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </Field>
+            <Field label="Connection Secret (shown once)">
+              <div className="flex items-center gap-2">
+                <Input readOnly value={createdCreds.connection_secret} className="mono" />
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(createdCreds.connection_secret);
+                    toast.success('Copied connection_secret');
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </Field>
+            <Field label="velda-pack Link Command (replace host:port with your ETP Listener)">
+              <div className="flex items-center gap-2">
+                <Input
+                  readOnly
+                  value={`velda-pack link "velda://${createdCreds.connection_key}:${createdCreds.connection_secret}@${window.location.hostname}:9443/${createdCreds.id}"`}
+                  className="mono"
+                />
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const cmd = `velda-pack link "velda://${createdCreds.connection_key}:${createdCreds.connection_secret}@${window.location.hostname}:9443/${createdCreds.id}"`;
+                    void navigator.clipboard.writeText(cmd);
+                    toast.success('Copied velda-pack link command');
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </Field>
+            <div className="flex justify-end pt-2">
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setCreatedCreds(null);
+                  navigate('/etps');
+                }}
+              >
+                I have copied the secret — Done
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <ConfirmDialog
         open={deleteOpen}

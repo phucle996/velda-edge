@@ -76,12 +76,13 @@ func RegisterResourceRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set
 	etpGrp.GET("/catalog", mw.Perm("etp:read"), func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"items": etp.Catalog, "total": len(etp.Catalog)})
 	})
-	etpGrp.GET("", mw.Perm("etp:read"), listHandler(svc, func(ws syncbranch.WorkingDraft) []etp.ETP { return ws.ETPs }, func(v etp.ETP) bool { return v.Enabled }, etp.Redact))
-	etpGrp.GET("/:id", mw.Perm("etp:read"), getHandler(svc, "etp", func(ws syncbranch.WorkingDraft) []etp.ETP { return ws.ETPs }, func(v etp.ETP) (string, int64) { return v.ID, v.Version }, etp.Redact))
+	etpGrp.GET("", mw.Perm("etp:read"), svc.listETPs())
+	etpGrp.GET("/:id", mw.Perm("etp:read"), svc.getETP())
 	etpGrp.POST("", mw.Perm("etp:write"), svc.saveETP(true))
 	etpGrp.PUT("/:id", mw.Perm("etp:write"), svc.saveETP(false))
 	etpGrp.POST("/:id/rotate-key", mw.Perm("etp:write"), svc.rotateETPKey())
-	etpGrp.DELETE("/:id", mw.Perm("etp:write"), deleteHandler(svc, "etp", func(ws syncbranch.WorkingDraft) []etp.ETP { return ws.ETPs }, func(v etp.ETP) string { return v.ID }, func(id string) *configops.ResourceDeletes { return &configops.ResourceDeletes{ETPs: []string{id}} }))
+	etpGrp.POST("/:id/transfer", mw.Perm("etp:write"), svc.transferETP())
+	etpGrp.DELETE("/:id", mw.Perm("etp:write"), svc.deleteETP())
 }
 
 func (s *Service) loadActorWorkspace(ctx context.Context, actorID string) (syncbranch.WorkingDraft, error) {
@@ -432,6 +433,94 @@ func (s *Service) saveTLS(isCreate bool) gin.HandlerFunc {
 	}
 }
 
+func (s *Service) listETPs() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		limit, offset, enabled, err := parseListParams(c)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		actor := user.ActorFromContext(c)
+		ws, err := s.loadActorWorkspace(c.Request.Context(), actor.ID)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		filtered := make([]etp.ETP, 0, len(ws.ETPs))
+		for _, it := range ws.ETPs {
+			if !etp.CanAccess(actor, it.OwnerID, it.OwnerLevel) {
+				continue
+			}
+			if enabled != nil && it.Enabled != *enabled {
+				continue
+			}
+			filtered = append(filtered, etp.Redact(it))
+		}
+		total := len(filtered)
+		if offset >= total {
+			c.JSON(http.StatusOK, gin.H{"items": []etp.ETP{}, "total": total})
+			return
+		}
+		end := min(offset+limit, total)
+		c.JSON(http.StatusOK, gin.H{"items": filtered[offset:end], "total": total})
+	}
+}
+
+func (s *Service) getETP() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		actor := user.ActorFromContext(c)
+		ws, err := s.loadActorWorkspace(c.Request.Context(), actor.ID)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		id := c.Param("id")
+		for _, it := range ws.ETPs {
+			if it.ID == id {
+				if !etp.CanAccess(actor, it.OwnerID, it.OwnerLevel) {
+					break
+				}
+				c.Header("ETag", `"`+strconv.FormatInt(it.Version, 10)+`"`)
+				c.JSON(http.StatusOK, etp.Redact(it))
+				return
+			}
+		}
+		errx.Write(c, errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id)))
+	}
+}
+
+func (s *Service) deleteETP() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		actor := user.ActorFromContext(c)
+		id := strings.TrimSpace(c.Param("id"))
+		ws, err := s.loadActorWorkspace(c.Request.Context(), actor.ID)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		accessible := false
+		for _, it := range ws.ETPs {
+			if it.ID == id {
+				accessible = etp.CanAccess(actor, it.OwnerID, it.OwnerLevel)
+				break
+			}
+		}
+		if !accessible {
+			errx.Write(c, errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id)))
+			return
+		}
+		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete etp %s", id)), configops.ImportRequest{
+			Deletes: &configops.ResourceDeletes{ETPs: []string{id}},
+		})
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		c.Header("X-Velda-Commit-ID", cmt.ID)
+		c.Status(http.StatusNoContent)
+	}
+}
+
 func (s *Service) saveETP(isCreate bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req etp.UpsertRequest
@@ -448,12 +537,49 @@ func (s *Service) saveETP(isCreate bool) gin.HandlerFunc {
 			return
 		}
 		req.ID = id
+		req.OwnerLevel = nil
 		actor := user.ActorFromContext(c)
 		wsPrev, err := s.loadActorWorkspace(c.Request.Context(), actor.ID)
 		if err != nil {
 			errx.Write(c, err)
 			return
 		}
+		var existing *etp.ETP
+		for i := range wsPrev.ETPs {
+			if wsPrev.ETPs[i].ID == id {
+				existing = &wsPrev.ETPs[i]
+				break
+			}
+		}
+		if isCreate {
+			if existing != nil {
+				errx.Write(c, errx.Conflict("duplicate_etp_id", fmt.Sprintf("etp %q already exists", id), nil))
+				return
+			}
+		} else {
+			if existing == nil || !etp.CanAccess(actor, existing.OwnerID, existing.OwnerLevel) {
+				errx.Write(c, errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id)))
+				return
+			}
+		}
+
+		resolvedOwnerID := actor.ID
+		if isCreate || (strings.TrimSpace(req.OwnerID) != "" && existing != nil && strings.TrimSpace(req.OwnerID) != existing.OwnerID) {
+			oid, olvl, rerr := s.resolveETPOwner(c.Request.Context(), actor, req.OwnerID)
+			if rerr != nil {
+				errx.Write(c, rerr)
+				return
+			}
+			resolvedOwnerID = oid
+			req.OwnerID = oid
+			req.OwnerLevel = &olvl
+		} else if existing != nil {
+			resolvedOwnerID = existing.OwnerID
+			req.OwnerID = existing.OwnerID
+			olvl := existing.OwnerLevel
+			req.OwnerLevel = &olvl
+		}
+
 		var plainConnSecret string
 		if isCreate && strings.TrimSpace(req.ConnectionKey) == "" && strings.TrimSpace(req.ConnectionSecret) == "" {
 			gk, gs, err := secretbox.GenerateETPCredentials()
@@ -482,6 +608,7 @@ func (s *Service) saveETP(isCreate bool) gin.HandlerFunc {
 				"id":                id,
 				"kind":              req.Kind,
 				"security":          req.Security,
+				"owner_id":          resolvedOwnerID,
 				"connection_key":    req.ConnectionKey,
 				"connection_secret": plainConnSecret,
 				"commit_id":         cmt.ID,
@@ -501,6 +628,11 @@ func (s *Service) rotateETPKey() gin.HandlerFunc {
 		}
 		actor := user.ActorFromContext(c)
 		etpRepo := etp.NewRepository(s.repo.store)
+		existing, err := etpRepo.GetByID(c.Request.Context(), id)
+		if err != nil || !etp.CanAccess(actor, existing.OwnerID, existing.OwnerLevel) {
+			errx.Write(c, errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id)))
+			return
+		}
 		newKey, newSecret, err := etpRepo.RotateCredentials(c.Request.Context(), id, s.repo.dpSealer, s.repo.secrets)
 		if err != nil {
 			errx.Write(c, err)
@@ -516,6 +648,51 @@ func (s *Service) rotateETPKey() gin.HandlerFunc {
 			"connection_secret": newSecret,
 			"revision":          rev,
 		})
+	}
+}
+
+func (s *Service) transferETP() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := strings.TrimSpace(c.Param("id"))
+		if id == "" {
+			errx.Write(c, errx.Validation("missing_id", "etp id is required"))
+			return
+		}
+		var req struct {
+			OwnerID string `json:"owner_id"`
+		}
+		if err := errx.DecodeJSON(c, &req); err != nil {
+			errx.Write(c, err)
+			return
+		}
+		targetOwnerID := strings.TrimSpace(req.OwnerID)
+		if targetOwnerID == "" {
+			errx.Write(c, errx.Validation("missing_owner_id", "owner_id is required"))
+			return
+		}
+		ctx := c.Request.Context()
+		actor := user.ActorFromContext(c)
+		etpRepo := etp.NewRepository(s.repo.store)
+		existing, err := etpRepo.GetByID(ctx, id)
+		if err != nil || !etp.CanAccess(actor, existing.OwnerID, existing.OwnerLevel) {
+			errx.Write(c, errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id)))
+			return
+		}
+		newOwnerID, newOwnerLevel, err := s.resolveETPOwner(ctx, actor, targetOwnerID)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		if err := etpRepo.TransferOwnership(ctx, id, newOwnerID, newOwnerLevel); err != nil {
+			errx.Write(c, err)
+			return
+		}
+		updated, err := etpRepo.GetByID(ctx, id)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, etp.Redact(*updated))
 	}
 }
 

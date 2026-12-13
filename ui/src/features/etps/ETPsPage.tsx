@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   ArrowRight,
+  ArrowRightLeft,
   Code2,
   Copy,
   KeyRound,
@@ -15,7 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
-import type { ETP, ListResponse } from '../../api/types';
+import type { ETP, ListResponse, User } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
 import {
@@ -66,17 +67,22 @@ function buildJsonTemplate(kind: string): string {
 export function ETPsPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { can } = useAuth();
+  const { user, can } = useAuth();
   const canWrite = can('etp:write');
   const canCommit = can('changes:commit');
+  const canReadUsers = can('users:read');
 
   const [tab, setTab] = useState<HubTab>('configured');
   const [items, setItems] = useState<ETP[]>([]);
+  const [visibleUsers, setVisibleUsers] = useState<User[]>([]);
   const [search, setSearch] = useState('');
   const [catalogSearch, setCatalogSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | EtpCategory>('all');
   const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ETP | null>(null);
+  const [transferTarget, setTransferTarget] = useState<ETP | null>(null);
+  const [transferOwnerId, setTransferOwnerId] = useState('');
+  const [transferring, setTransferring] = useState(false);
   const [rotatedCreds, setRotatedCreds] = useState<{
     id: string;
     connection_key: string;
@@ -101,7 +107,30 @@ export function ETPsPage() {
 
   useEffect(() => {
     void load();
-  }, []);
+    if (canReadUsers) {
+      apiRequest<ListResponse<User>>('/api/v1/users')
+        .then((res) => setVisibleUsers(res.items ?? []))
+        .catch(() => {});
+    }
+  }, [canReadUsers]);
+
+  const userNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const u of visibleUsers) {
+      m.set(u.id, u.username);
+    }
+    return m;
+  }, [visibleUsers]);
+
+  const transferableUsers = useMemo(() => {
+    return visibleUsers.filter((u) => u.id === user?.id || u.manageable);
+  }, [visibleUsers, user]);
+
+  const ownerLabel = (ownerId?: string) => {
+    if (!ownerId) return 'system';
+    if (user && ownerId === user.id) return `${user.username} (you)`;
+    return userNameById.get(ownerId) ?? `${ownerId.slice(0, 8)}…`;
+  };
 
   const confirmRemove = async () => {
     if (!deleteTarget) return;
@@ -134,6 +163,24 @@ export function ETPsPage() {
     }
   };
 
+  const submitTransfer = async () => {
+    if (!transferTarget || !transferOwnerId) return;
+    setTransferring(true);
+    try {
+      await apiRequest(`/api/v1/etps/${encodeURIComponent(transferTarget.id)}/transfer`, {
+        method: 'POST',
+        body: { owner_id: transferOwnerId },
+      });
+      toast.success(`Transferred ownership of ${transferTarget.id}`);
+      setTransferTarget(null);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to transfer ownership');
+    } finally {
+      setTransferring(false);
+    }
+  };
+
   const commitFromJson = async (message: string) => {
     let parsed: Record<string, unknown>;
     try {
@@ -152,24 +199,30 @@ export function ETPsPage() {
     setJsonSaving(true);
     try {
       const existing = items.find((i) => i.id === id);
+      const msg = message.trim() || `etp: ${existing ? 'update' : 'add'} ${id}`;
+      const headers = { 'X-Commit-Message': msg };
       if (existing) {
         await apiRequest(`/api/v1/etps/${encodeURIComponent(id)}`, {
           method: 'PUT',
           body: parsed,
           etag: `"${existing.version}"`,
+          headers,
         });
+        toast.success(`Committed ETP ${id} ("${msg}")`);
       } else {
-        await apiRequest('/api/v1/etps', { method: 'POST', body: parsed });
-      }
-      if (canCommit) {
-        const msg = message.trim() || `etp: ${existing ? 'update' : 'add'} ${id}`;
-        await apiRequest('/api/v1/changes/commits', {
-          method: 'POST',
-          body: { message: msg, mode: 'merge', payload: { etp: [parsed] } },
-        });
-        toast.success(`Committed ETP ${id} from JSON ("${msg}")`);
-      } else {
-        toast.success(`Saved ETP ${id} from JSON`);
+        const created = await apiRequest<{
+          id?: string;
+          connection_key?: string;
+          connection_secret?: string;
+        }>('/api/v1/etps', { method: 'POST', body: parsed, headers });
+        toast.success(`Committed ETP ${id} ("${msg}")`);
+        if (created?.connection_key && created?.connection_secret) {
+          setRotatedCreds({
+            id: created.id || id,
+            connection_key: created.connection_key,
+            connection_secret: created.connection_secret,
+          });
+        }
       }
       setJsonModalOpen(false);
       window.dispatchEvent(new Event('velda:draft-changed'));
@@ -284,6 +337,7 @@ export function ETPsPage() {
                 { label: 'Transport', sortKey: 'id' },
                 { label: 'Provider', sortKey: 'kind' },
                 'Endpoint',
+                'Owner',
                 { label: 'Security', sortKey: 'security' },
                 'Pool',
                 { label: 'Status', sortKey: 'status' },
@@ -331,6 +385,11 @@ export function ETPsPage() {
                       {summarizeEtpEndpoint(item.kind, item.settings)}
                     </td>
                     <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
+                      <Badge tone={user && item.owner_id === user.id ? 'blue' : 'neutral'}>
+                        {ownerLabel(item.owner_id)}
+                      </Badge>
+                    </td>
+                    <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
                       <Badge
                         tone={
                           item.security === 'mtls'
@@ -376,6 +435,19 @@ export function ETPsPage() {
                           >
                             <KeyRound className="w-3 h-3" />
                           </Button>
+                          {transferableUsers.length > 0 && (
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                setTransferTarget(item);
+                                setTransferOwnerId(item.owner_id || user?.id || transferableUsers[0]?.id || '');
+                              }}
+                              title="Transfer ownership"
+                              aria-label={`Transfer ${item.id}`}
+                            >
+                              <ArrowRightLeft className="w-3 h-3" />
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             onClick={() => navigate(`/etps/${encodeURIComponent(item.id)}`)}
@@ -597,6 +669,44 @@ export function ETPsPage() {
             <div className="flex justify-end pt-2">
               <Button variant="primary" onClick={() => setRotatedCreds(null)}>
                 Done
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(transferTarget)}
+        onClose={() => setTransferTarget(null)}
+        title={`Transfer Ownership — ${transferTarget?.id ?? ''}`}
+        subtitle="Assign this ETP to yourself or a subordinate team member. Peers and superiors remain isolated."
+      >
+        {transferTarget && (
+          <div className="space-y-3.5 text-xs">
+            <Field label="New Owner">
+              <Select
+                value={transferOwnerId}
+                onChange={(e) => setTransferOwnerId(e.target.value)}
+              >
+                {transferableUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.username}
+                    {u.id === user?.id ? ' (you)' : ''}
+                    {u.role ? ` — ${u.role}` : ''}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button onClick={() => setTransferTarget(null)} disabled={transferring}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => void submitTransfer()}
+                disabled={transferring || !transferOwnerId || transferOwnerId === transferTarget.owner_id}
+              >
+                {transferring ? 'Transferring…' : 'Transfer Ownership'}
               </Button>
             </div>
           </div>

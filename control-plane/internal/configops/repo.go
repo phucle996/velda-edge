@@ -142,7 +142,7 @@ func (r *Repository) ExportDiscussions(ctx context.Context) ([]ExportDiscussion,
 	return out, nil
 }
 
-func (r *Repository) ExportRoles(ctx context.Context) ([]ExportRole, error) {
+func (r *Repository) ExportRoles(ctx context.Context, actor user.Actor) ([]ExportRole, error) {
 	rows, err := r.store.Query(ctx, `SELECT id, payload, created_at, updated_at FROM iam_roles`)
 	if err != nil {
 		return nil, errx.Internal("export roles", err)
@@ -159,6 +159,9 @@ func (r *Repository) ExportRoles(ctx context.Context) ([]ExportRole, error) {
 		rec, err := user.OpenRecord[user.RoleRecord](r.secrets, user.TableRoles, id, payload)
 		if err != nil {
 			return nil, errx.Internal("decrypt export role", err)
+		}
+		if !actor.CanManageLevel(rec.Level) {
+			continue
 		}
 		perms := rec.Permissions
 		if perms == nil {
@@ -363,10 +366,14 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 		id := strings.TrimSpace(item.ID)
 		enabled := item.Enabled == nil || *item.Enabled
 		var existingSettings, existingTLS json.RawMessage
-		var existingConnKey, existingConnSecret string
+		var existingConnKey, existingConnSecret, existingOwnerID string
+		var existingOwnerLevel int
+		var hadExisting bool
 		if mode == "merge" {
-			_ = tx.QueryRow(ctx, `SELECT settings_json, tls_json, connection_key, connection_secret FROM etps WHERE id = ?`, id).
-				Scan(db.ScanJSON(&existingSettings), db.ScanJSON(&existingTLS), &existingConnKey, &existingConnSecret)
+			if err := tx.QueryRow(ctx, `SELECT settings_json, tls_json, connection_key, connection_secret, owner_id, owner_level FROM etps WHERE id = ?`, id).
+				Scan(db.ScanJSON(&existingSettings), db.ScanJSON(&existingTLS), &existingConnKey, &existingConnSecret, &existingOwnerID, &existingOwnerLevel); err == nil {
+				hadExisting = true
+			}
 		}
 		aad := secretbox.AADETP(id)
 		sealedSettings, err := secretbox.SealDPJSON(r.dpSealer, r.secrets, item.Settings, existingSettings, secretbox.ETPSecretKeys, aad)
@@ -401,13 +408,23 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 		if err != nil {
 			return errx.Internal("seal etp connection_secret "+id, err)
 		}
+		ownerID := strings.TrimSpace(item.OwnerID)
+		ownerLevel := 0
+		if item.OwnerLevel != nil {
+			ownerLevel = *item.OwnerLevel
+		} else if hadExisting {
+			ownerLevel = existingOwnerLevel
+		}
+		if ownerID == "" && hadExisting {
+			ownerID = existingOwnerID
+		}
 		var tlsArg any
 		if len(sealedTLS) > 0 && string(sealedTLS) != "null" {
 			tlsArg = string(sealedTLS)
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, connection_key, connection_secret, enabled, version, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,1,?)
+			INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, connection_key, connection_secret, owner_id, owner_level, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)
 			ON CONFLICT(id) DO UPDATE SET
 				kind = excluded.kind,
 				security = excluded.security,
@@ -416,10 +433,12 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 				settings_json = excluded.settings_json,
 				connection_key = excluded.connection_key,
 				connection_secret = excluded.connection_secret,
+				owner_id = excluded.owner_id,
+				owner_level = excluded.owner_level,
 				enabled = excluded.enabled,
 				version = etps.version + 1,
 				updated_at = excluded.updated_at
-		`, id, item.Kind, item.Security, string(item.Pool), tlsArg, string(sealedSettings), connKey, sealedConnSecret, enabled, now); err != nil {
+		`, id, item.Kind, item.Security, string(item.Pool), tlsArg, string(sealedSettings), connKey, sealedConnSecret, ownerID, ownerLevel, enabled, now); err != nil {
 			return errx.Internal("upsert etp "+id, err)
 		}
 	}

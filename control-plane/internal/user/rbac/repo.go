@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
@@ -324,6 +325,28 @@ func (r *Repository) DeleteUser(ctx context.Context, id string) error {
 		return errx.Internal("begin delete user", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	ownedRows, err := tx.Query(ctx, `SELECT id FROM etps WHERE owner_id = ? ORDER BY id ASC LIMIT 5`, id)
+	if err != nil {
+		return errx.Internal("check user owned etps", err)
+	}
+	var ownedETPs []string
+	for ownedRows.Next() {
+		var etpID string
+		if scanErr := ownedRows.Scan(&etpID); scanErr != nil {
+			_ = ownedRows.Close()
+			return errx.Internal("scan owned etp", scanErr)
+		}
+		ownedETPs = append(ownedETPs, etpID)
+	}
+	_ = ownedRows.Close()
+	if len(ownedETPs) > 0 {
+		return errx.Conflict(
+			"user_owns_resources",
+			fmt.Sprintf("cannot delete user while they still own ETP resource(s): %s — transfer ownership or delete them first", strings.Join(ownedETPs, ", ")),
+			map[string]any{"etp_ids": ownedETPs},
+		)
+	}
 
 	_, _ = tx.Exec(ctx, `DELETE FROM iam_sessions WHERE user_id = ?`, id)
 	res, err := tx.Exec(ctx, `DELETE FROM iam_users WHERE id = ?`, id)

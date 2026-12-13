@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
+	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
@@ -20,10 +21,15 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
+type UserResolver interface {
+	ResolveUser(ctx context.Context, id string) (*user.User, error)
+}
+
 type Service struct {
-	repo    *Repository
-	syncSvc *syncbranch.Service
-	cfgSvc  *configops.Service
+	repo         *Repository
+	syncSvc      *syncbranch.Service
+	cfgSvc       *configops.Service
+	userResolver UserResolver
 }
 
 func NewService(store *db.Store, syncSvc *syncbranch.Service, cfgSvc *configops.Service) *Service {
@@ -32,6 +38,10 @@ func NewService(store *db.Store, syncSvc *syncbranch.Service, cfgSvc *configops.
 		syncSvc: syncSvc,
 		cfgSvc:  cfgSvc,
 	}
+}
+
+func (s *Service) SetUserResolver(r UserResolver) {
+	s.userResolver = r
 }
 
 func (s *Service) SetSecrets(box *secretbox.Box) {
@@ -97,7 +107,7 @@ func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, m
 	parsed.Mode = mode
 
 	if parsed.Mode == "replace" {
-		for _, p := range []string{"listeners:write", "upstreams:write", "routes:write", "plugins:write", "tls:write", "etp:write"} {
+		for _, p := range []string{"listeners:write", "upstreams:write", "containers:write", "routes:write", "plugins:write", "tls:write", "etp:write"} {
 			if !actor.HasPermission(p) {
 				return nil, errx.Forbidden("forbidden", "missing required permission: "+p)
 			}
@@ -108,6 +118,9 @@ func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, m
 		}
 		if (len(parsed.Upstreams) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Upstreams) > 0)) && !actor.HasPermission("upstreams:write") {
 			return nil, errx.Forbidden("forbidden", "missing required permission: upstreams:write")
+		}
+		if (len(parsed.Containers) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Containers) > 0)) && !actor.HasPermission("containers:write") {
+			return nil, errx.Forbidden("forbidden", "missing required permission: containers:write")
 		}
 		if (len(parsed.Routes) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Routes) > 0)) && !actor.HasPermission("routes:write") {
 			return nil, errx.Forbidden("forbidden", "missing required permission: routes:write")
@@ -123,15 +136,23 @@ func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, m
 		}
 	}
 
+	wsPrev, err := s.loadActorWorkspace(ctx, actor.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateAndNormalizeETPAccess(ctx, actor, wsPrev, &parsed); err != nil {
+		return nil, err
+	}
+
 	canonical, _ := json.Marshal(parsed)
 	sum := sha256.Sum256(canonical)
 	delCount := 0
 	if parsed.Deletes != nil {
-		delCount = len(parsed.Deletes.Listeners) + len(parsed.Deletes.Upstreams) + len(parsed.Deletes.Routes) +
+		delCount = len(parsed.Deletes.Listeners) + len(parsed.Deletes.Upstreams) + len(parsed.Deletes.Containers) + len(parsed.Deletes.Routes) +
 			len(parsed.Deletes.Plugins) + len(parsed.Deletes.TLS) + len(parsed.Deletes.ETPs)
 	}
-	summary := fmt.Sprintf("listeners=%d upstreams=%d routes=%d plugins=%d tls=%d etp=%d",
-		len(parsed.Listeners), len(parsed.Upstreams), len(parsed.Routes),
+	summary := fmt.Sprintf("listeners=%d upstreams=%d containers=%d routes=%d plugins=%d tls=%d etp=%d",
+		len(parsed.Listeners), len(parsed.Upstreams), len(parsed.Containers), len(parsed.Routes),
 		len(parsed.Plugins), len(parsed.TLS), len(parsed.ETPs))
 	if delCount > 0 {
 		summary += fmt.Sprintf(" deletes=%d", delCount)
@@ -143,6 +164,190 @@ func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, m
 	}
 
 	return s.repo.InsertCommit(ctx, errx.NewUUIDv7(), actor.ID, actor.Username, baseRev, mode, message, canonical, hex.EncodeToString(sum[:]), summary)
+}
+
+func (s *Service) resolveETPOwner(ctx context.Context, actor user.Actor, requestedOwnerID string) (string, int, error) {
+	targetID := strings.TrimSpace(requestedOwnerID)
+	if targetID == "" || targetID == actor.ID {
+		return actor.ID, actor.EffectiveLevel(), nil
+	}
+	if s.userResolver == nil {
+		return "", 0, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", targetID))
+	}
+	target, err := s.userResolver.ResolveUser(ctx, targetID)
+	if err != nil || target == nil || !actor.CanManageLevel(target.EffectiveLevel()) {
+		return "", 0, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", targetID))
+	}
+	return target.ID, target.EffectiveLevel(), nil
+}
+
+func (s *Service) validateAndNormalizeETPAccess(ctx context.Context, actor user.Actor, wsPrev syncbranch.WorkingDraft, parsed *configops.ImportRequest) error {
+	prevETPs := make(map[string]etp.ETP, len(wsPrev.ETPs))
+	for _, e := range wsPrev.ETPs {
+		prevETPs[e.ID] = e
+	}
+
+	if parsed.Mode == "replace" {
+		for _, e := range wsPrev.ETPs {
+			if !etp.CanAccess(actor, e.OwnerID, e.OwnerLevel) {
+				return errx.Forbidden("etp_replace_forbidden", "cannot use replace mode while workspace contains ETP resources outside your hierarchy")
+			}
+		}
+	}
+
+	if parsed.Deletes != nil {
+		for _, delID := range parsed.Deletes.ETPs {
+			delID = strings.TrimSpace(delID)
+			if delID == "" {
+				continue
+			}
+			if existing, ok := prevETPs[delID]; ok && !etp.CanAccess(actor, existing.OwnerID, existing.OwnerLevel) {
+				return errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", delID))
+			}
+		}
+	}
+
+	for i := range parsed.ETPs {
+		id := strings.TrimSpace(parsed.ETPs[i].ID)
+		parsed.ETPs[i].OwnerLevel = nil
+		if existing, ok := prevETPs[id]; ok {
+			if !etp.CanAccess(actor, existing.OwnerID, existing.OwnerLevel) {
+				return errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id))
+			}
+			reqOwner := strings.TrimSpace(parsed.ETPs[i].OwnerID)
+			if reqOwner != "" && reqOwner != existing.OwnerID {
+				oid, olvl, err := s.resolveETPOwner(ctx, actor, reqOwner)
+				if err != nil {
+					return err
+				}
+				parsed.ETPs[i].OwnerID = oid
+				parsed.ETPs[i].OwnerLevel = &olvl
+			} else {
+				parsed.ETPs[i].OwnerID = existing.OwnerID
+				olvl := existing.OwnerLevel
+				parsed.ETPs[i].OwnerLevel = &olvl
+			}
+		} else {
+			oid, olvl, err := s.resolveETPOwner(ctx, actor, parsed.ETPs[i].OwnerID)
+			if err != nil {
+				return err
+			}
+			parsed.ETPs[i].OwnerID = oid
+			parsed.ETPs[i].OwnerLevel = &olvl
+		}
+	}
+
+	postETPs := make(map[string]etp.ETP, len(prevETPs)+len(parsed.ETPs))
+	if parsed.Mode != "replace" {
+		for id, e := range prevETPs {
+			postETPs[id] = e
+		}
+		if parsed.Deletes != nil {
+			for _, delID := range parsed.Deletes.ETPs {
+				delete(postETPs, strings.TrimSpace(delID))
+			}
+		}
+	}
+	for _, item := range parsed.ETPs {
+		id := strings.TrimSpace(item.ID)
+		olvl := actor.EffectiveLevel()
+		if item.OwnerLevel != nil {
+			olvl = *item.OwnerLevel
+		}
+		postETPs[id] = etp.ETP{
+			ID:         id,
+			OwnerID:    item.OwnerID,
+			OwnerLevel: olvl,
+		}
+	}
+
+	checkETPRef := func(etpID string) error {
+		etpID = strings.TrimSpace(etpID)
+		if etpID == "" {
+			return nil
+		}
+		e, ok := postETPs[etpID]
+		if !ok || !etp.CanAccess(actor, e.OwnerID, e.OwnerLevel) {
+			return errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", etpID))
+		}
+		return nil
+	}
+
+	for _, ctr := range parsed.Containers {
+		if len(ctr.Config) == 0 {
+			continue
+		}
+		var cfg map[string]any
+		if json.Unmarshal(ctr.Config, &cfg) != nil {
+			continue
+		}
+		if rawETPs, ok := cfg["etps"].([]any); ok {
+			for _, item := range rawETPs {
+				if etpID, ok := item.(string); ok {
+					if err := checkETPRef(etpID); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+
+	for _, rt := range parsed.Routes {
+		if err := checkETPRef(rt.ETPID); err != nil {
+			return err
+		}
+	}
+
+	for _, plg := range parsed.Plugins {
+		for _, etpID := range extractJSONETPRefs(plg.Config) {
+			if err := checkETPRef(etpID); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func extractJSONETPRefs(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var root any
+	if json.Unmarshal(raw, &root) != nil {
+		return nil
+	}
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				switch k {
+				case "etp_id":
+					if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
+						out = append(out, strings.TrimSpace(s))
+					}
+				case "etp_ids", "etps":
+					if arr, ok := val.([]any); ok {
+						for _, item := range arr {
+							if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+								out = append(out, strings.TrimSpace(s))
+							}
+						}
+					}
+				default:
+					walk(val)
+				}
+			}
+		case []any:
+			for _, item := range x {
+				walk(item)
+			}
+		}
+	}
+	walk(root)
+	return out
 }
 
 func (s *Service) handleDraftDiff(c *gin.Context) {

@@ -51,7 +51,7 @@ func (s *Service) SetImportStager(fn ImportStager) {
 	s.importStager = fn
 }
 
-func (s *Service) Export(ctx context.Context, include map[string]bool) (*ExportBundle, error) {
+func (s *Service) Export(ctx context.Context, actor user.Actor, include map[string]bool) (*ExportBundle, error) {
 	if len(include) == 0 {
 		include = map[string]bool{
 			"active_release": true,
@@ -103,9 +103,12 @@ func (s *Service) Export(ctx context.Context, include map[string]bool) (*ExportB
 			bundle.TLS = &v
 		}
 		if include["etp"] {
-			v := make([]etp.ETP, len(draft.ETPs))
-			for i, e := range draft.ETPs {
-				v[i] = etp.Redact(e)
+			v := make([]etp.ETP, 0, len(draft.ETPs))
+			for _, e := range draft.ETPs {
+				if !etp.CanAccess(actor, e.OwnerID, e.OwnerLevel) {
+					continue
+				}
+				v = append(v, etp.Redact(e))
 			}
 			bundle.ETPs = &v
 		}
@@ -162,7 +165,7 @@ func (s *Service) Export(ctx context.Context, include map[string]bool) (*ExportB
 		bundle.Discussions = &discussions
 	}
 	if include["roles"] {
-		roles, err := s.repo.ExportRoles(ctx)
+		roles, err := s.repo.ExportRoles(ctx, actor)
 		if err != nil {
 			return nil, err
 		}

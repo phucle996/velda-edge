@@ -20,6 +20,10 @@ func NewService(repo *Repository, invalidator user.Invalidator) *Service {
 	}
 }
 
+func (s *Service) ResolveUser(ctx context.Context, id string) (*user.User, error) {
+	return s.repo.GetUser(ctx, id)
+}
+
 func (s *Service) ListUsers(ctx context.Context, actor user.Actor) ([]user.User, error) {
 	items, err := s.repo.ListUsers(ctx)
 	if err != nil {
@@ -27,7 +31,7 @@ func (s *Service) ListUsers(ctx context.Context, actor user.Actor) ([]user.User,
 	}
 	visible := make([]user.User, 0, len(items))
 	for _, u := range items {
-		if actor.CanViewLevel(u.EffectiveLevel()) {
+		if actor.ID == u.ID || actor.CanManageLevel(u.EffectiveLevel()) {
 			u.Manageable = actor.ID != u.ID && actor.CanManageLevel(u.EffectiveLevel())
 			visible = append(visible, u)
 		}
@@ -47,7 +51,7 @@ func (s *Service) CreateUser(ctx context.Context, actor user.Actor, username, pa
 			return nil, err
 		}
 		if !actor.CanManageLevel(ro.Level) {
-			return nil, errx.Forbidden("forbidden", "insufficient permissions")
+			return nil, errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", roleName))
 		}
 		for _, p := range ro.Permissions {
 			if !actor.HasPermission(p) {
@@ -71,7 +75,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor user.Actor, targetID str
 		return nil, err
 	}
 	if !actor.CanManageLevel(target.EffectiveLevel()) {
-		return nil, errx.Forbidden("forbidden", "insufficient permissions")
+		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", targetID))
 	}
 	wantsAccountUpdate := enabled != nil || (password != nil && *password != "") || mustChange != nil
 	if wantsAccountUpdate && !actor.HasPermission("users:update") {
@@ -90,7 +94,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor user.Actor, targetID str
 				return nil, err
 			}
 			if !actor.CanManageLevel(ro.Level) {
-				return nil, errx.Forbidden("forbidden", "insufficient permissions")
+				return nil, errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", *roleName))
 			}
 			for _, p := range ro.Permissions {
 				if !actor.HasPermission(p) {
@@ -130,7 +134,7 @@ func (s *Service) DeleteUser(ctx context.Context, actor user.Actor, targetID str
 		return err
 	}
 	if !actor.CanManageLevel(target.EffectiveLevel()) {
-		return errx.Forbidden("forbidden", "insufficient permissions")
+		return errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", targetID))
 	}
 	if err := s.repo.DeleteUser(ctx, targetID); err != nil {
 		return err
@@ -147,7 +151,7 @@ func (s *Service) ResetUserPassword(ctx context.Context, actor user.Actor, targe
 		return nil, err
 	}
 	if !actor.CanManageLevel(target.EffectiveLevel()) {
-		return nil, errx.Forbidden("forbidden", "insufficient permissions")
+		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", targetID))
 	}
 	hash, err := user.HashPassword(password)
 	if err != nil {
@@ -169,7 +173,7 @@ func (s *Service) ResetUser2FA(ctx context.Context, actor user.Actor, targetID s
 		return err
 	}
 	if !actor.CanManageLevel(target.EffectiveLevel()) {
-		return errx.Forbidden("forbidden", "insufficient permissions")
+		return errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", targetID))
 	}
 	if err := s.repo.DisableUserTOTP(ctx, targetID); err != nil {
 		return err
@@ -187,16 +191,14 @@ func (s *Service) ListRoles(ctx context.Context, actor user.Actor) ([]user.Role,
 	}
 	visible := make([]user.Role, 0, len(items))
 	for _, r := range items {
-		if !actor.CanViewLevel(r.Level) {
+		if !actor.CanManageLevel(r.Level) {
 			continue
 		}
-		assignable := actor.CanManageLevel(r.Level)
-		if assignable {
-			for _, p := range r.Permissions {
-				if !actor.HasPermission(p) {
-					assignable = false
-					break
-				}
+		assignable := true
+		for _, p := range r.Permissions {
+			if !actor.HasPermission(p) {
+				assignable = false
+				break
 			}
 		}
 		r.Assignable = assignable
@@ -212,7 +214,7 @@ func (s *Service) GetRole(ctx context.Context, actor user.Actor, id string) (*us
 		return nil, err
 	}
 	if !actor.CanManageLevel(ro.Level) {
-		return nil, errx.Forbidden("forbidden", "insufficient permissions")
+		return nil, errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
 	}
 	for _, p := range ro.Permissions {
 		if !actor.HasPermission(p) {
@@ -259,7 +261,7 @@ func (s *Service) UpdateRole(ctx context.Context, actor user.Actor, id, name, de
 		return nil, err
 	}
 	if !actor.CanManageLevel(existing.Level) {
-		return nil, errx.Forbidden("forbidden", "insufficient permissions")
+		return nil, errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
 	}
 	for _, p := range existing.Permissions {
 		if !actor.HasPermission(p) {
@@ -288,7 +290,7 @@ func (s *Service) DeleteRole(ctx context.Context, actor user.Actor, id string) e
 		return err
 	}
 	if !actor.CanManageLevel(existing.Level) {
-		return errx.Forbidden("forbidden", "insufficient permissions")
+		return errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
 	}
 	for _, p := range existing.Permissions {
 		if !actor.HasPermission(p) {

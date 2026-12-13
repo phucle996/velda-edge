@@ -5,7 +5,19 @@ import (
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
+
+func CanAccess(actor user.Actor, ownerID string, ownerLevel int) bool {
+	eff := actor.EffectiveLevel()
+	if eff == user.RootLevel {
+		return true
+	}
+	if eff < ownerLevel {
+		return true
+	}
+	return ownerID != "" && actor.ID == ownerID && eff <= ownerLevel
+}
 
 func Redact(item ETP) ETP {
 	if len(item.TLS) > 0 {
@@ -29,6 +41,8 @@ type ETP struct {
 	Settings          json.RawMessage `json:"settings"`
 	ConnectionKey     string          `json:"connection_key,omitempty"`
 	ConnectionSecret  string          `json:"connection_secret,omitempty"`
+	OwnerID           string          `json:"owner_id,omitempty"`
+	OwnerLevel        int             `json:"-"`
 	EdgeWrappedSecret string          `json:"-"`
 	SealedPayload     string          `json:"-"`
 	Enabled           bool            `json:"enabled"`
@@ -46,5 +60,7 @@ type UpsertRequest struct {
 	Settings         json.RawMessage `json:"settings"`
 	ConnectionKey    string          `json:"connection_key,omitempty"`
 	ConnectionSecret string          `json:"connection_secret,omitempty"`
+	OwnerID          string          `json:"owner_id,omitempty"`
+	OwnerLevel       *int            `json:"owner_level,omitempty"`
 	Enabled          *bool           `json:"enabled,omitempty"`
 }

@@ -132,6 +132,7 @@ func main() {
 	changeSvc := changeops.NewService(store, syncSvc, configSvc)
 	changeSvc.SetSecrets(secrets)
 	changeSvc.SetDPSealer(dpSealer)
+	changeSvc.SetUserResolver(rbacSvc)
 	configSvc.SetImportStager(changeSvc.StageImportCommit)
 
 	obsSvc := obs.NewService(store, secrets)

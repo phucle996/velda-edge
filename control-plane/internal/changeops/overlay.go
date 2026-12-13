@@ -368,7 +368,8 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 		ver := int64(1)
 		createdAt := now
 		var existingTLS, existingSettings json.RawMessage
-		var existingConnKey, existingConnSecret string
+		var existingConnKey, existingConnSecret, existingOwnerID string
+		var existingOwnerLevel int
 		if existed {
 			ver = prev.Version + 1
 			createdAt = prev.CreatedAt
@@ -376,6 +377,8 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			existingSettings = prev.Settings
 			existingConnKey = prev.ConnectionKey
 			existingConnSecret = prev.ConnectionSecret
+			existingOwnerID = prev.OwnerID
+			existingOwnerLevel = prev.OwnerLevel
 		}
 		aad := secretbox.AADETP(id)
 		tlsRaw, err := secretbox.SealDPJSON(dpSealer, secrets, item.TLS, existingTLS, secretbox.TLSSecretKeys, aad)
@@ -394,6 +397,14 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 		if err != nil {
 			return syncbranch.WorkingDraft{}, err
 		}
+		ownerID := strings.TrimSpace(item.OwnerID)
+		ownerLevel := existingOwnerLevel
+		if ownerID == "" {
+			ownerID = existingOwnerID
+		}
+		if item.OwnerLevel != nil {
+			ownerLevel = *item.OwnerLevel
+		}
 		enabled := item.Enabled == nil || *item.Enabled
 		etpMap[id] = etp.ETP{
 			ID:               id,
@@ -404,6 +415,8 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			Settings:         settingsRaw,
 			ConnectionKey:    connKey,
 			ConnectionSecret: connSecret,
+			OwnerID:          ownerID,
+			OwnerLevel:       ownerLevel,
 			Enabled:          enabled,
 			Version:          ver,
 			CreatedAt:        createdAt,

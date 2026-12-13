@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
+	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 type Service struct {
@@ -172,7 +174,7 @@ func (s *Service) MarkApplied(ctx context.Context, userID string, messageID int6
 	return nil
 }
 
-func (s *Service) Chat(ctx context.Context, userID string, cleanMsgs []ChatMessage, includeDraft, autoFix bool, currentPath string) (*ChatResponse, error) {
+func (s *Service) Chat(ctx context.Context, actor user.Actor, userID string, cleanMsgs []ChatMessage, includeDraft, autoFix bool, currentPath string) (*ChatResponse, error) {
 	cfg, plainKey, err := s.resolveRuntime(ctx)
 	if err != nil {
 		return nil, err
@@ -184,6 +186,13 @@ func (s *Service) Chat(ctx context.Context, userID string, cleanMsgs []ChatMessa
 	var draft *syncbranch.WorkingDraft
 	if includeDraft && s.syncSvc != nil {
 		if d, err := s.syncSvc.ReadWorkingDraft(ctx); err == nil {
+			visibleETPs := make([]etp.ETP, 0, len(d.ETPs))
+			for _, e := range d.ETPs {
+				if etp.CanAccess(actor, e.OwnerID, e.OwnerLevel) {
+					visibleETPs = append(visibleETPs, e)
+				}
+			}
+			d.ETPs = visibleETPs
 			draft = &d
 		}
 	}

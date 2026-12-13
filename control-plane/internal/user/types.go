@@ -130,10 +130,6 @@ func (a Actor) EffectiveLevel() int {
 	return *a.RoleLevel
 }
 
-func (a Actor) CanViewLevel(targetLevel int) bool {
-	return targetLevel >= a.EffectiveLevel()
-}
-
 func (a Actor) CanManageLevel(targetLevel int) bool {
 	return targetLevel > a.EffectiveLevel()
 }

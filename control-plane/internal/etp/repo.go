@@ -31,7 +31,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 	args = append(args, limit, offset)
 	rows, err := r.store.Query(ctx, `
 		SELECT id, kind, security, pool_json, tls_json, settings_json,
-		       connection_key, connection_secret, enabled, version, created_at, updated_at,
+		       connection_key, connection_secret, owner_id, owner_level, enabled, version, created_at, updated_at,
 		       COUNT(*) OVER() AS total_count
 		FROM etps`+where+`
 		ORDER BY id ASC
@@ -49,7 +49,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		var poolRaw, tlsRaw, setRaw json.RawMessage
 		if err := rows.Scan(
 			&e.ID, &e.Kind, &e.Security, db.ScanJSON(&poolRaw), db.ScanJSON(&tlsRaw), db.ScanJSON(&setRaw),
-			&e.ConnectionKey, &e.ConnectionSecret, &e.Enabled, &e.Version,
+			&e.ConnectionKey, &e.ConnectionSecret, &e.OwnerID, &e.OwnerLevel, &e.Enabled, &e.Version,
 			db.ScanTime(&e.CreatedAt), db.ScanTime(&e.UpdatedAt), &total,
 		); err != nil {
 			return nil, 0, errx.Internal("scan etp", err)
@@ -64,6 +64,37 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 	return out, total, nil
 }
 
+func (r *Repository) GetByID(ctx context.Context, id string) (*ETP, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, errx.NotFound("etp_not_found", "etp not found")
+	}
+	var e ETP
+	var poolRaw, tlsRaw, setRaw json.RawMessage
+	err := r.store.QueryRow(ctx, `
+		SELECT id, kind, security, pool_json, tls_json, settings_json,
+		       connection_key, connection_secret, owner_id, owner_level, enabled, version, created_at, updated_at
+		FROM etps
+		WHERE id = ?
+	`, id).Scan(
+		&e.ID, &e.Kind, &e.Security, db.ScanJSON(&poolRaw), db.ScanJSON(&tlsRaw), db.ScanJSON(&setRaw),
+		&e.ConnectionKey, &e.ConnectionSecret, &e.OwnerID, &e.OwnerLevel, &e.Enabled, &e.Version,
+		db.ScanTime(&e.CreatedAt), db.ScanTime(&e.UpdatedAt),
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errx.NotFound("etp_not_found", "etp "+id+" not found")
+	}
+	if err != nil {
+		return nil, errx.Internal("get etp by id", err)
+	}
+	e.Pool = poolRaw
+	if len(tlsRaw) > 0 {
+		e.TLS = tlsRaw
+	}
+	e.Settings = setRaw
+	return &e, nil
+}
+
 func (r *Repository) GetByConnectionKey(ctx context.Context, connectionKey string) (*ETP, error) {
 	key := strings.TrimSpace(connectionKey)
 	if key == "" {
@@ -73,12 +104,12 @@ func (r *Repository) GetByConnectionKey(ctx context.Context, connectionKey strin
 	var poolRaw, tlsRaw, setRaw json.RawMessage
 	err := r.store.QueryRow(ctx, `
 		SELECT id, kind, security, pool_json, tls_json, settings_json,
-		       connection_key, connection_secret, enabled, version, created_at, updated_at
+		       connection_key, connection_secret, owner_id, owner_level, enabled, version, created_at, updated_at
 		FROM etps
 		WHERE connection_key = ?
 	`, key).Scan(
 		&e.ID, &e.Kind, &e.Security, db.ScanJSON(&poolRaw), db.ScanJSON(&tlsRaw), db.ScanJSON(&setRaw),
-		&e.ConnectionKey, &e.ConnectionSecret, &e.Enabled, &e.Version,
+		&e.ConnectionKey, &e.ConnectionSecret, &e.OwnerID, &e.OwnerLevel, &e.Enabled, &e.Version,
 		db.ScanTime(&e.CreatedAt), db.ScanTime(&e.UpdatedAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -136,7 +167,21 @@ func (r *Repository) RotateCredentials(ctx context.Context, id string, dpSealer 
 		return "", "", errx.Internal("rotate etp credentials", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return "", "", errx.NotFound("etp", id)
+		return "", "", errx.NotFound("etp_not_found", "etp "+id+" not found")
 	}
 	return newKey, newSecret, nil
+}
+
+func (r *Repository) TransferOwnership(ctx context.Context, id, newOwnerID string, newOwnerLevel int) error {
+	res, err := r.store.Exec(ctx, `
+		UPDATE etps SET owner_id = ?, owner_level = ?, version = version + 1, updated_at = ?
+		WHERE id = ?
+	`, strings.TrimSpace(newOwnerID), newOwnerLevel, r.store.NowArg(), strings.TrimSpace(id))
+	if err != nil {
+		return errx.Internal("transfer etp ownership", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errx.NotFound("etp_not_found", "etp "+id+" not found")
+	}
+	return nil
 }

@@ -57,7 +57,7 @@ func (h *Handler) Export(c *gin.Context) {
 			return
 		}
 	}
-	bundle, err := h.svc.Export(c.Request.Context(), include)
+	bundle, err := h.svc.Export(c.Request.Context(), user.ActorFromContext(c), include)
 	if err != nil {
 		errx.Write(c, err)
 		return

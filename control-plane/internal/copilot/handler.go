@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 type Handler struct {
@@ -200,7 +201,7 @@ func (h *Handler) Chat(c *gin.Context) {
 		}
 	}
 
-	res, err := h.svc.Chat(c.Request.Context(), uid, cleanMsgs, includeDraft, autoFix, req.CurrentPath)
+	res, err := h.svc.Chat(c.Request.Context(), user.ActorFromContext(c), uid, cleanMsgs, includeDraft, autoFix, req.CurrentPath)
 	if err != nil {
 		errx.Write(c, err)
 		return

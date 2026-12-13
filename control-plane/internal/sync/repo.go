@@ -497,6 +497,22 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 			return errx.Internal("insert rollback release", err)
 		}
 
+		type etpOwner struct {
+			id    string
+			level int
+		}
+		prevETPOwners := map[string]etpOwner{}
+		if ownerRows, qErr := tx.Query(ctx, `SELECT id, owner_id, owner_level FROM etps`); qErr == nil {
+			for ownerRows.Next() {
+				var eid, oid string
+				var olvl int
+				if ownerRows.Scan(&eid, &oid, &olvl) == nil {
+					prevETPOwners[eid] = etpOwner{id: oid, level: olvl}
+				}
+			}
+			_ = ownerRows.Close()
+		}
+
 		for _, tbl := range []string{"routes", "plugins", "containers", "etps", "tls_profiles", "upstreams", "listeners"} {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+tbl); err != nil {
 				return errx.Internal("clear "+tbl+" during rollback", err)
@@ -722,10 +738,11 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 				if strings.TrimSpace(poolStr) == "" || strings.TrimSpace(poolStr) == "null" {
 					poolStr = `{"prewarm":0,"connect_timeout_ms":2000,"idle_timeout_ms":60000}`
 				}
+				owner := prevETPOwners[item.ID]
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, connection_key, connection_secret, enabled, version)
-					VALUES (?,?,?,?,?,?,?,?,TRUE,1)
-				`, item.ID, item.Kind, item.Security, poolStr, tlsArg, string(sealedSettings), connKey, sealedConnSecret); err != nil {
+					INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, connection_key, connection_secret, owner_id, owner_level, enabled, version)
+					VALUES (?,?,?,?,?,?,?,?,?,?,TRUE,1)
+				`, item.ID, item.Kind, item.Security, poolStr, tlsArg, string(sealedSettings), connKey, sealedConnSecret, owner.id, owner.level); err != nil {
 					return errx.Internal("restore etp "+item.ID, err)
 				}
 			}

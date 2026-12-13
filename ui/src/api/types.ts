@@ -260,6 +260,7 @@ export interface ETP {
   tls?: Record<string, unknown> | null;
   settings: Record<string, unknown>;
   connection_key?: string;
+  owner_id?: string;
   enabled: boolean;
   version: number;
   created_at: string;
