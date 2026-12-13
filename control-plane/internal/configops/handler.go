@@ -31,6 +31,7 @@ func (h *Handler) Export(c *gin.Context) {
 			"active_release": true,
 			"listeners":      true,
 			"upstreams":      true,
+			"containers":     true,
 			"tls":            true,
 			"etp":            true,
 			"plugins":        true,
@@ -44,7 +45,7 @@ func (h *Handler) Export(c *gin.Context) {
 				continue
 			}
 			switch k {
-			case "listeners", "upstreams", "tls", "etp", "plugins", "routes",
+			case "listeners", "upstreams", "containers", "tls", "etp", "plugins", "routes",
 				"active_release", "releases", "commits", "prs", "discussions", "roles", "obs_connections":
 				include[k] = true
 			default:

@@ -155,7 +155,7 @@ const fr = {
     },
     plugins: {
       title: 'Plugins',
-      subtitle: '32 plugins intégrés sur les phases pre_route, pre_upstream, post_response et background',
+      subtitle: '34 plugins intégrés sur les phases pre_route, pre_upstream, post_response et background',
       newBtn: 'Nouveau Plugin',
     },
     etps: {

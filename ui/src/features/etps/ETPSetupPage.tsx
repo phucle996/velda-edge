@@ -11,7 +11,7 @@ import {
   Sliders,
   Trash2,
 } from 'lucide-react';
-import { apiRequest } from '../../api/client';
+import { apiRequest, copyToClipboard } from '../../api/client';
 import type { ETP, EtpSecurityMode, ListResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
@@ -294,6 +294,7 @@ export function ETPSetupPage() {
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [pool, setPool] = useState<PoolFormState>({ ...DEFAULT_ETP_POOL });
   const [tls, setTls] = useState<TlsFormState>({ ...DEFAULT_TLS_FORM });
+  const [enabled, setEnabled] = useState(true);
   const [rawJsonDraft, setRawJsonDraft] = useState('');
 
   const spec: EtpProviderSpec | undefined = useMemo(() => findEtpProvider(kind), [kind]);
@@ -320,6 +321,7 @@ export function ETPSetupPage() {
           setSettings(hydrateSettingsForKind(found.kind, found.settings));
           setPool(hydratePool(found.pool));
           setTls(hydrateTls(found.tls));
+          setEnabled(found.enabled);
         })
         .catch((err) => {
           toast.error(err instanceof Error ? err.message : 'Failed to load ETP');
@@ -342,6 +344,7 @@ export function ETPSetupPage() {
     setSettings({ ...foundSpec.defaultSettings });
     setPool({ ...DEFAULT_ETP_POOL });
     setTls({ ...DEFAULT_TLS_FORM });
+    setEnabled(true);
   }, [idParam, kindParam, navigate]);
 
   const compiledPayload = useMemo(() => {
@@ -360,9 +363,9 @@ export function ETPSetupPage() {
       },
       tls: buildTlsPayload(security, tls),
       settings: cleanedSettings,
-      enabled: true,
+      enabled,
     };
-  }, [id, kind, security, pool, tls, settings, spec]);
+  }, [id, kind, security, pool, tls, settings, enabled, spec]);
 
   // Sync Raw JSON editor whenever entering the JSON tab
   useEffect(() => {
@@ -394,6 +397,9 @@ export function ETPSetupPage() {
       if (parsed.settings && typeof parsed.settings === 'object') {
         setSettings(hydrateSettingsForKind(kind, parsed.settings as Record<string, unknown>));
       }
+      if (typeof parsed.enabled === 'boolean') {
+        setEnabled(parsed.enabled);
+      }
       toast.success('Applied JSON changes to form');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Invalid JSON');
@@ -409,7 +415,7 @@ export function ETPSetupPage() {
           ...parsed,
           id: editing ? editing.id : String(parsed.id ?? '').trim(),
           kind: editing ? editing.kind : String(parsed.kind ?? kind).trim(),
-          enabled: true,
+          enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : enabled,
         };
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'Invalid JSON payload');
@@ -645,6 +651,10 @@ export function ETPSetupPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-[#C7CDD6] mr-1 cursor-pointer">
+            <Switch checked={enabled} onChange={setEnabled} disabled={!canWrite} label="ETP enabled" />
+            <span>Enabled</span>
+          </label>
           {editing && canWrite && (
             <Button variant="danger" onClick={() => setDeleteOpen(true)} disabled={saving}>
               <Trash2 className="w-3.5 h-3.5" /> Delete
@@ -918,9 +928,10 @@ export function ETPSetupPage() {
                 <Input readOnly value={createdCreds.connection_key} className="mono" />
                 <Button
                   size="sm"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(createdCreds.connection_key);
-                    toast.success('Copied connection_key');
+                  onClick={async () => {
+                    const ok = await copyToClipboard(createdCreds.connection_key);
+                    if (ok) toast.success('Copied connection_key');
+                    else toast.error('Copy failed — select and copy manually');
                   }}
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -932,9 +943,10 @@ export function ETPSetupPage() {
                 <Input readOnly value={createdCreds.connection_secret} className="mono" />
                 <Button
                   size="sm"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(createdCreds.connection_secret);
-                    toast.success('Copied connection_secret');
+                  onClick={async () => {
+                    const ok = await copyToClipboard(createdCreds.connection_secret);
+                    if (ok) toast.success('Copied connection_secret');
+                    else toast.error('Copy failed — select and copy manually');
                   }}
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -950,10 +962,11 @@ export function ETPSetupPage() {
                 />
                 <Button
                   size="sm"
-                  onClick={() => {
+                  onClick={async () => {
                     const cmd = `velda-pack link "velda://${createdCreds.connection_key}:${createdCreds.connection_secret}@${window.location.hostname}:9443/${createdCreds.id}"`;
-                    void navigator.clipboard.writeText(cmd);
-                    toast.success('Copied velda-pack link command');
+                    const ok = await copyToClipboard(cmd);
+                    if (ok) toast.success('Copied velda-pack link command');
+                    else toast.error('Copy failed — select and copy manually');
                   }}
                 >
                   <Copy className="w-3.5 h-3.5" />

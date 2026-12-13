@@ -62,11 +62,13 @@ export function ChangesPage() {
   const canCommit = can('changes:commit');
   const canCreatePR = can('changes:pr:create');
   const canComment = can('changes:pr:comment');
+  const isAdmin = user?.role === 'admin';
+  const canManageCommit = (c: ChangeCommit) => isAdmin || c.author_id === user?.id;
 
   const [tab, setTab] = useState<'prs' | 'commits' | 'discussions'>('prs');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [commitScope, setCommitScope] = useState<'unmerged' | 'all'>('unmerged');
-  const [commitOwner, setCommitOwner] = useState<'all' | 'mine'>('all');
+  const [commitOwner, setCommitOwner] = useState<'all' | 'mine'>(isAdmin ? 'all' : 'mine');
 
   const [prs, setPRs] = useState<ChangeRequest[]>([]);
   const [commits, setCommits] = useState<ChangeCommit[]>([]);
@@ -184,6 +186,7 @@ export function ChangesPage() {
           {
             listeners: exp.listeners ?? [],
             upstreams: exp.upstreams ?? [],
+            containers: exp.containers ?? [],
             tls: exp.tls ?? [],
             etp: exp.etp ?? [],
             plugins: exp.plugins ?? [],
@@ -268,7 +271,10 @@ export function ChangesPage() {
     );
   };
 
-  const selectableCommits = useMemo(() => commits.filter((c) => !c.merged_pr_id), [commits]);
+  const selectableCommits = useMemo(
+    () => commits.filter((c) => !c.merged_pr_id && (isAdmin || c.author_id === user?.id)),
+    [commits, isAdmin, user?.id],
+  );
   const allCommitsSelected =
     selectableCommits.length > 0 && selectableCommits.every((c) => selectedCommitIds.includes(c.id));
 
@@ -577,17 +583,19 @@ export function ChangesPage() {
                 created: (c) => Date.parse(c.created_at),
               }).map((c) => {
                 const isMerged = Boolean(c.merged_pr_id);
+                const ownCommit = canManageCommit(c);
+                const selectable = !isMerged && ownCommit;
                 const checked = selectedCommitIds.includes(c.id);
                 return (
                   <tr
                     key={c.id}
                     onClick={() => {
-                      if (!isMerged) toggleCommitSelection(c.id);
+                      if (selectable) toggleCommitSelection(c.id);
                     }}
                     className={
                       checked
                         ? 'bg-[#FF780A]/8 hover:bg-[#FF780A]/12 cursor-pointer'
-                        : isMerged
+                        : !selectable
                           ? 'opacity-75 hover:bg-slate-50 dark:hover:bg-[#22252B]/40'
                           : 'hover:bg-slate-50 dark:hover:bg-[#22252B]/60 cursor-pointer'
                     }
@@ -596,9 +604,12 @@ export function ChangesPage() {
                       <input
                         type="checkbox"
                         aria-label={`Select commit ${c.id}`}
-                        disabled={isMerged}
+                        disabled={!selectable}
+                        title={!ownCommit ? 'Only the commit author or an admin can bundle this commit' : undefined}
                         checked={checked}
-                        onChange={() => toggleCommitSelection(c.id)}
+                        onChange={() => {
+                          if (selectable) toggleCommitSelection(c.id);
+                        }}
                       />
                     </td>
                     <td className="py-2.5 px-3">
@@ -625,8 +636,14 @@ export function ChangesPage() {
                       <Button size="sm" onClick={() => void openInspectCommit(c)}>
                         <FileDiff className="w-3.5 h-3.5" /> Diff
                       </Button>
-                      {!isMerged && canCommit && (
-                        <Button size="sm" variant="danger" onClick={() => setDeleteCommitTarget(c)}>
+                      {!isMerged && canCommit && ownCommit && (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          title="Discard staged commit"
+                          aria-label={`Delete commit ${c.id}`}
+                          onClick={() => setDeleteCommitTarget(c)}
+                        >
                           <Trash2 className="w-3.5 h-3.5" />
                         </Button>
                       )}
@@ -820,7 +837,7 @@ export function ChangesPage() {
         }
         width="max-w-3xl"
         footer={
-          inspectCommit && !inspectCommit.merged_pr_id && canCreatePR ? (
+          inspectCommit && !inspectCommit.merged_pr_id && canCreatePR && canManageCommit(inspectCommit) ? (
             <Button variant="primary" onClick={() => goToNewPR([inspectCommit.id])}>
               <GitPullRequest className="w-3.5 h-3.5" /> Open PR with This Commit
             </Button>

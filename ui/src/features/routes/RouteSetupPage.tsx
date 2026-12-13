@@ -125,8 +125,14 @@ export function RouteSetupPage() {
       try {
         const [rRes, lRes, uRes, cRes, eRes, pRes] = await Promise.all([
           apiRequest<ListResponse<Route>>('/api/v1/routes?limit=500'),
-          apiRequest<ListResponse<Listener>>('/api/v1/listeners?limit=500'),
-          apiRequest<ListResponse<Upstream>>('/api/v1/upstreams?limit=500'),
+          apiRequest<ListResponse<Listener>>('/api/v1/listeners?limit=500').catch(() => ({
+            items: [] as Listener[],
+            total: 0,
+          })),
+          apiRequest<ListResponse<Upstream>>('/api/v1/upstreams?limit=500').catch(() => ({
+            items: [] as Upstream[],
+            total: 0,
+          })),
           apiRequest<ListResponse<Container>>('/api/v1/containers?limit=500').catch(() => ({
             items: [] as Container[],
             total: 0,
@@ -135,7 +141,10 @@ export function RouteSetupPage() {
             items: [] as ETP[],
             total: 0,
           })),
-          apiRequest<ListResponse<Plugin>>('/api/v1/plugins?limit=500'),
+          apiRequest<ListResponse<Plugin>>('/api/v1/plugins?limit=500').catch(() => ({
+            items: [] as Plugin[],
+            total: 0,
+          })),
         ]);
         if (!active) return;
 
@@ -373,7 +382,7 @@ export function RouteSetupPage() {
 
   const pathVal = form.pathValue.trim();
   const matchPreview =
-    proto === 'tcp' || proto === 'udp'
+    proto === 'tcp' || proto === 'udp' || proto === 'etp'
       ? `DIRECT ${proto.toUpperCase()}`
       : proto === 'grpc'
         ? [
@@ -755,10 +764,14 @@ export function RouteSetupPage() {
                 </Panel>
               )}
 
-              {(proto === 'tcp' || proto === 'udp') && (
+              {(proto === 'tcp' || proto === 'udp' || proto === 'etp') && (
                 <Panel
-                  title={`Raw ${proto.toUpperCase()} Forwarding`}
-                  subtitle={`Direct L4 ${proto.toUpperCase()} forwarding for all traffic on ${selectedListener?.address ?? 'this listener'}.`}
+                  title={proto === 'etp' ? 'L4 ETP Forwarding' : `Raw ${proto.toUpperCase()} Forwarding`}
+                  subtitle={
+                    proto === 'etp'
+                      ? `Direct L4 ETP tunnel exposure on ${selectedListener?.address ?? 'this listener'}.`
+                      : `Direct L4 ${proto.toUpperCase()} forwarding for all traffic on ${selectedListener?.address ?? 'this listener'}.`
+                  }
                 >
                   {proto === 'udp' ? (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

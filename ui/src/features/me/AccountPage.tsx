@@ -992,14 +992,22 @@ export function AccountPage() {
 
       {tab === 'oauth2' && (
         <Panel
-          title="Linked OAuth2 / OIDC Accounts"
-          subtitle="Connect an external identity provider to sign in directly to this provisioned account without creating new users."
+          title={t('pages.account.oauthTitle', { defaultValue: 'Linked OAuth2 / OIDC Accounts' })}
+          subtitle={t('pages.account.oauthSubtitle', {
+            defaultValue:
+              'Connect an external identity provider to sign in directly to this provisioned account without creating new users.',
+          })}
         >
           {oidcProviders.length === 0 ? (
             <EmptyState
               icon={<Globe className="w-5 h-5" />}
-              title="No OAuth2 / OIDC providers configured"
-              description="Ask an administrator to configure an OIDC provider (Keycloak, Google, GitHub, Authentik) under Users & Access -> OIDC Providers."
+              title={t('pages.account.oauthEmptyTitle', {
+                defaultValue: 'No OAuth2 / OIDC providers configured',
+              })}
+              description={t('pages.account.oauthEmptyDesc', {
+                defaultValue:
+                  'Ask an administrator to configure an OIDC provider (Keycloak, Google, GitHub, Authentik) under Users & Access -> OIDC Providers.',
+              })}
             />
           ) : (
             <div className="space-y-3">

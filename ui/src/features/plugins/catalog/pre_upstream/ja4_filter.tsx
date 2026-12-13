@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { copyToClipboard } from '../../../../api/client';
 import { toast } from 'sonner';
 import { Calculator, ChevronDown, ChevronRight, Copy, Plus, X } from 'lucide-react';
 import { Badge, Button, Field, Input, Select } from '../../../../components/ui';
@@ -414,7 +415,7 @@ function Ja4FilterForm({ config, onChange }: PluginFormProps) {
                     size="sm"
                     variant="secondary"
                     onClick={() => {
-                      void navigator.clipboard.writeText(calculated.ja4);
+                      void copyToClipboard(calculated.ja4);
                       toast.success('Copied JA4 string');
                     }}
                   >

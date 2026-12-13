@@ -261,6 +261,7 @@ export interface ETP {
   settings: Record<string, unknown>;
   connection_key?: string;
   owner_id?: string;
+  staged?: boolean;
   enabled: boolean;
   version: number;
   created_at: string;

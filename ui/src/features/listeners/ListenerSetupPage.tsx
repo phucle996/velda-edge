@@ -547,7 +547,7 @@ export function ListenerSetupPage() {
                             <span className="truncate">{r.id}</span>
                           </div>
                           <div className="mono text-[10.5px] text-slate-500 dark:text-[#8E95A5] truncate">
-                            {rule} → {r.upstream_id}
+                            {rule} → {r.etp_id || r.container_id || r.upstream_id}
                           </div>
                         </div>
                         <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />

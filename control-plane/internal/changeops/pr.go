@@ -17,11 +17,21 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
-func (s *Service) getPRDetail(ctx context.Context, id string) (*ChangeRequestDetail, error) {
+func (s *Service) getPRDetail(ctx context.Context, actor user.Actor, id string) (*ChangeRequestDetail, error) {
 	rawPR, err := s.repo.GetPRRaw(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	owners := s.loadETPOwnerMap(ctx)
+	redacted := *rawPR
+	redacted.Payload = secretbox.RedactJSON(redacted.Payload, secretbox.AllConfigSecretKeys())
+	redacted.Diff = secretbox.RedactJSON(redacted.Diff, secretbox.AllConfigSecretKeys())
+	filteredPR, visible := filterPRForActor(actor, redacted, owners)
+	if !visible {
+		return nil, errx.NotFound("pr_not_found", fmt.Sprintf("change request %q not found", id))
+	}
+	redacted = filteredPR
+
 	comments, err := s.repo.ListPRComments(ctx, id)
 	if err != nil {
 		return nil, err
@@ -35,7 +45,11 @@ func (s *Service) getPRDetail(ctx context.Context, id string) (*ChangeRequestDet
 	commits := []Commit{}
 	if len(rawPR.CommitIDs) > 0 {
 		if loaded, _, err := s.repo.LoadCommitsRaw(ctx, rawPR.CommitIDs); err == nil {
-			commits = loaded
+			for _, cm := range loaded {
+				if fcm, ok := filterCommitForActor(actor, cm, owners); ok {
+					commits = append(commits, fcm)
+				}
+			}
 		}
 	}
 
@@ -89,13 +103,11 @@ func (s *Service) getPRDetail(ctx context.Context, id string) (*ChangeRequestDet
 	}
 
 	var ds DiffSummary
-	if len(rawPR.Diff) > 0 && json.Unmarshal(rawPR.Diff, &ds) == nil && ds.Items != nil {
+	if len(redacted.Diff) > 0 && json.Unmarshal(redacted.Diff, &ds) == nil && ds.Items != nil {
 	} else {
 		ds.Items = []DiffItem{}
 	}
-	redacted := *rawPR
-	redacted.Payload = secretbox.RedactJSON(redacted.Payload, secretbox.AllConfigSecretKeys())
-	redacted.Diff = secretbox.RedactJSON(redacted.Diff, secretbox.AllConfigSecretKeys())
+	filterDiffSummaryForActor(actor, &ds, owners)
 	return &ChangeRequestDetail{
 		ChangeRequest: redacted,
 		LiveRevision:  liveRev,
@@ -108,11 +120,20 @@ func (s *Service) getPRDetail(ctx context.Context, id string) (*ChangeRequestDet
 }
 
 func (s *Service) handleListPRs(c *gin.Context) {
+	ctx := c.Request.Context()
+	actor := user.ActorFromContext(c)
 	status := strings.TrimSpace(c.Query("status"))
-	out, err := s.repo.ListPRs(c.Request.Context(), status)
+	rawList, err := s.repo.ListPRs(ctx, status)
 	if err != nil {
 		errx.Write(c, err)
 		return
+	}
+	owners := s.loadETPOwnerMap(ctx)
+	out := make([]ChangeRequest, 0, len(rawList))
+	for _, pr := range rawList {
+		if filtered, ok := filterPRForActor(actor, pr, owners); ok {
+			out = append(out, filtered)
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out, "total": len(out)})
 }
@@ -126,6 +147,7 @@ func (s *Service) handlePreviewPR(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	actor := user.ActorFromContext(c)
 	liveRev := uint64(0)
 	if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil {
 		liveRev = active.Revision
@@ -135,7 +157,7 @@ func (s *Service) handlePreviewPR(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	checks := make([]PRCheck, 0, 4)
+	checks := make([]PRCheck, 0, 5)
 	if len(commits) == 0 {
 		checks = append(checks, PRCheck{
 			ID:     "commits",
@@ -153,7 +175,8 @@ func (s *Service) handlePreviewPR(c *gin.Context) {
 		return
 	}
 
-	mergedCount, staleCount := 0, 0
+	canCreate := true
+	mergedCount, staleCount, foreignCount := 0, 0, 0
 	for _, cm := range commits {
 		if cm.MergedPRID != nil && *cm.MergedPRID != "" {
 			mergedCount++
@@ -161,13 +184,25 @@ func (s *Service) handlePreviewPR(c *gin.Context) {
 		if cm.BaseRevision < liveRev {
 			staleCount++
 		}
+		if cm.AuthorID != actor.ID && !actor.IsAdmin() {
+			foreignCount++
+		}
 	}
 	if mergedCount > 0 {
+		canCreate = false
 		checks = append(checks, PRCheck{
 			ID:     "commits",
 			Name:   "Commits selected",
-			Status: "warn",
-			Detail: fmt.Sprintf("%d commit(s) selected (%d already merged in an earlier PR)", len(commits), mergedCount),
+			Status: "fail",
+			Detail: fmt.Sprintf("%d selected commit(s) were already merged in an earlier PR", mergedCount),
+		})
+	} else if foreignCount > 0 {
+		canCreate = false
+		checks = append(checks, PRCheck{
+			ID:     "commits",
+			Name:   "Commit ownership",
+			Status: "fail",
+			Detail: fmt.Sprintf("%d selected commit(s) belong to teammates — non-admins can only bundle their own commits", foreignCount),
 		})
 	} else {
 		checks = append(checks, PRCheck{
@@ -200,12 +235,19 @@ func (s *Service) handlePreviewPR(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
+	owners := s.loadETPOwnerMap(ctx)
+	filterDiffSummaryForActor(actor, diff, owners)
+	visibleCommits := make([]Commit, 0, len(commits))
+	for _, cm := range commits {
+		if fcm, ok := filterCommitForActor(actor, cm, owners); ok {
+			visibleCommits = append(visibleCommits, fcm)
+		}
+	}
 	baseDraft, err := s.syncSvc.ReadWorkingDraft(ctx)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	canCreate := true
 	summary := fmt.Sprintf("commits=%d listeners=%d upstreams=%d routes=%d plugins=%d",
 		len(commits), len(merged.Listeners), len(merged.Upstreams), len(merged.Routes), len(merged.Plugins))
 	contentHash := ""
@@ -247,7 +289,7 @@ func (s *Service) handlePreviewPR(c *gin.Context) {
 	c.JSON(http.StatusOK, &PRPreview{
 		BaseRevision: liveRev,
 		Diff:         diff,
-		Commits:      commits,
+		Commits:      visibleCommits,
 		Checks:       checks,
 		CanCreate:    canCreate,
 		Summary:      summary,
@@ -256,7 +298,7 @@ func (s *Service) handlePreviewPR(c *gin.Context) {
 }
 
 func (s *Service) handleGetPR(c *gin.Context) {
-	item, err := s.getPRDetail(c.Request.Context(), c.Param("id"))
+	item, err := s.getPRDetail(c.Request.Context(), user.ActorFromContext(c), c.Param("id"))
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -477,6 +519,10 @@ func (s *Service) handleRebasePR(c *gin.Context) {
 	ctx := c.Request.Context()
 	id := c.Param("id")
 	actor := user.ActorFromContext(c)
+	if !actor.HasPermission("changes:pr:create") && !actor.HasPermission("changes:pr:merge") {
+		errx.Write(c, errx.Forbidden("forbidden", "missing required permission: changes:pr:create or changes:pr:merge"))
+		return
+	}
 	pr, err := s.repo.GetPRRaw(ctx, id)
 	if err != nil {
 		errx.Write(c, err)
@@ -528,7 +574,7 @@ func (s *Service) handleRebasePR(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	detail, err := s.getPRDetail(ctx, id)
+	detail, err := s.getPRDetail(ctx, actor, id)
 	if err != nil {
 		errx.Write(c, err)
 		return

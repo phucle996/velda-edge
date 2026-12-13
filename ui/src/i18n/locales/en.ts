@@ -155,7 +155,7 @@ const en = {
     },
     plugins: {
       title: 'Plugins',
-      subtitle: '32 built-in Velda Edge plugins across pre_route, pre_upstream, post_response, and background phases',
+      subtitle: '34 built-in Velda Edge plugins across pre_route, pre_upstream, post_response, and background phases',
       newBtn: 'New Plugin',
     },
     etps: {

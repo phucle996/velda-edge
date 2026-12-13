@@ -54,8 +54,8 @@ export function SettingsModal() {
   const handleLogout = async () => {
     setLoggingOut(true);
     try {
-      setSettingsOpen(false);
       await logout();
+      setSettingsOpen(false);
     } finally {
       setLoggingOut(false);
     }

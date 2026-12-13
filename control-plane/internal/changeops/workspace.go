@@ -100,7 +100,7 @@ func (s *Service) loadActorWorkspace(ctx context.Context, actorID string) (syncb
 	if len(parts) == 0 {
 		return base, nil
 	}
-	return s.repo.ApplyImportToWorkingDraft(base, mergeCommitPayloads(parts))
+	return s.repo.ApplyImportToWorkingDraft(base, mergeCommitPayloads(parts), parts[len(parts)-1].CreatedAt)
 }
 
 func (s *Service) stageResourceCommit(ctx context.Context, actor user.Actor, message string, req configops.ImportRequest) (*Commit, error) {
@@ -281,6 +281,19 @@ func (s *Service) saveListener(isCreate bool) gin.HandlerFunc {
 		}
 		req.ID = id
 		actor := user.ActorFromContext(c)
+		if isCreate {
+			wsPrev, err := s.loadActorWorkspace(c.Request.Context(), actor.ID)
+			if err != nil {
+				errx.Write(c, err)
+				return
+			}
+			for _, it := range wsPrev.Listeners {
+				if it.ID == id {
+					errx.Write(c, errx.Conflict("duplicate_listener_id", fmt.Sprintf("listener %q already exists", id), nil))
+					return
+				}
+			}
+		}
 		action, code := saveMeta(isCreate)
 		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s listener %s", action, id)), configops.ImportRequest{
 			Listeners: []listener.UpsertRequest{req},
@@ -315,6 +328,14 @@ func (s *Service) saveUpstream(isCreate bool) gin.HandlerFunc {
 			errx.Write(c, err)
 			return
 		}
+		if isCreate {
+			for _, it := range wsPrev.Upstreams {
+				if it.ID == id {
+					errx.Write(c, errx.Conflict("duplicate_upstream_id", fmt.Sprintf("upstream %q already exists", id), nil))
+					return
+				}
+			}
+		}
 		imp := configops.ImportRequest{Upstreams: []upstream.UpsertRequest{req}}
 		if err := s.repo.SealResourceImport(wsPrev, &imp); err != nil {
 			errx.Write(c, err)
@@ -347,6 +368,19 @@ func (s *Service) saveRoute(isCreate bool) gin.HandlerFunc {
 		}
 		req.ID = id
 		actor := user.ActorFromContext(c)
+		if isCreate {
+			wsPrev, err := s.loadActorWorkspace(c.Request.Context(), actor.ID)
+			if err != nil {
+				errx.Write(c, err)
+				return
+			}
+			for _, it := range wsPrev.Routes {
+				if it.ID == id {
+					errx.Write(c, errx.Conflict("duplicate_route_id", fmt.Sprintf("route %q already exists", id), nil))
+					return
+				}
+			}
+		}
 		action, code := saveMeta(isCreate)
 		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s route %s", action, id)), configops.ImportRequest{
 			Routes: []route.UpsertRequest{req},
@@ -381,6 +415,14 @@ func (s *Service) savePlugin(isCreate bool) gin.HandlerFunc {
 			errx.Write(c, err)
 			return
 		}
+		if isCreate {
+			for _, it := range wsPrev.Plugins {
+				if it.ID == id {
+					errx.Write(c, errx.Conflict("duplicate_plugin_id", fmt.Sprintf("plugin %q already exists", id), nil))
+					return
+				}
+			}
+		}
 		imp := configops.ImportRequest{Plugins: []plugin.UpsertRequest{req}}
 		if err := s.repo.SealResourceImport(wsPrev, &imp); err != nil {
 			errx.Write(c, err)
@@ -407,6 +449,10 @@ func (s *Service) saveTLS(isCreate bool) gin.HandlerFunc {
 		if !isCreate {
 			id = strings.TrimSpace(c.Param("id"))
 		}
+		if isCreate && strings.TrimSpace(req.KeyPEM) == secretbox.Mask {
+			errx.Write(c, errx.Validation("missing_pem", "key_pem is required for a new TLS profile"))
+			return
+		}
 		if err := tlspkg.ValidateAndNormalize(id, &req); err != nil {
 			errx.Write(c, err)
 			return
@@ -417,6 +463,14 @@ func (s *Service) saveTLS(isCreate bool) gin.HandlerFunc {
 		if err != nil {
 			errx.Write(c, err)
 			return
+		}
+		if isCreate {
+			for _, it := range wsPrev.TLS {
+				if it.ID == id {
+					errx.Write(c, errx.Conflict("duplicate_tls_id", fmt.Sprintf("tls %q already exists", id), nil))
+					return
+				}
+			}
 		}
 		imp := configops.ImportRequest{TLS: []tlspkg.UpsertRequest{req}}
 		if err := s.repo.SealResourceImport(wsPrev, &imp); err != nil {
@@ -698,6 +752,14 @@ func (s *Service) saveContainer(isCreate bool) gin.HandlerFunc {
 		if err != nil {
 			errx.Write(c, err)
 			return
+		}
+		if isCreate {
+			for _, it := range wsPrev.Containers {
+				if it.ID == id {
+					errx.Write(c, errx.Conflict("duplicate_container_id", fmt.Sprintf("container %q already exists", id), nil))
+					return
+				}
+			}
 		}
 		imp := configops.ImportRequest{Containers: []container.UpsertRequest{req}}
 		if err := s.repo.SealResourceImport(wsPrev, &imp); err != nil {

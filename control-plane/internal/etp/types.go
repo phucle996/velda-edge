@@ -41,6 +41,7 @@ type ETP struct {
 	ConnectionSecret  string          `json:"connection_secret,omitempty"`
 	OwnerID          string          `json:"owner_id,omitempty"`
 	OwnerLevel       int             `json:"-"`
+	Staged           bool            `json:"staged,omitempty"`
 	Enabled          bool            `json:"enabled"`
 	Version           int64           `json:"version"`
 	CreatedAt         time.Time       `json:"created_at"`

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
-import { KeyRound } from 'lucide-react';
+import { Eye, EyeOff, KeyRound } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { useAuth } from '../../auth/AuthContext';
 import { Button, Field, Input } from '../../components/ui';
@@ -10,6 +10,7 @@ export function ForcePasswordChangePage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [showPw, setShowPw] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e: FormEvent) => {
@@ -61,7 +62,7 @@ export function ForcePasswordChangePage() {
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <Field label="Current Password">
             <Input
-              type="password"
+              type={showPw ? 'text' : 'password'}
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
               required
@@ -69,7 +70,7 @@ export function ForcePasswordChangePage() {
           </Field>
           <Field label="New Password" hint="min 8 chars">
             <Input
-              type="password"
+              type={showPw ? 'text' : 'password'}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               required
@@ -77,12 +78,22 @@ export function ForcePasswordChangePage() {
           </Field>
           <Field label="Confirm New Password">
             <Input
-              type="password"
+              type={showPw ? 'text' : 'password'}
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
               required
             />
           </Field>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setShowPw((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11.5px] text-slate-500 hover:text-[#24292E] dark:text-[#8E95A5] dark:hover:text-[#F0F2F5] cursor-pointer"
+            >
+              {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              {showPw ? 'Hide passwords' : 'Show passwords'}
+            </button>
+          </div>
 
           <div className="flex items-center justify-between pt-2">
             <Button type="button" variant="ghost" onClick={() => void logout()}>

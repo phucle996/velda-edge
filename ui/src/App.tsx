@@ -123,7 +123,10 @@ function AppRoutes() {
   if (!user) {
     return (
       <Suspense fallback={<RouteFallback />}>
-        <LoginPage />
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </Routes>
       </Suspense>
     );
   }
@@ -150,6 +153,7 @@ function AppRoutes() {
 
   return (
     <Routes>
+      <Route path="/login" element={<Navigate to="/" replace />} />
       <Route element={<AppShell />}>
         <Route index element={<OverviewPage />} />
         <Route path="listeners" element={<ListenersPage />} />
@@ -199,7 +203,7 @@ function ThemedToaster() {
   return (
     <Toaster
       theme={resolvedTheme}
-      position="top-right"
+      position="bottom-right"
       richColors
       toastOptions={{ className: 'velda-toast' }}
     />

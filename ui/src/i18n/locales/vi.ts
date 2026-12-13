@@ -155,7 +155,7 @@ const vi = {
     },
     plugins: {
       title: 'Plugins',
-      subtitle: '32 plugin tích hợp sẵn của Velda Edge qua các pha pre_route, pre_upstream, post_response và background',
+      subtitle: '34 plugin tích hợp sẵn của Velda Edge qua các pha pre_route, pre_upstream, post_response và background',
       newBtn: 'Tạo Plugin',
     },
     etps: {
@@ -199,6 +199,10 @@ const vi = {
       tabPassword: 'Mật khẩu & Phiên',
       tab2fa: 'Xác thực 2 lớp',
       tabOauth2: 'OAuth2 / OIDC',
+      oauthTitle: 'Tài khoản OAuth2 / OIDC đã liên kết',
+      oauthSubtitle: 'Kết nối nhà cung cấp định danh bên ngoài để đăng nhập trực tiếp vào tài khoản này mà không tạo người dùng mới.',
+      oauthEmptyTitle: 'Chưa cấu hình nhà cung cấp OAuth2 / OIDC',
+      oauthEmptyDesc: 'Hãy yêu cầu quản trị viên cấu hình nhà cung cấp OIDC (Keycloak, Google, GitHub, Authentik) tại Người dùng & Phân quyền → OIDC Providers.',
     },
     metrics: {
       title: 'Khám phá Chỉ số (Metrics)',

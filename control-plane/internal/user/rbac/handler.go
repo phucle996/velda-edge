@@ -352,9 +352,23 @@ func (h *Handler) UpdateOIDCProvider(c *gin.Context) {
 	if pType == "" {
 		pType = "oidc"
 	}
+	switch pType {
+	case "oidc", "google", "github", "custom":
+	default:
+		errx.Write(c, errx.Validation("invalid_provider_type", "provider_type must be oidc, google, github, or custom"))
+		return
+	}
+	if pType != "github" && strings.TrimSpace(req.IssuerURL) == "" && (strings.TrimSpace(req.AuthURL) == "" || strings.TrimSpace(req.TokenURL) == "") {
+		errx.Write(c, errx.Validation("missing_endpoints", "issuer_url or explicit auth_url + token_url are required"))
+		return
+	}
 	scopes := strings.TrimSpace(req.Scopes)
 	if scopes == "" {
-		scopes = "openid profile email"
+		if pType == "github" {
+			scopes = "read:user user:email"
+		} else {
+			scopes = "openid profile email"
+		}
 	}
 	var secretPtr *string
 	if req.ClientSecret != nil && strings.TrimSpace(*req.ClientSecret) != "" {

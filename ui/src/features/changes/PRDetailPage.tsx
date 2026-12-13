@@ -185,7 +185,7 @@ export function PRDetailPage() {
         description="This change request does not exist or could not be loaded."
         action={
           <Button onClick={() => navigate('/changes')}>
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Pulse
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Change Requests
           </Button>
         }
       />
@@ -201,7 +201,11 @@ export function PRDetailPage() {
           ? 'rose'
           : 'amber';
 
-  const isSelfAuthor = user?.id === pr.author_id && user?.role !== 'admin';
+  const isSelfAuthor =
+    user?.role !== 'admin' &&
+    (user?.id === pr.author_id || (pr.commits ?? []).some((c) => c.author_id === user?.id));
+  const canRebase =
+    user?.role === 'admin' || canMerge || (canCreatePR && user?.id === pr.author_id);
   const hasFailedCheck = (pr.checks ?? []).some((c) => c.status === 'fail');
 
   return (
@@ -254,7 +258,7 @@ export function PRDetailPage() {
               {pr.live_revision}. Rebase onto rev #{pr.live_revision} and re-approve before merging.
             </span>
           </div>
-          {canCreatePR && (
+          {canRebase && (
             <Button size="sm" variant="amber" onClick={() => void handleRebase()} disabled={actionBusy}>
               <RefreshCw className="w-3.5 h-3.5" /> Rebase on rev #{pr.live_revision}
             </Button>
@@ -478,7 +482,7 @@ export function PRDetailPage() {
                           : 'Approved and ready to merge into an immutable Release.'}
                     </div>
                     <div className="flex items-center gap-2">
-                      {pr.stale_base && canCreatePR && (
+                      {pr.stale_base && canRebase && (
                         <Button variant="amber" onClick={() => void handleRebase()} disabled={actionBusy}>
                           <RefreshCw className="w-3.5 h-3.5" /> Rebase on rev #{pr.live_revision}
                         </Button>
@@ -501,8 +505,11 @@ export function PRDetailPage() {
                     <span className="text-emerald-700 dark:text-[#73BF69] font-medium">
                       Merged and published as Release #{pr.applied_revision}.
                     </span>
-                    <Link to="/releases">
-                      <Button size="sm">View Releases</Button>
+                    <Link
+                      to="/releases"
+                      className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#1C1F23] px-2.5 py-1 text-xs font-medium text-[#24292E] dark:text-[#F0F2F5] hover:border-[var(--velda-accent)]"
+                    >
+                      View Releases
                     </Link>
                   </div>
                 )}
@@ -585,6 +592,7 @@ export function PRDetailPage() {
         title="Merge & Publish Immutable Release?"
         message={`Merge "${pr.title}" (${pr.id}) and atomically publish Release rev #${pr.live_revision + 1} to velda-sync?`}
         confirmLabel="Merge & Publish"
+        variant="primary"
         busy={actionBusy}
         onCancel={() => setConfirmMergeOpen(false)}
         onConfirm={() => void handleMerge()}

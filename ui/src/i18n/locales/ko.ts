@@ -155,7 +155,7 @@ const ko = {
     },
     plugins: {
       title: '플러그인',
-      subtitle: 'pre_route, pre_upstream, post_response, background 단계의 32개 내장 플러그인',
+      subtitle: 'pre_route, pre_upstream, post_response, background 단계의 34개 내장 플러그인',
       newBtn: '새 플러그인',
     },
     etps: {

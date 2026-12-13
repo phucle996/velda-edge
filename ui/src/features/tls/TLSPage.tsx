@@ -17,6 +17,7 @@ import {
   MultiSelect,
   PageHeader,
   Panel,
+  Switch,
   Table,
   Textarea,
   sortRows,
@@ -54,11 +55,12 @@ export function TLSPage() {
   const [clientCaPem, setClientCaPem] = useState('');
   const [versions, setVersions] = useState<string[]>(['tls1.3', 'tls1.2']);
   const [alpn, setAlpn] = useState<string[]>(['h2', 'http/1.1']);
+  const [enabled, setEnabled] = useState(true);
 
   const load = async () => {
     try {
       const res = await apiRequest<ListResponse<TLSProfile>>('/api/v1/tls?limit=500');
-      setItems(res.items);
+      setItems(res.items ?? []);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load TLS profiles');
     }
@@ -77,6 +79,7 @@ export function TLSPage() {
     setClientCaPem('');
     setVersions(['tls1.3', 'tls1.2']);
     setAlpn(['h2', 'http/1.1']);
+    setEnabled(true);
     setModalOpen(true);
   };
 
@@ -89,6 +92,7 @@ export function TLSPage() {
     setClientCaPem(item.client_ca_pem ?? '');
     setVersions(item.versions?.length ? item.versions : ['tls1.3']);
     setAlpn(item.alpn?.length ? item.alpn : ['h2', 'http/1.1']);
+    setEnabled(item.enabled);
     setModalOpen(true);
   };
 
@@ -122,7 +126,7 @@ export function TLSPage() {
         client_ca_pem: clientCaPem.trim() || null,
         versions,
         alpn,
-        enabled: true,
+        enabled,
       };
       const msg = message.trim() || `tls: ${editing ? 'update' : 'add'} ${profileId}`;
       const headers = { 'X-Commit-Message': msg };
@@ -356,14 +360,20 @@ export function TLSPage() {
             />
           </Field>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <Button onClick={() => setModalOpen(false)}>Cancel</Button>
-            <CommitButton
-              canCommit={canCommit}
-              loading={saving}
-              defaultMessage={`tls: ${editing ? 'update' : 'add'} ${id.trim() || 'edge-wildcard'}`}
-              onCommit={(msg) => void commit(msg)}
-            />
+          <div className="flex items-center justify-between gap-2 pt-2">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-[#C7CDD6] cursor-pointer">
+              <Switch checked={enabled} onChange={setEnabled} label="TLS profile enabled" />
+              <span>Enabled</span>
+            </label>
+            <div className="flex items-center gap-2">
+              <Button onClick={() => setModalOpen(false)}>Cancel</Button>
+              <CommitButton
+                canCommit={canCommit}
+                loading={saving}
+                defaultMessage={`tls: ${editing ? 'update' : 'add'} ${id.trim() || 'edge-wildcard'}`}
+                onCommit={(msg) => void commit(msg)}
+              />
+            </div>
           </div>
         </div>
       </Modal>

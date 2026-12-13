@@ -18,6 +18,7 @@ interface SectionDef {
 const GATEWAY_SECTIONS: SectionDef[] = [
   { key: 'listeners', label: 'listeners', desc: 'Ingress ports & protocol configs' },
   { key: 'upstreams', label: 'upstreams', desc: 'Backend pools, LB & health checks' },
+  { key: 'containers', label: 'containers', desc: 'Serverless .wasm workers & sealed env' },
   { key: 'routes', label: 'routes', desc: 'L7/L4 routing rules & plugin bindings' },
   { key: 'plugins', label: 'plugins', desc: 'Phased & background plugin specs' },
   { key: 'etp', label: 'etp', desc: 'External transport providers' },
@@ -51,6 +52,7 @@ export function ConfigOpsPage() {
       {
         listeners: [],
         upstreams: [],
+        containers: [],
         tls: [],
         etp: [],
         plugins: [],
@@ -129,6 +131,7 @@ export function ConfigOpsPage() {
         dry_run?: boolean;
         listeners: number;
         upstreams: number;
+        containers?: number;
         tls: number;
         etp: number;
         plugins: number;
@@ -141,6 +144,7 @@ export function ConfigOpsPage() {
       const counts = [
         res.listeners ? `${res.listeners} listeners` : '',
         res.upstreams ? `${res.upstreams} upstreams` : '',
+        res.containers ? `${res.containers} containers` : '',
         res.tls ? `${res.tls} tls` : '',
         res.etp ? `${res.etp} etp` : '',
         res.plugins ? `${res.plugins} plugins` : '',
@@ -243,7 +247,7 @@ export function ConfigOpsPage() {
       {tab === 'export' ? (
         <Panel
           title="Export Backup Bundle"
-          subtitle="Select any combination of Gateway domains and Governance/Platform sections to export"
+          subtitle="Gateway domains export the active published Release; include commits/prs for unmerged Working Draft changes."
           actions={
             <div className="flex items-center gap-2">
               {exported && (
@@ -254,7 +258,7 @@ export function ConfigOpsPage() {
               <Button size="sm" onClick={() => void exportNow()} disabled={busy || selected.length === 0}>
                 Preview JSON
               </Button>
-              <Button size="sm" variant="primary" onClick={downloadFile} disabled={selected.length === 0}>
+              <Button size="sm" variant="primary" onClick={downloadFile} disabled={busy || selected.length === 0}>
                 <Download className="w-3.5 h-3.5" /> Download .json
               </Button>
             </div>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { toast } from 'sonner';
 import {
   Activity,
   Box,
@@ -82,18 +83,13 @@ export function ContainersPage() {
     setLoading(true);
     try {
       const [ctrRes, artRes, rtRes, etpRes] = await Promise.all([
-        apiRequest<ListResponse<Container>>('/api/v1/containers').catch(() => ({
-          items: [] as Container[],
-          total: 0,
-        })),
-        apiRequest<{ items: ArtifactMetaItem[] }>('/api/v1/containers/artifacts').catch(() => ({
-          items: [] as ArtifactMetaItem[],
-        })),
+        apiRequest<ListResponse<Container>>('/api/v1/containers?limit=500'),
+        apiRequest<{ items: ArtifactMetaItem[] }>('/api/v1/containers/artifacts'),
         apiRequest<ListResponse<Route>>('/api/v1/routes?limit=500').catch(() => ({
           items: [] as Route[],
           total: 0,
         })),
-        apiRequest<ListResponse<ETP>>('/api/v1/etps?limit=200').catch(() => ({
+        apiRequest<ListResponse<ETP>>('/api/v1/etps?limit=500').catch(() => ({
           items: [] as ETP[],
           total: 0,
         })),
@@ -104,6 +100,8 @@ export function ContainersPage() {
       setRoutes(rtRes.items ?? []);
       setEtps(etpRes.items ?? []);
       setSimSha((cur) => cur || items[0]?.sha256 || '');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load containers');
     } finally {
       setLoading(false);
     }

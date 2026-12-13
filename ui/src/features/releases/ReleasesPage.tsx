@@ -120,7 +120,7 @@ export function ReleasesPage() {
           >
             {sorted.map((r) => (
               <tr key={r.revision} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
-                <td className="py-2.5 px-2.5 align-middle mono font-medium whitespace-nowrap">
+                <td className="py-2 px-2 align-middle mono font-medium whitespace-nowrap">
                   #{r.revision}{' '}
                   {r.is_active && (
                     <Badge tone="emerald" className="ml-1">
@@ -128,23 +128,23 @@ export function ReleasesPage() {
                     </Badge>
                   )}
                 </td>
-                <td className="py-2.5 px-2.5 align-middle mono text-[12px] whitespace-nowrap" title={r.config_hash}>
-                  {shortHash(r.config_hash, 12)}
+                <td className="py-2 px-2 align-middle mono text-[11.5px] whitespace-nowrap" title={r.config_hash}>
+                  {shortHash(r.config_hash, 10)}
                 </td>
-                <td className="py-2.5 px-2.5 align-middle max-w-[260px] truncate" title={r.summary}>
+                <td className="py-2 px-2 align-middle max-w-[200px] truncate" title={r.summary}>
                   {r.summary}
                 </td>
-                <td className="py-2.5 px-2.5 align-middle mono text-[12px] whitespace-nowrap">
-                  {r.source_pr_id ?? '—'}
+                <td className="py-2 px-2 align-middle mono text-[11.5px] whitespace-nowrap" title={r.source_pr_id ?? undefined}>
+                  {r.source_pr_id ? `${r.source_pr_id.slice(0, 8)}…` : '—'}
                 </td>
-                <td className="py-2.5 px-2.5 align-middle mono text-[12px] whitespace-nowrap">
+                <td className="py-2 px-2 align-middle mono text-[11.5px] whitespace-nowrap">
                   {r.created_by}
                 </td>
-                <td className="py-2.5 px-2.5 align-middle text-slate-500 dark:text-[#8E95A5] whitespace-nowrap">
+                <td className="py-2 px-2 align-middle text-[11.5px] text-slate-500 dark:text-[#8E95A5] whitespace-nowrap">
                   {formatRelativeTime(r.created_at)}
                 </td>
-                <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
-                  <div className="flex items-center gap-1.5">
+                <td className="py-2 px-2 align-middle whitespace-nowrap">
+                  <div className="flex items-center gap-1">
                     <Button size="sm" onClick={() => void inspect(r.revision)}>
                       <Eye className="w-3 h-3" /> Inspect
                     </Button>

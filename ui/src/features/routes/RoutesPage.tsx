@@ -49,7 +49,7 @@ type ProtocolFilter = 'all' | RouteProtocol | 'disabled';
 type ViewMode = 'table' | 'grouped';
 
 function MatchRuleBadges({ route, proto }: { route: Route; proto: RouteProtocol }) {
-  if (proto === 'tcp' || proto === 'udp') {
+  if (proto === 'tcp' || proto === 'udp' || proto === 'etp') {
     const affType =
       typeof (route.session_affinity as { type?: unknown } | null)?.type === 'string'
         ? String((route.session_affinity as { type?: string }).type)
@@ -120,7 +120,7 @@ function MatchRuleBadges({ route, proto }: { route: Route; proto: RouteProtocol 
 }
 
 function PluginSummaryCell({ route, proto }: { route: Route; proto: RouteProtocol }) {
-  if (proto === 'tcp' || proto === 'udp') {
+  if (proto === 'tcp' || proto === 'udp' || proto === 'etp') {
     return <span className="text-xs text-slate-400 dark:text-[#6E7687]">—</span>;
   }
   const { preRoute, preUpstream, postResponse, all } = getAttachedPlugins(route);
@@ -181,8 +181,14 @@ export function RoutesPage() {
     try {
       const [rRes, lRes, uRes] = await Promise.all([
         apiRequest<ListResponse<Route>>('/api/v1/routes?limit=500'),
-        apiRequest<ListResponse<Listener>>('/api/v1/listeners?limit=500'),
-        apiRequest<ListResponse<Upstream>>('/api/v1/upstreams?limit=500'),
+        apiRequest<ListResponse<Listener>>('/api/v1/listeners?limit=500').catch(() => ({
+          items: [] as Listener[],
+          total: 0,
+        })),
+        apiRequest<ListResponse<Upstream>>('/api/v1/upstreams?limit=500').catch(() => ({
+          items: [] as Upstream[],
+          total: 0,
+        })),
       ]);
       setItems(rRes.items ?? []);
       setListeners(lRes.items ?? []);

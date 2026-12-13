@@ -358,6 +358,15 @@ export function getRouteValidationWarnings(
     }
   }
 
+  if (proto === 'udp' && form.affinityType === 'token') {
+    if (!Number.isInteger(form.affinityLen) || form.affinityLen < 1 || form.affinityLen > 16) {
+      warnings.push('UDP token affinity length must be between 1 and 16 bytes.');
+    }
+    if (!Number.isInteger(form.affinityOffset) || form.affinityOffset < 0 || form.affinityOffset + form.affinityLen > 65535) {
+      warnings.push('UDP token affinity offset + length must be within 0..65535 bytes.');
+    }
+  }
+
   if (!Number.isFinite(form.downstreamIdleMs) || form.downstreamIdleMs <= 0) {
     warnings.push('Downstream idle timeout must be greater than 0 ms.');
   }

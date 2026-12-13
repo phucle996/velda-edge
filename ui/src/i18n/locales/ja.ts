@@ -155,7 +155,7 @@ const ja = {
     },
     plugins: {
       title: 'プラグイン',
-      subtitle: 'pre_route / pre_upstream / post_response / background 用の 32 種のビルトインプラグイン',
+      subtitle: 'pre_route / pre_upstream / post_response / background 用の 34 種のビルトインプラグイン',
       newBtn: '新規プラグイン',
     },
     etps: {

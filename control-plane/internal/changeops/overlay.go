@@ -19,8 +19,9 @@ import (
 )
 
 type commitPayloadPart struct {
-	Mode    string
-	Payload json.RawMessage
+	Mode      string
+	Payload   json.RawMessage
+	CreatedAt time.Time
 }
 
 func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
@@ -195,9 +196,12 @@ func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
 	return out
 }
 
-func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.ImportRequest, dpSealer *secretbox.DPSealer, secrets *secretbox.Box) (syncbranch.WorkingDraft, error) {
+func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.ImportRequest, dpSealer *secretbox.DPSealer, secrets *secretbox.Box, appliedAt ...time.Time) (syncbranch.WorkingDraft, error) {
 	replace := strings.EqualFold(strings.TrimSpace(req.Mode), "replace")
 	now := time.Now().UTC()
+	if len(appliedAt) > 0 && !appliedAt[0].IsZero() {
+		now = appliedAt[0].UTC()
+	}
 
 	lsns := map[string]listener.Listener{}
 	ups := map[string]upstream.Upstream{}
@@ -417,6 +421,7 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			ConnectionSecret: connSecret,
 			OwnerID:          ownerID,
 			OwnerLevel:       ownerLevel,
+			Staged:           !existed,
 			Enabled:          enabled,
 			Version:          ver,
 			CreatedAt:        createdAt,

@@ -58,7 +58,7 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	g.POST("/prs/:id/comments", middleware.WithTimeout(15*time.Second), mw.Perm("changes:pr:comment"), svc.handleAddPRComment)
 	g.POST("/prs/:id/approve", middleware.WithTimeout(15*time.Second), mw.Perm("changes:pr:review"), svc.handleApprovePR)
 	g.POST("/prs/:id/reject", middleware.WithTimeout(15*time.Second), mw.Perm("changes:pr:review"), svc.handleRejectPR)
-	g.POST("/prs/:id/rebase", middleware.WithTimeout(20*time.Second), mw.Perm("changes:pr:create"), svc.handleRebasePR)
+	g.POST("/prs/:id/rebase", middleware.WithTimeout(20*time.Second), svc.handleRebasePR)
 	g.POST("/prs/:id/merge", middleware.WithTimeout(30*time.Second), mw.Perm("changes:pr:merge"), svc.handleMergePR)
 
 	g.GET("/discussions", middleware.WithTimeout(15*time.Second), mw.Perm("changes:read"), svc.handleListDiscussions)
@@ -323,11 +323,14 @@ func extractJSONETPRefs(raw json.RawMessage) []string {
 }
 
 func (s *Service) handleDraftDiff(c *gin.Context) {
-	diff, compiled, err := computeDraftDiff(c.Request.Context(), s.syncSvc)
+	ctx := c.Request.Context()
+	actor := user.ActorFromContext(c)
+	diff, compiled, err := computeDraftDiff(ctx, s.syncSvc)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
+	filterDiffSummaryForActor(actor, diff, s.loadETPOwnerMap(ctx))
 	c.JSON(http.StatusOK, gin.H{
 		"diff":         diff,
 		"summary":      compiled.Summary,
@@ -344,24 +347,36 @@ func (s *Service) handlePayloadDiff(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	diff, err := computePayloadDiff(c.Request.Context(), s.syncSvc, req.Mode, req.Payload)
+	ctx := c.Request.Context()
+	actor := user.ActorFromContext(c)
+	diff, err := computePayloadDiff(ctx, s.syncSvc, req.Mode, req.Payload)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
+	filterDiffSummaryForActor(actor, diff, s.loadETPOwnerMap(ctx))
 	c.JSON(http.StatusOK, diff)
 }
 
 func (s *Service) handleListCommits(c *gin.Context) {
+	ctx := c.Request.Context()
+	actor := user.ActorFromContext(c)
 	author := ""
 	if c.Query("mine") == "true" || c.Query("mine") == "1" {
-		author = user.ActorFromContext(c).ID
+		author = actor.ID
 	}
 	unmergedOnly := c.Query("unmerged") == "true" || c.Query("unmerged") == "1"
-	items, err := s.repo.ListCommits(c.Request.Context(), author, unmergedOnly)
+	rawItems, err := s.repo.ListCommits(ctx, author, unmergedOnly)
 	if err != nil {
 		errx.Write(c, err)
 		return
+	}
+	owners := s.loadETPOwnerMap(ctx)
+	items := make([]Commit, 0, len(rawItems))
+	for _, cm := range rawItems {
+		if filtered, ok := filterCommitForActor(actor, cm, owners); ok {
+			items = append(items, filtered)
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
@@ -398,16 +413,25 @@ func (s *Service) handleCreateCommit(c *gin.Context) {
 }
 
 func (s *Service) handleCommitDiff(c *gin.Context) {
-	cmt, err := s.repo.GetCommit(c.Request.Context(), c.Param("id"))
+	ctx := c.Request.Context()
+	actor := user.ActorFromContext(c)
+	cmt, err := s.repo.GetCommit(ctx, c.Param("id"))
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	diff, err := computePayloadDiff(c.Request.Context(), s.syncSvc, cmt.Mode, cmt.Payload)
+	owners := s.loadETPOwnerMap(ctx)
+	filtered, ok := filterCommitForActor(actor, *cmt, owners)
+	if !ok {
+		errx.Write(c, errx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", c.Param("id"))))
+		return
+	}
+	diff, err := computePayloadDiff(ctx, s.syncSvc, filtered.Mode, filtered.Payload)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
+	filterDiffSummaryForActor(actor, diff, owners)
 	c.JSON(http.StatusOK, diff)
 }
 

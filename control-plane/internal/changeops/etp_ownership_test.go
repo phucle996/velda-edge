@@ -252,10 +252,24 @@ func TestETPOwnershipAndHierarchy(t *testing.T) {
 		}
 	}
 
-	// Config export must also hide pg-alice from bob.
+	// Config export & Change Requests (commits, commit diffs, PRs) must hide pg-alice completely from bob.
 	wExp := doReq(http.MethodGet, "/api/v1/config/export?include=etp", nil, bobCookies, nil)
 	if wExp.Code != http.StatusOK || bytes.Contains(wExp.Body.Bytes(), []byte("pg-alice")) {
 		t.Fatalf("bob config export must not leak pg-alice: %d %s", wExp.Code, wExp.Body.String())
+	}
+	wCmtList := doReq(http.MethodGet, "/api/v1/changes/commits", nil, bobCookies, nil)
+	if wCmtList.Code != http.StatusOK || bytes.Contains(wCmtList.Body.Bytes(), []byte("pg-alice")) || bytes.Contains(wCmtList.Body.Bytes(), []byte(createResp.ConnectionKey)) {
+		t.Fatalf("bob commit list must not leak pg-alice: %d %s", wCmtList.Code, wCmtList.Body.String())
+	}
+	if w := doReq(http.MethodGet, "/api/v1/changes/commits/"+commitID+"/diff", nil, bobCookies, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("bob commit diff on inaccessible ETP-only commit want 404, got %d %s", w.Code, w.Body.String())
+	}
+	wPRList := doReq(http.MethodGet, "/api/v1/changes/prs", nil, bobCookies, nil)
+	if wPRList.Code != http.StatusOK || bytes.Contains(wPRList.Body.Bytes(), []byte("pg-alice")) || bytes.Contains(wPRList.Body.Bytes(), []byte(createResp.ConnectionKey)) {
+		t.Fatalf("bob PR list must not leak pg-alice: %d %s", wPRList.Code, wPRList.Body.String())
+	}
+	if w := doReq(http.MethodGet, "/api/v1/changes/prs/"+pr.ID, nil, bobCookies, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("bob GET inaccessible ETP-only PR want 404, got %d %s", w.Code, w.Body.String())
 	}
 
 	// Commit-time blocking: bob cannot attach pg-alice via container, L4 route, plugin, or direct ETP commit.

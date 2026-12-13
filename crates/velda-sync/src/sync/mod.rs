@@ -218,7 +218,9 @@ impl SyncComposition {
             let domain_rev = file_entry.revision.unwrap_or(manifest.revision);
 
             let is_newer = match self.domain_state.get(&file_entry.name) {
-                Some(&(curr_rev, curr_hash)) => curr_hash != checksum && domain_rev > curr_rev,
+                Some(&(curr_rev, curr_hash)) => {
+                    curr_hash != checksum && (cp_payload.is_some() || domain_rev > curr_rev)
+                }
                 None => true,
             };
 

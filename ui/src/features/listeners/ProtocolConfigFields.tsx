@@ -40,10 +40,12 @@ function NumInput({
 }
 
 function AltSvcEditor({
+  scope,
   value,
   disabled,
   onChange,
 }: {
+  scope: string;
   value: AltSvcForm;
   disabled?: boolean;
   onChange: (next: AltSvcForm) => void;
@@ -53,7 +55,7 @@ function AltSvcEditor({
       <div className="flex items-center justify-between gap-2">
         <div>
           <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
-            HTTP/3 Alt-Svc Advertisement
+            HTTP/3 Alt-Svc Advertisement ({scope})
           </div>
           <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
             Advertise an HTTP/3 QUIC port via the <code className="mono">Alt-Svc</code> header
@@ -186,6 +188,7 @@ function Http1Section({
         </Field>
       </div>
       <AltSvcEditor
+        scope="HTTP/1.1"
         value={value.alt_svc}
         disabled={disabled}
         onChange={(alt_svc) => onChange({ ...value, alt_svc })}
@@ -339,6 +342,7 @@ function Http2Section({
         </Field>
       </div>
       <AltSvcEditor
+        scope="HTTP/2"
         value={value.alt_svc}
         disabled={disabled}
         onChange={(alt_svc) => onChange({ ...value, alt_svc })}

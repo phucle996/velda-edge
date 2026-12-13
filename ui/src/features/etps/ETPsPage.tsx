@@ -15,7 +15,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { apiRequest, formatRelativeTime } from '../../api/client';
+import { apiRequest, copyToClipboard, formatRelativeTime } from '../../api/client';
 import type { ETP, ListResponse, User } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
@@ -89,6 +89,7 @@ export function ETPsPage() {
     connection_secret: string;
   } | null>(null);
   const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const [rotateConfirmTarget, setRotateConfirmTarget] = useState<ETP | null>(null);
 
   // Create from JSON modal state
   const [jsonModalOpen, setJsonModalOpen] = useState(false);
@@ -123,7 +124,17 @@ export function ETPsPage() {
   }, [visibleUsers]);
 
   const transferableUsers = useMemo(() => {
-    return visibleUsers.filter((u) => u.id === user?.id || u.manageable);
+    const list = visibleUsers.filter((u) => u.id === user?.id || u.manageable);
+    if (user && !list.some((u) => u.id === user.id)) {
+      list.unshift({
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        enabled: true,
+        manageable: false,
+      } as User);
+    }
+    return list;
   }, [visibleUsers, user]);
 
   const ownerLabel = (ownerId?: string) => {
@@ -153,6 +164,7 @@ export function ETPsPage() {
         connection_key: string;
         connection_secret: string;
       }>(`/api/v1/etps/${encodeURIComponent(item.id)}/rotate-key`, { method: 'POST' });
+      setRotateConfirmTarget(null);
       setRotatedCreds(res);
       toast.success(`Rotated ETP credentials for ${item.id}`);
       await load();
@@ -379,17 +391,17 @@ export function ETPsPage() {
                       </div>
                     </td>
                     <td
-                      className="py-2.5 px-2.5 align-middle mono text-[12px] text-slate-600 dark:text-[#A5AEBE] max-w-[175px] truncate"
+                      className="py-2 px-2 align-middle mono text-[11.5px] text-slate-600 dark:text-[#A5AEBE] max-w-[140px] truncate"
                       title={summarizeEtpEndpoint(item.kind, item.settings)}
                     >
                       {summarizeEtpEndpoint(item.kind, item.settings)}
                     </td>
-                    <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
+                    <td className="py-2 px-2 align-middle whitespace-nowrap">
                       <Badge tone={user && item.owner_id === user.id ? 'blue' : 'neutral'}>
                         {ownerLabel(item.owner_id)}
                       </Badge>
                     </td>
-                    <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
+                    <td className="py-2 px-2 align-middle whitespace-nowrap">
                       <Badge
                         tone={
                           item.security === 'mtls'
@@ -403,46 +415,56 @@ export function ETPsPage() {
                       </Badge>
                     </td>
                     <td
-                      className="py-2.5 px-2.5 align-middle mono text-[12px] text-slate-500 dark:text-[#8E95A5] whitespace-nowrap"
+                      className="py-2 px-2 align-middle mono text-[11.5px] text-slate-500 dark:text-[#8E95A5] whitespace-nowrap"
                       title={`64 keep-alive slots per L3 lane (⌈cores/8⌉/L3) · ${prewarm} prewarmed/lane`}
                     >
                       64/L · w{String(prewarm)}
                     </td>
-                    <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
-                      <Badge tone={item.enabled ? 'green' : 'red'}>
-                        {item.enabled ? 'enabled' : 'disabled'}
-                      </Badge>
+                    <td className="py-2 px-2 align-middle whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                        <Badge tone={item.enabled ? 'green' : 'red'}>
+                          {item.enabled ? 'enabled' : 'disabled'}
+                        </Badge>
+                        {item.staged && <Badge tone="amber">staged</Badge>}
+                      </div>
                     </td>
-                    <td className="py-2.5 px-2.5 align-middle text-slate-500 dark:text-[#8e95a5] whitespace-nowrap">
+                    <td className="py-2 px-2 align-middle text-[11.5px] text-slate-500 dark:text-[#8e95a5] whitespace-nowrap">
                       {formatRelativeTime(item.updated_at)}
                     </td>
                     <td
-                      className="py-2.5 px-2.5 align-middle whitespace-nowrap"
+                      className="py-2 px-2 align-middle whitespace-nowrap"
                       onClick={(e) => e.stopPropagation()}
                     >
                       {canWrite && (
                         <div className="flex items-center gap-1">
                           <Button
                             size="sm"
-                            onClick={() => void rotateKey(item)}
-                            disabled={rotatingId === item.id}
+                            onClick={() => setRotateConfirmTarget(item)}
+                            disabled={Boolean(item.staged) || rotatingId === item.id}
                             title={
-                              item.connection_key
-                                ? `Rotate connection key (${item.connection_key})`
-                                : 'Generate & rotate connection key'
+                              item.staged
+                                ? 'Merge PR to publish this ETP before rotating credentials'
+                                : item.connection_key
+                                  ? `Rotate connection key (${item.connection_key})`
+                                  : 'Generate & rotate connection key'
                             }
                             aria-label={`Rotate key ${item.id}`}
                           >
                             <KeyRound className="w-3 h-3" />
                           </Button>
-                          {transferableUsers.length > 0 && (
+                          {transferableUsers.some((u) => u.id !== item.owner_id) && (
                             <Button
                               size="sm"
+                              disabled={Boolean(item.staged)}
                               onClick={() => {
                                 setTransferTarget(item);
                                 setTransferOwnerId(item.owner_id || user?.id || transferableUsers[0]?.id || '');
                               }}
-                              title="Transfer ownership"
+                              title={
+                                item.staged
+                                  ? 'Merge PR to publish this ETP before transferring ownership'
+                                  : 'Transfer ownership'
+                              }
                               aria-label={`Transfer ${item.id}`}
                             >
                               <ArrowRightLeft className="w-3 h-3" />
@@ -624,9 +646,10 @@ export function ETPsPage() {
                 <Input readOnly value={rotatedCreds.connection_key} className="mono" />
                 <Button
                   size="sm"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(rotatedCreds.connection_key);
-                    toast.success('Copied connection_key');
+                  onClick={async () => {
+                    const ok = await copyToClipboard(rotatedCreds.connection_key);
+                    if (ok) toast.success('Copied connection_key');
+                    else toast.error('Copy failed — select and copy manually');
                   }}
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -638,9 +661,10 @@ export function ETPsPage() {
                 <Input readOnly value={rotatedCreds.connection_secret} className="mono" />
                 <Button
                   size="sm"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(rotatedCreds.connection_secret);
-                    toast.success('Copied connection_secret');
+                  onClick={async () => {
+                    const ok = await copyToClipboard(rotatedCreds.connection_secret);
+                    if (ok) toast.success('Copied connection_secret');
+                    else toast.error('Copy failed — select and copy manually');
                   }}
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -656,10 +680,11 @@ export function ETPsPage() {
                 />
                 <Button
                   size="sm"
-                  onClick={() => {
+                  onClick={async () => {
                     const cmd = `velda-pack link "velda://${rotatedCreds.connection_key}:${rotatedCreds.connection_secret}@${window.location.hostname}:9443/${rotatedCreds.id}"`;
-                    void navigator.clipboard.writeText(cmd);
-                    toast.success('Copied velda-pack link command');
+                    const ok = await copyToClipboard(cmd);
+                    if (ok) toast.success('Copied velda-pack link command');
+                    else toast.error('Copy failed — select and copy manually');
                   }}
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -712,6 +737,19 @@ export function ETPsPage() {
           </div>
         )}
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(rotateConfirmTarget)}
+        title={`Rotate Credentials — ${rotateConfirmTarget?.id ?? ''}?`}
+        message={`This immediately invalidates the active connection key & secret for "${rotateConfirmTarget?.id}" and publishes a new live Release to Data Plane nodes. Any standalone clients using the old secret will lose access until updated.`}
+        confirmLabel="Rotate & Publish"
+        danger={false}
+        busy={Boolean(rotateConfirmTarget && rotatingId === rotateConfirmTarget.id)}
+        onCancel={() => setRotateConfirmTarget(null)}
+        onConfirm={() => {
+          if (rotateConfirmTarget) void rotateKey(rotateConfirmTarget);
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

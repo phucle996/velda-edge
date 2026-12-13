@@ -21,7 +21,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		return errx.Validation("missing_pem", "cert_pem and key_pem are required")
 	}
 
-	if !secretbox.IsSealed(req.KeyPEM) {
+	if !secretbox.IsSealed(req.KeyPEM) && req.KeyPEM != secretbox.Mask {
 		if _, err := cryptotls.X509KeyPair([]byte(req.CertPEM), []byte(req.KeyPEM)); err != nil {
 			return errx.Validation("invalid_keypair", fmt.Sprintf("cert_pem/key_pem mismatch or invalid: %v", err))
 		}

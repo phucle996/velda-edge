@@ -155,7 +155,7 @@ const zh = {
     },
     plugins: {
       title: '插件',
-      subtitle: '覆盖 pre_route、pre_upstream、post_response 和 background 阶段的 32 个内置插件',
+      subtitle: '覆盖 pre_route、pre_upstream、post_response 和 background 阶段的 34 个内置插件',
       newBtn: '新建插件',
     },
     etps: {

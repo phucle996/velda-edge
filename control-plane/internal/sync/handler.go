@@ -1,11 +1,14 @@
 package sync
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
@@ -96,6 +99,53 @@ func (h *Handler) Validate(c *gin.Context) {
 	})
 }
 
+func (h *Handler) filterReleaseForActor(ctx context.Context, actor user.Actor, rel *Release) {
+	if rel == nil || len(rel.DomainsJSON) == 0 || actor.EffectiveLevel() == user.RootLevel {
+		return
+	}
+	var domains map[string]json.RawMessage
+	if json.Unmarshal(rel.DomainsJSON, &domains) != nil {
+		return
+	}
+	etpRaw, ok := domains["etp"]
+	if !ok || len(etpRaw) == 0 {
+		return
+	}
+	var wrapper map[string]json.RawMessage
+	if json.Unmarshal(etpRaw, &wrapper) != nil {
+		return
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(wrapper["etps"], &items) != nil {
+		return
+	}
+	etpList, _, err := h.svc.etps.List(ctx, 10_000, 0, nil)
+	if err != nil {
+		return
+	}
+	owners := make(map[string]etp.ETP, len(etpList))
+	for _, e := range etpList {
+		owners[e.ID] = e
+	}
+	kept := make([]json.RawMessage, 0, len(items))
+	for _, it := range items {
+		var meta struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(it, &meta) != nil {
+			continue
+		}
+		if e, found := owners[meta.ID]; found && etp.CanAccess(actor, e.OwnerID, e.OwnerLevel) {
+			kept = append(kept, it)
+		}
+	}
+	wrapper["etps"], _ = json.Marshal(kept)
+	domains["etp"], _ = json.Marshal(wrapper)
+	if out, err := json.Marshal(domains); err == nil {
+		rel.DomainsJSON = out
+	}
+}
+
 func (h *Handler) ListReleases(c *gin.Context) {
 	limit := 50
 	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
@@ -103,10 +153,15 @@ func (h *Handler) ListReleases(c *gin.Context) {
 			limit = n
 		}
 	}
-	items, err := h.svc.ListReleases(c.Request.Context(), limit)
+	ctx := c.Request.Context()
+	items, err := h.svc.ListReleases(ctx, limit)
 	if err != nil {
 		errx.Write(c, err)
 		return
+	}
+	actor := user.ActorFromContext(c)
+	for i := range items {
+		h.filterReleaseForActor(ctx, actor, &items[i])
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
@@ -117,11 +172,13 @@ func (h *Handler) GetRelease(c *gin.Context) {
 		errx.Write(c, errx.Validation("invalid_revision", "revision must be a positive integer"))
 		return
 	}
-	rel, err := h.svc.GetRelease(c.Request.Context(), rev)
+	ctx := c.Request.Context()
+	rel, err := h.svc.GetRelease(ctx, rev)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
+	h.filterReleaseForActor(ctx, user.ActorFromContext(c), rel)
 	c.JSON(http.StatusOK, rel)
 }
 

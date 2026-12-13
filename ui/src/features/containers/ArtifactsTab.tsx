@@ -1,4 +1,5 @@
 import { useRef, useState, type ChangeEvent } from 'react';
+import { toast } from 'sonner';
 import {
   CheckCircle2,
   Copy,
@@ -11,7 +12,7 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
-import { apiRequest } from '../../api/client';
+import { apiRequest, copyToClipboard } from '../../api/client';
 import { Badge, Button, ConfirmDialog, Field, Panel } from '../../components/ui';
 import { formatBytes, type ArtifactMetaItem, type UploadArtifactResult } from './types';
 
@@ -52,10 +53,14 @@ export function ArtifactsTab({
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ArtifactMetaItem | null>(null);
 
-  const handleCopy = (sha: string) => {
-    void navigator.clipboard.writeText(sha);
-    setCopiedSha(sha);
-    setTimeout(() => setCopiedSha(null), 1500);
+  const handleCopy = async (sha: string) => {
+    const ok = await copyToClipboard(sha);
+    if (ok) {
+      setCopiedSha(sha);
+      setTimeout(() => setCopiedSha(null), 1500);
+    } else {
+      toast.error('Copy failed — select and copy manually');
+    }
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -111,7 +116,10 @@ export function ArtifactsTab({
       await apiRequest(`/api/v1/containers/artifacts/${encodeURIComponent(deleteTarget.sha256)}`, {
         method: 'DELETE',
       });
+      toast.success(`Deleted artifact ${deleteTarget.sha256.slice(0, 12)}…`);
       onArtifactDeleted(deleteTarget.sha256);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to delete artifact');
     } finally {
       setDeleteTarget(null);
     }

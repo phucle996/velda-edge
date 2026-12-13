@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
@@ -47,8 +47,10 @@ export function NewPRPage() {
   const [searchParams] = useSearchParams();
   const { user, can } = useAuth();
   const canCreatePR = can('changes:pr:create');
+  const isAdmin = user?.role === 'admin';
 
-  const [scope, setScope] = useState<'mine' | 'all'>('mine');
+  const preselectedParam = searchParams.get('commits') ?? '';
+  const [scope, setScope] = useState<'mine' | 'all'>(() => (isAdmin && preselectedParam ? 'all' : 'mine'));
   const [commits, setCommits] = useState<ChangeCommit[]>([]);
   const [loadingCommits, setLoadingCommits] = useState(true);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -59,17 +61,16 @@ export function NewPRPage() {
   const [previewError, setPreviewError] = useState<string | null>(null);
 
   const [title, setTitle] = useState('');
+  const titleAutoFilledRef = useRef(false);
   const [description, setDescription] = useState('');
   const [creating, setCreating] = useState(false);
   const [lowerTab, setLowerTab] = useState<'diff' | 'commits'>('diff');
-
-  const preselectedParam = searchParams.get('commits') ?? '';
 
   const loadCommits = useCallback(async () => {
     setLoadingCommits(true);
     try {
       const qs = new URLSearchParams({ unmerged: '1' });
-      if (scope === 'mine') qs.set('mine', '1');
+      if (!isAdmin || scope === 'mine') qs.set('mine', '1');
       const res = await apiRequest<ListResponse<ChangeCommit>>(`/api/v1/changes/commits?${qs.toString()}`);
       const items = res.items ?? [];
       setCommits(items);
@@ -91,18 +92,20 @@ export function NewPRPage() {
     } finally {
       setLoadingCommits(false);
     }
-  }, [scope, initializedSelection, preselectedParam]);
+  }, [scope, isAdmin, initializedSelection, preselectedParam]);
 
   useEffect(() => {
     void loadCommits();
   }, [loadCommits]);
 
   useEffect(() => {
-    if (title.trim() !== '' || selectedIds.length === 0 || commits.length === 0) return;
+    if (titleAutoFilledRef.current || title.trim() !== '' || selectedIds.length === 0 || commits.length === 0) return;
     const matched = commits.filter((c) => selectedIds.includes(c.id));
     if (matched.length === 1) {
+      titleAutoFilledRef.current = true;
       setTitle(matched[0].message);
     } else if (matched.length > 1) {
+      titleAutoFilledRef.current = true;
       setTitle(`Release bundle: ${matched.length} commits by ${user?.username ?? 'team'}`);
     }
   }, [selectedIds, commits, title, user?.username]);
@@ -180,7 +183,7 @@ export function NewPRPage() {
             to="/changes"
             className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#24292E] dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Pulse
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Change Requests
           </Link>
           <h1 className="text-xl font-bold tracking-tight text-[#24292E] dark:text-[#F0F2F5] flex items-center gap-2">
             <GitPullRequest className="w-5 h-5 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]" />
@@ -239,7 +242,10 @@ export function NewPRPage() {
               <Field label="Title" required>
                 <Input
                   value={title}
-                  onChange={(e) => setTitle(e.target.value)}
+                  onChange={(e) => {
+                    titleAutoFilledRef.current = true;
+                    setTitle(e.target.value);
+                  }}
                   placeholder="feat(payments): scale backend pool & rate-limit policy"
                   disabled={!canCreatePR}
                 />
@@ -411,32 +417,34 @@ export function NewPRPage() {
             title="Select Commits"
             subtitle="Only unmerged commits are shown"
             actions={
-              <div className="inline-flex rounded border border-[#DCE1E7] dark:border-[#2C3235] overflow-hidden text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setScope('mine')}
-                  className={cn(
-                    'px-2 py-0.5 cursor-pointer',
-                    scope === 'mine'
-                      ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white font-medium'
-                      : 'text-slate-600 dark:text-[#8E95A5]',
-                  )}
-                >
-                  Mine
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setScope('all')}
-                  className={cn(
-                    'px-2 py-0.5 cursor-pointer',
-                    scope === 'all'
-                      ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white font-medium'
-                      : 'text-slate-600 dark:text-[#8E95A5]',
-                  )}
-                >
-                  Team
-                </button>
-              </div>
+              isAdmin ? (
+                <div className="inline-flex rounded border border-[#DCE1E7] dark:border-[#2C3235] overflow-hidden text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setScope('mine')}
+                    className={cn(
+                      'px-2 py-0.5 cursor-pointer',
+                      scope === 'mine'
+                        ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white font-medium'
+                        : 'text-slate-600 dark:text-[#8E95A5]',
+                    )}
+                  >
+                    Mine
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScope('all')}
+                    className={cn(
+                      'px-2 py-0.5 cursor-pointer',
+                      scope === 'all'
+                        ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white font-medium'
+                        : 'text-slate-600 dark:text-[#8E95A5]',
+                    )}
+                  >
+                    Team
+                  </button>
+                </div>
+              ) : undefined
             }
           >
             {loadingCommits ? (

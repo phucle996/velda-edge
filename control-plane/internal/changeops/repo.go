@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
@@ -26,8 +27,8 @@ func NewRepository(store *db.Store, secrets *secretbox.Box, dpSealer *secretbox.
 	return &Repository{store: store, secrets: secrets, dpSealer: dpSealer}
 }
 
-func (r *Repository) ApplyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.ImportRequest) (syncbranch.WorkingDraft, error) {
-	return applyImportToWorkingDraft(base, req, r.dpSealer, r.secrets)
+func (r *Repository) ApplyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.ImportRequest, appliedAt ...time.Time) (syncbranch.WorkingDraft, error) {
+	return applyImportToWorkingDraft(base, req, r.dpSealer, r.secrets, appliedAt...)
 }
 
 func (r *Repository) SealResourceImport(wsPrev syncbranch.WorkingDraft, req *configops.ImportRequest) error {
@@ -255,7 +256,7 @@ func (r *Repository) LoadCommitsRaw(ctx context.Context, commitIDs []string) ([]
 
 func (r *Repository) LoadActorCommitParts(ctx context.Context, authorID string) ([]commitPayloadPart, error) {
 	rows, err := r.store.Query(ctx, `
-		SELECT mode, payload_json
+		SELECT mode, payload_json, created_at
 		FROM change_commits
 		WHERE author_id = ? AND merged_pr_id IS NULL
 		ORDER BY created_at ASC, id ASC
@@ -268,7 +269,7 @@ func (r *Repository) LoadActorCommitParts(ctx context.Context, authorID string) 
 	var parts []commitPayloadPart
 	for rows.Next() {
 		var p commitPayloadPart
-		if err := rows.Scan(&p.Mode, db.ScanJSON(&p.Payload)); err != nil {
+		if err := rows.Scan(&p.Mode, db.ScanJSON(&p.Payload), db.ScanTime(&p.CreatedAt)); err != nil {
 			return nil, errx.Internal("scan actor commit", err)
 		}
 		parts = append(parts, p)

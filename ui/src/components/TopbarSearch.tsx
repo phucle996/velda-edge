@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
@@ -49,6 +49,7 @@ export function TopbarSearch() {
   const { can } = useAuth();
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
   const { resolvedTheme, setTheme, setSettingsOpen } = useSettings();
 
   const [query, setQuery] = useState('');
@@ -105,6 +106,11 @@ export function TopbarSearch() {
         (item.path && item.path.toLowerCase().includes(q)),
     );
   }, [entries, query]);
+
+  useEffect(() => {
+    setQuery('');
+    setOpen(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     setActiveIdx(0);
@@ -164,6 +170,7 @@ export function TopbarSearch() {
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               e.preventDefault();
+              setQuery('');
               setOpen(false);
               inputRef.current?.blur();
               return;

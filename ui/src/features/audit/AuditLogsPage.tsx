@@ -48,6 +48,7 @@ export function AuditLogsPage() {
   const [actor, setActor] = useState('');
   const [method, setMethod] = useState('');
   const [range, setRange] = useState<AuditRange>('30d');
+  const [appliedActor, setAppliedActor] = useState('');
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(false);
 
@@ -76,14 +77,16 @@ export function AuditLogsPage() {
   );
 
   useEffect(() => {
-    void load(offset, range, actor, method);
-  }, [offset, range]);
+    void load(offset, range, appliedActor, method);
+  }, [offset, range, appliedActor, method, load]);
 
   const handleApply = () => {
-    if (offset !== 0) {
+    const trimmed = actor.trim();
+    if (trimmed !== appliedActor || offset !== 0) {
+      setAppliedActor(trimmed);
       setOffset(0);
     } else {
-      void load(0, range, actor, method);
+      void load(0, range, trimmed, method);
     }
   };
 
@@ -151,7 +154,14 @@ export function AuditLogsPage() {
               if (e.key === 'Enter') handleApply();
             }}
           />
-          <Select className="w-36" value={method} onChange={(e) => setMethod(e.target.value)}>
+          <Select
+            className="w-36"
+            value={method}
+            onChange={(e) => {
+              setMethod(e.target.value);
+              setOffset(0);
+            }}
+          >
             <option value="">All methods</option>
             <option value="POST">POST</option>
             <option value="PUT">PUT</option>

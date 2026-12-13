@@ -22,6 +22,7 @@ import {
   Field,
   Input,
   Panel,
+  Switch,
   TabBar,
 } from '../../components/ui';
 import {
@@ -49,6 +50,7 @@ export function PluginSetupPage() {
 
   const [pluginId, setPluginId] = useState('');
   const [kind, setKind] = useState(kindParam ?? '');
+  const [enabled, setEnabled] = useState(true);
   const [config, setConfig] = useState<Record<string, unknown>>({});
   const [rawJson, setRawJson] = useState('{}');
   const [tab, setTab] = useState<SetupTab>('form');
@@ -95,6 +97,7 @@ export function PluginSetupPage() {
           if (!active) return;
           setPluginId(found.id);
           setKind(found.kind);
+          setEnabled(found.enabled);
           const foundSpec = findPluginSpec(found.kind);
           const cfg = { ...(found.config ?? {}) };
           if (foundSpec?.phase === 'custom') {
@@ -110,6 +113,7 @@ export function PluginSetupPage() {
         } else if (kindParam) {
           const spec = findPluginSpec(kindParam);
           setKind(kindParam);
+          setEnabled(true);
           setPluginId(spec?.defaultId ?? kindParam.replace(/_/g, '-'));
           const def = structuredClone(spec?.defaultConfig ?? {});
           if (spec?.phase === 'custom') {
@@ -200,12 +204,13 @@ export function PluginSetupPage() {
     setSaving(true);
     try {
       const msg = commitMessage.trim() || `plugins: ${isEdit ? 'update' : 'add'} ${cleanId}`;
-      await apiRequest(`/api/v1/plugins/${encodeURIComponent(cleanId)}`, {
-        method: 'PUT',
+      await apiRequest(isEdit ? `/api/v1/plugins/${encodeURIComponent(cleanId)}` : '/api/v1/plugins', {
+        method: isEdit ? 'PUT' : 'POST',
         body: {
+          id: cleanId,
           kind,
           config: finalConfig,
-          enabled: true,
+          enabled,
         },
         headers: { 'X-Commit-Message': msg },
       });
@@ -274,6 +279,10 @@ export function PluginSetupPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-[#C7CDD6] mr-1 cursor-pointer">
+            <Switch checked={enabled} onChange={setEnabled} disabled={!canWrite} label="Plugin enabled" />
+            <span>Enabled</span>
+          </label>
           {isEdit && canWrite && (
             <Button size="sm" variant="danger" onClick={() => setDeleteOpen(true)}>
               <Trash2 className="w-3.5 h-3.5" /> Delete
@@ -484,7 +493,7 @@ export function PluginSetupPage() {
                     <button
                       key={r.id}
                       type="button"
-                      onClick={() => navigate('/routes')}
+                      onClick={() => navigate(`/routes/${encodeURIComponent(r.id)}`)}
                       className="w-full flex items-center justify-between gap-2 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)] px-2.5 py-2 text-left transition-colors cursor-pointer"
                     >
                       <div className="min-w-0">
@@ -492,7 +501,7 @@ export function PluginSetupPage() {
                           {r.id}
                         </div>
                         <div className="mono text-[10.5px] text-slate-500 dark:text-[#8E95A5] truncate">
-                          {r.listener_id} → {r.upstream_id}
+                          {r.listener_id} → {r.etp_id || r.container_id || r.upstream_id}
                         </div>
                       </div>
                       <RouteIcon className="w-3.5 h-3.5 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] shrink-0" />

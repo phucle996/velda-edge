@@ -541,7 +541,7 @@ export function CopilotDrawer({ open, onClose }: { open: boolean; onClose: () =>
                                     variant="primary"
                                     onClick={() => {
                                       onClose();
-                                      navigate('/changes?tab=draft');
+                                      navigate('/changes?tab=commits');
                                     }}
                                   >
                                     <GitPullRequest className="w-3.5 h-3.5" /> Review Diff &amp; PR

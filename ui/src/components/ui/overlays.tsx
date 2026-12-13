@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import { cn } from './cn';
 import { Button } from './primitives';
 
@@ -69,9 +70,9 @@ export function Drawer({
 
   const view = open ? { title, subtitle, width, footer, children } : snapshotRef.current;
   const remCap = DRAWER_MAX_REM[view.width];
-  const drawerMaxWidth = remCap ? `min(70vw, ${remCap})` : '70vw';
+  const drawerMaxWidth = remCap ? `min(calc(100vw - 1.5rem), ${remCap})` : 'min(calc(100vw - 1.5rem), 42rem)';
 
-  return (
+  const content = (
     <div
       className={cn(
         'fixed inset-0 z-50 flex justify-end transition-opacity duration-200 ease-out',
@@ -90,13 +91,13 @@ export function Drawer({
           visible ? 'translate-x-0' : 'translate-x-full',
         )}
       >
-        <div className="flex items-start justify-between border-b border-[#DCE1E7] px-5 py-3.5 dark:border-[#2C3235]">
-          <div>
-            <h2 className="text-[15px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+        <div className="flex items-start justify-between gap-3 border-b border-[#DCE1E7] px-5 py-3.5 dark:border-[#2C3235] shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-[15px] font-semibold text-[#24292E] dark:text-[#F0F2F5] truncate">
               {view.title}
             </h2>
             {view.subtitle && (
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-[#8E95A5] mono">
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-[#8E95A5] mono truncate">
                 {view.subtitle}
               </p>
             )}
@@ -105,44 +106,51 @@ export function Drawer({
             type="button"
             aria-label="Close drawer"
             onClick={onClose}
-            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-[#8E95A5] dark:hover:bg-[#22252B] dark:hover:text-[#F0F2F5] cursor-pointer"
+            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-[#8E95A5] dark:hover:bg-[#22252B] dark:hover:text-[#F0F2F5] cursor-pointer shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">{view.children}</div>
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-5 py-4 space-y-4">{view.children}</div>
         {view.footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-[#DCE1E7] bg-[#F4F5F5] px-5 py-3 dark:border-[#2C3235] dark:bg-[#141619]">
+          <div className="flex items-center justify-end gap-2 border-t border-[#DCE1E7] bg-[#F4F5F5] px-5 py-3 dark:border-[#2C3235] dark:bg-[#141619] shrink-0">
             {view.footer}
           </div>
         )}
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 }
 
 export function ConfirmDialog({
   open,
   title,
   message,
+  error,
   confirmLabel,
   danger = true,
+  variant,
   busy = false,
   onCancel,
   onConfirm,
 }: {
   open: boolean;
   title: string;
-  message: string;
+  message: ReactNode;
+  error?: ReactNode;
   confirmLabel?: string;
   danger?: boolean;
+  variant?: 'danger' | 'amber' | 'primary';
   busy?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const { t } = useTranslation();
   if (!open) return null;
-  return (
+  const resolvedVariant = variant ?? (danger ? 'danger' : 'amber');
+  const dialog = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-[1px]"
       onClick={(e) => {
@@ -159,31 +167,43 @@ export function ConfirmDialog({
           <div
             className={cn(
               'rounded p-2 shrink-0',
-              danger
+              resolvedVariant === 'danger'
                 ? 'bg-rose-50 text-rose-600 dark:bg-[#F2495C]/15 dark:text-[#FF6B7B]'
-                : 'bg-amber-50 text-amber-600 dark:bg-[#FF9830]/15 dark:text-[#FF9830]',
+                : resolvedVariant === 'primary'
+                  ? 'bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400'
+                  : 'bg-amber-50 text-amber-600 dark:bg-[#FF9830]/15 dark:text-[#FF9830]',
             )}
           >
-            <AlertTriangle className="h-5 w-5" />
+            {resolvedVariant === 'primary' ? (
+              <CheckCircle2 className="h-5 w-5" />
+            ) : (
+              <AlertTriangle className="h-5 w-5" />
+            )}
           </div>
-          <div className="flex-1">
+          <div className="flex-1 min-w-0">
             <h3 className="text-[15px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">{title}</h3>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-[#8E95A5]">
+            <div className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-[#8E95A5]">
               {message}
-            </p>
+            </div>
+            {error && (
+              <div className="mt-3 rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+                {error}
+              </div>
+            )}
           </div>
         </div>
         <div className="mt-5 flex justify-end gap-2">
           <Button variant="secondary" onClick={onCancel} disabled={busy}>
             {t('common.cancel')}
           </Button>
-          <Button variant={danger ? 'danger' : 'amber'} onClick={onConfirm} disabled={busy}>
+          <Button variant={resolvedVariant} onClick={onConfirm} disabled={busy}>
             {busy ? t('common.working') : (confirmLabel ?? t('common.confirm'))}
           </Button>
         </div>
       </div>
     </div>
   );
+  return typeof document !== 'undefined' ? createPortal(dialog, document.body) : dialog;
 }
 
 export function Modal({

@@ -90,6 +90,9 @@ export function ContainersTab({
           config: cfg,
           enabled,
         },
+        headers: {
+          'X-Commit-Message': `container: ${editingId ? 'update' : 'add'} ${cleanId}`,
+        },
       });
       toast.success(editingId ? `Updated container "${cleanId}"` : `Created container "${cleanId}"`);
       setFormOpen(false);

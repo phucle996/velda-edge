@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
@@ -17,7 +18,7 @@ import {
   Pencil,
   RotateCcw,
 } from 'lucide-react';
-import { apiRequest, copyToClipboard, formatRelativeTime } from '../../api/client';
+import { ApiError, apiRequest, copyToClipboard, formatRelativeTime } from '../../api/client';
 import type { APIToken, ListResponse, OIDCProvider, Role, User } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
@@ -49,7 +50,7 @@ interface PermissionGroupDef {
 const PERMISSION_GROUPS: PermissionGroupDef[] = [
   {
     label: 'GATEWAY CONFIGURATION',
-    prefixes: ['listeners:', 'upstreams:', 'routes:', 'plugins:', 'etp:', 'tls:', 'config:'],
+    prefixes: ['listeners:', 'upstreams:', 'routes:', 'plugins:', 'containers:', 'etp:', 'tls:', 'config:'],
   },
   {
     label: 'CHANGE REQUESTS',
@@ -123,18 +124,20 @@ export function AccessPage() {
   const [resetForce, setResetForce] = useState(true);
 
   const [deleteUserTarget, setDeleteUserTarget] = useState<User | null>(null);
+  const [deleteUserError, setDeleteUserError] = useState<{ message: string; etpIds: string[] } | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
   const [reset2FATarget, setReset2FATarget] = useState<User | null>(null);
 
   const [roleDrawerOpen, setRoleDrawerOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<Role | null>(null);
   const [rName, setRName] = useState('');
   const [rDesc, setRDesc] = useState('');
-  const [rPerms, setRPerms] = useState<string[]>(['listeners:read', 'upstreams:read', 'routes:read', 'releases:sync']);
+  const [rPerms, setRPerms] = useState<string[]>([]);
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<Role | null>(null);
 
   const [tokenDrawerOpen, setTokenDrawerOpen] = useState(false);
   const [tName, setTName] = useState('');
-  const [tPerms, setTPerms] = useState<string[]>(['releases:sync']);
+  const [tPerms, setTPerms] = useState<string[]>([]);
   const [tDays, setTDays] = useState('90');
   const [issuedSecret, setIssuedSecret] = useState<{
     name: string;
@@ -210,7 +213,7 @@ export function AccessPage() {
       }
     }
     const rest = grantablePermissions.filter((p) => !claimed.has(p));
-    if (rest.length > 0) out.push(['Other', rest]);
+    if (rest.length > 0) out.push(['OTHER', rest]);
     return out;
   }, [grantablePermissions]);
 
@@ -285,6 +288,7 @@ export function AccessPage() {
   };
 
   const setUserEnabled = async (u: User, enabled: boolean) => {
+    setActionBusy(true);
     try {
       await apiRequest(`/api/v1/users/${encodeURIComponent(u.id)}`, {
         method: 'PUT',
@@ -295,11 +299,17 @@ export function AccessPage() {
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to update account status');
+    } finally {
+      setActionBusy(false);
     }
   };
 
   const saveResetPassword = async () => {
     if (!resetUser) return;
+    if (resetPw.length < 8) {
+      toast.error('New password must be at least 8 characters');
+      return;
+    }
     try {
       await apiRequest(`/api/v1/users/${encodeURIComponent(resetUser.id)}/reset-password`, {
         method: 'POST',
@@ -316,13 +326,25 @@ export function AccessPage() {
 
   const confirmDeleteUser = async () => {
     if (!deleteUserTarget) return;
+    setActionBusy(true);
+    setDeleteUserError(null);
     try {
       await apiRequest(`/api/v1/users/${encodeURIComponent(deleteUserTarget.id)}`, { method: 'DELETE' });
       toast.success(`Deleted ${deleteUserTarget.username}`);
       setDeleteUserTarget(null);
+      setDeleteUserError(null);
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to delete user');
+      const msg = err instanceof Error ? err.message : 'Failed to delete user';
+      const rawIds =
+        err instanceof ApiError && err.details && typeof err.details === 'object'
+          ? (err.details as { etp_ids?: unknown }).etp_ids
+          : undefined;
+      const etpIds = Array.isArray(rawIds) ? rawIds.map(String) : [];
+      setDeleteUserError({ message: msg, etpIds });
+      toast.error(msg);
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -330,7 +352,7 @@ export function AccessPage() {
     setEditingRole(null);
     setRName('');
     setRDesc('');
-    setRPerms(['listeners:read', 'upstreams:read', 'routes:read', 'releases:sync'].filter((p) => can(p)));
+    setRPerms([]);
     setRoleDrawerOpen(true);
   };
 
@@ -371,6 +393,7 @@ export function AccessPage() {
 
   const confirmDeleteRole = async () => {
     if (!deleteRoleTarget) return;
+    setActionBusy(true);
     try {
       await apiRequest(`/api/v1/roles/${encodeURIComponent(deleteRoleTarget.id)}`, { method: 'DELETE' });
       toast.success(`Deleted role ${deleteRoleTarget.name}`);
@@ -378,6 +401,8 @@ export function AccessPage() {
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete role');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -387,7 +412,7 @@ export function AccessPage() {
       return;
     }
     try {
-      const days = Number(tDays);
+      const days = Math.trunc(Number(tDays));
       const res = await apiRequest<{ token: APIToken; api_key: string; api_secret: string }>('/api/v1/auth/tokens', {
         method: 'POST',
         body: {
@@ -790,7 +815,16 @@ export function AccessPage() {
                           </Button>
                         )}
                         {canUsersDelete && (
-                          <Button size="sm" variant="danger" onClick={() => setDeleteUserTarget(u)}>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            title={`Delete user ${u.username}`}
+                            aria-label={`Delete user ${u.username}`}
+                            onClick={() => {
+                              setDeleteUserError(null);
+                              setDeleteUserTarget(u);
+                            }}
+                          >
                             <Trash2 className="w-3 h-3" />
                           </Button>
                         )}
@@ -832,12 +866,23 @@ export function AccessPage() {
                   {r.assignable && (canRolesUpdate || canRolesDelete) ? (
                     <div className="flex items-center gap-1.5">
                       {canRolesUpdate && (
-                        <Button size="sm" onClick={() => void openEditRole(r)}>
+                        <Button
+                          size="sm"
+                          title={`Edit role ${r.name}`}
+                          aria-label={`Edit role ${r.name}`}
+                          onClick={() => void openEditRole(r)}
+                        >
                           <Pencil className="w-3 h-3" />
                         </Button>
                       )}
                       {canRolesDelete && (
-                        <Button size="sm" variant="danger" onClick={() => setDeleteRoleTarget(r)}>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          title={`Delete role ${r.name}`}
+                          aria-label={`Delete role ${r.name}`}
+                          onClick={() => setDeleteRoleTarget(r)}
+                        >
                           <Trash2 className="w-3 h-3" />
                         </Button>
                       )}
@@ -1099,7 +1144,7 @@ export function AccessPage() {
         footer={
           <>
             <Button onClick={() => setResetUser(null)}>Cancel</Button>
-            <Button variant="amber" onClick={() => void saveResetPassword()}>
+            <Button variant="amber" disabled={resetPw.length < 8} onClick={() => void saveResetPassword()}>
               Reset Password
             </Button>
           </>
@@ -1221,17 +1266,27 @@ export function AccessPage() {
             <Input value={tName} onChange={(e) => setTName(e.target.value)} placeholder="velda-gw-prod-1" />
           </Field>
           <Field label="Expires In (Days)" hint="0 = never expires">
-            <Input type="number" min={0} value={tDays} onChange={(e) => setTDays(e.target.value)} />
+            <Input type="number" min={0} step={1} value={tDays} onChange={(e) => setTDays(e.target.value)} />
           </Field>
         </div>
 
         <div className="space-y-3 pt-1">
-          <div>
-            <div className="text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">
-              Permissions ({tPerms.length} / {grantablePermissions.length} selected)
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                Permissions ({tPerms.length} / {grantablePermissions.length} selected)
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                Only permissions held by your account can be granted.
+              </div>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
-              Only permissions held by your account can be granted.
+            <div className="flex items-center gap-2 shrink-0">
+              <Button size="sm" variant="ghost" onClick={() => setTPerms([...grantablePermissions])}>
+                Select All
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setTPerms([])}>
+                Clear All
+              </Button>
             </div>
           </div>
 
@@ -1280,6 +1335,7 @@ export function AccessPage() {
         title="Disable Operator Account?"
         message={`Disable "${disableTarget?.username}"? All active sessions for this account will be terminated immediately and sign-in will be blocked until re-enabled.`}
         confirmLabel="Disable Account"
+        busy={actionBusy}
         onCancel={() => setDisableTarget(null)}
         onConfirm={() => {
           if (disableTarget) void setUserEnabled(disableTarget, false);
@@ -1290,8 +1346,38 @@ export function AccessPage() {
         open={Boolean(deleteUserTarget)}
         title="Delete Operator User?"
         message={`Delete user "${deleteUserTarget?.username}"? All active sessions for this user will be immediately terminated.`}
+        error={
+          deleteUserError ? (
+            <div className="space-y-2">
+              <div>{deleteUserError.message}</div>
+              {deleteUserError.etpIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {deleteUserError.etpIds.map((eid) => (
+                    <Badge key={eid} tone="amber" className="mono">
+                      {eid}
+                    </Badge>
+                  ))}
+                  <Link
+                    to="/etps"
+                    onClick={() => {
+                      setDeleteUserTarget(null);
+                      setDeleteUserError(null);
+                    }}
+                    className="ml-1 font-medium underline hover:opacity-80"
+                  >
+                    Transfer ETPs →
+                  </Link>
+                </div>
+              )}
+            </div>
+          ) : undefined
+        }
         confirmLabel="Delete User"
-        onCancel={() => setDeleteUserTarget(null)}
+        busy={actionBusy}
+        onCancel={() => {
+          setDeleteUserTarget(null);
+          setDeleteUserError(null);
+        }}
         onConfirm={() => void confirmDeleteUser()}
       />
 
@@ -1300,6 +1386,7 @@ export function AccessPage() {
         title="Delete Custom Role?"
         message={`Delete role "${deleteRoleTarget?.name}"?`}
         confirmLabel="Delete Role"
+        busy={actionBusy}
         onCancel={() => setDeleteRoleTarget(null)}
         onConfirm={() => void confirmDeleteRole()}
       />

@@ -21,6 +21,7 @@ import {
   GitBranch,
   Plug,
   Settings,
+  LogOut,
   Sparkles,
   AlertTriangle,
   UserCog,
@@ -133,7 +134,7 @@ const ROUTE_TITLE_KEYS: Record<string, string> = {
 };
 
 export function AppShell() {
-  const { user, can } = useAuth();
+  const { user, can, logout } = useAuth();
   const { settingsOpen, setSettingsOpen } = useSettings();
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -385,9 +386,18 @@ export function AppShell() {
               >
                 <Settings className="w-4 h-4" />
               </button>
+              <button
+                type="button"
+                onClick={() => void logout()}
+                title={t('settings.signOut')}
+                aria-label={t('settings.signOut')}
+                className="p-1.5 rounded text-[#8E95A5] hover:bg-[#22252B] hover:text-rose-400 cursor-pointer transition-colors"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-2 rounded bg-[#181B1F] px-2.5 py-2 ring-1 ring-[#2C3235]">
+            <div className="flex items-center justify-between gap-1 rounded bg-[#181B1F] px-2.5 py-2 ring-1 ring-[#2C3235]">
               <button
                 type="button"
                 onClick={() => navigate('/account')}
@@ -428,6 +438,15 @@ export function AppShell() {
                 className="p-1.5 rounded text-[#8E95A5] hover:bg-[#22252B] hover:text-[#F0F2F5] cursor-pointer shrink-0 transition-colors"
               >
                 <Settings className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void logout()}
+                title={t('settings.signOut')}
+                aria-label={t('settings.signOut')}
+                className="p-1.5 rounded text-[#8E95A5] hover:bg-[#22252B] hover:text-rose-400 cursor-pointer shrink-0 transition-colors"
+              >
+                <LogOut className="w-4 h-4" />
               </button>
             </div>
           )}
