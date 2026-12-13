@@ -158,8 +158,8 @@ export function ContainersTab({
                   <option value="">Choose an uploaded artifact…</option>
                   {artifacts.map((a) => (
                     <option key={a.sha256} value={a.sha256}>
-                      {a.sha256.slice(0, 12)}… · {a.meta?.provenance?.filename || a.language} (
-                      {formatBytes(a.compressed_size_bytes)})
+                      {a.meta?.provenance?.filename ? `${a.meta.provenance.filename} · ` : ''}
+                      {a.sha256.slice(0, 12)}… ({formatBytes(a.compressed_size_bytes)})
                     </option>
                   ))}
                 </Select>
@@ -279,6 +279,8 @@ export function ContainersTab({
                   const hc = hydrateContainerConfig(c.config);
                   const envCount = Object.keys(hc.env).length;
                   const boundRoutes = routesForContainer(c.id);
+                  const art = artifacts.find((a) => a.sha256.toLowerCase() === c.artifact_sha256.toLowerCase());
+                  const filename = art?.meta?.provenance?.filename;
                   return (
                     <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-[#1C1F23]/60">
                       <td className="py-2.5 pr-3">
@@ -289,8 +291,27 @@ export function ContainersTab({
                           <span className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">{c.id}</span>
                         </div>
                       </td>
-                      <td className="py-2.5 pr-3 mono text-[11px] text-slate-600 dark:text-[#C7CDD6]">
-                        {c.artifact_sha256.slice(0, 14)}…
+                      <td className="py-2.5 pr-3">
+                        {filename ? (
+                          <div>
+                            <div className="mono text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                              {filename}
+                            </div>
+                            <div
+                              className="mono text-[10.5px] text-slate-400 dark:text-[#7D8596]"
+                              title={c.artifact_sha256}
+                            >
+                              {c.artifact_sha256.slice(0, 12)}…
+                            </div>
+                          </div>
+                        ) : (
+                          <span
+                            className="mono text-[11px] text-slate-600 dark:text-[#C7CDD6]"
+                            title={c.artifact_sha256}
+                          >
+                            {c.artifact_sha256.slice(0, 14)}…
+                          </span>
+                        )}
                       </td>
                       <td className="py-2.5 pr-3">
                         <div className="flex flex-wrap gap-1">

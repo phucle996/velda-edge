@@ -170,9 +170,9 @@ export function createDefaultRouteForm(
   upstreams: Upstream[],
   presetListenerId?: string,
 ): RouteFormState {
-  const listener =
-    (presetListenerId ? listeners.find((l) => l.id === presetListenerId) : undefined) ??
-    listeners[0];
+  const listener = presetListenerId
+    ? listeners.find((l) => l.id === presetListenerId)
+    : undefined;
   const proto = resolveListenerProtocol(listener) ?? 'http';
   const compatibleUpstream = upstreams.find((u) => isUpstreamCompatible(u, proto));
 

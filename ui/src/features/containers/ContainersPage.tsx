@@ -329,8 +329,8 @@ export function ContainersPage() {
                     <option value="">Select a stored artifact…</option>
                     {artifacts.map((a) => (
                       <option key={a.sha256} value={a.sha256}>
-                        {a.sha256.slice(0, 12)}… · {a.meta?.provenance?.filename || a.language} (
-                        {formatBytes(a.compressed_size_bytes)})
+                        {a.meta?.provenance?.filename ? `${a.meta.provenance.filename} · ` : ''}
+                        {a.sha256.slice(0, 12)}… ({formatBytes(a.compressed_size_bytes)})
                       </option>
                     ))}
                   </Select>

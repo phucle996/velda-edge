@@ -375,7 +375,7 @@ export function ETPsPage() {
                             <Plug className="w-3 h-3 text-slate-400" />
                           )}
                         </div>
-                        <span className="mono font-medium text-slate-900 dark:text-[#f0f2f5] max-w-[115px] truncate" title={item.id}>
+                        <span className="mono font-medium text-slate-900 dark:text-[#f0f2f5] max-w-[220px] truncate" title={item.id}>
                           {item.id}
                         </span>
                       </div>
@@ -391,7 +391,7 @@ export function ETPsPage() {
                       </div>
                     </td>
                     <td
-                      className="py-2 px-1.5 align-middle mono text-[11.5px] text-slate-600 dark:text-[#A5AEBE] max-w-[115px] truncate"
+                      className="py-2 px-1.5 align-middle mono text-[11.5px] text-slate-600 dark:text-[#A5AEBE] max-w-[260px] truncate"
                       title={summarizeEtpEndpoint(item.kind, item.settings)}
                     >
                       {summarizeEtpEndpoint(item.kind, item.settings)}

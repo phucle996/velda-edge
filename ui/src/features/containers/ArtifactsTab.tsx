@@ -214,7 +214,7 @@ export function ArtifactsTab({
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-[#DCE1E7] dark:border-[#2C3235] text-left text-[11px] uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-                  <th className="py-2 pr-3">Artifact SHA-256</th>
+                  <th className="py-2 pr-3">Artifact</th>
                   <th className="py-2 pr-3">Origin</th>
                   <th className="py-2 pr-3">Size</th>
                   <th className="py-2 pr-3">Bound Containers</th>
@@ -229,9 +229,15 @@ export function ArtifactsTab({
                   return (
                     <tr key={a.sha256} className="hover:bg-slate-50/70 dark:hover:bg-[#1C1F23]/60">
                       <td className="py-2.5 pr-3">
-                        <div className="flex items-center gap-1.5">
-                          <code className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                            {a.sha256.slice(0, 14)}…
+                        <div className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                          {prov?.filename || `${a.sha256.slice(0, 14)}…`}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <code
+                            className="mono text-[10.5px] text-slate-400 dark:text-[#7D8596]"
+                            title={a.sha256}
+                          >
+                            {a.sha256.slice(0, 12)}…
                           </code>
                           <button
                             type="button"
@@ -243,11 +249,6 @@ export function ArtifactsTab({
                           </button>
                           {copiedSha === a.sha256 && <span className="text-[10px] text-emerald-500">copied</span>}
                         </div>
-                        {prov?.filename && (
-                          <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5] mt-0.5">
-                            {prov.filename}
-                          </div>
-                        )}
                       </td>
                       <td className="py-2.5 pr-3">
                         <div className="flex flex-wrap items-center gap-1.5">
