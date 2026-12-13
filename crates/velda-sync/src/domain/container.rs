@@ -11,7 +11,7 @@ pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 4;
+pub const CURRENT_COMPILER_VERSION: u32 = 5;
 const TAG_CONTAINERS: [u8; 8] = *b"CONTAIN\0";
 
 pub const DEFAULT_MAX_REQUEST_BODY_BYTES: u32 = 64 * 1024;
@@ -89,6 +89,8 @@ pub struct ContainerSyncConfig {
     pub idle_ttl_ms: u64,
     #[serde(default = "default_code_bytes")]
     pub max_code_bytes: u32,
+    #[serde(default)]
+    pub reset_memory_on_reuse: bool,
 }
 
 impl ContainerSyncConfig {

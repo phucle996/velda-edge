@@ -29,6 +29,7 @@ pub struct ContainerWorker {
     etp_bindings: Box<[Arc<EtpInstance>]>,
     max_request_body_bytes: u32,
     slice_fuel: u64,
+    reset_memory_on_reuse: bool,
 }
 
 impl std::fmt::Debug for ContainerWorker {
@@ -148,6 +149,7 @@ impl ContainerWorker {
             etp_bindings: etp_bindings.into_boxed_slice(),
             max_request_body_bytes: cfg.max_request_body_bytes,
             slice_fuel: cfg.slice_fuel,
+            reset_memory_on_reuse: cfg.reset_memory_on_reuse,
         })
     }
 
@@ -275,6 +277,16 @@ impl ContainerWorker {
                 etp_calls = outcome.telemetry.etp_calls,
                 "container execution trapped; evicting instance from pool"
             );
+        } else if self.reset_memory_on_reuse {
+            if let Err(e) = lease.instance_mut().reset_dirty_memory(&self.image) {
+                tracing::warn!(
+                    container = %self.id,
+                    error = %e,
+                    "container dirty-memory reset failed; evicting instance from pool"
+                );
+            } else {
+                lease.mark_completed();
+            }
         } else {
             lease.mark_completed();
         }

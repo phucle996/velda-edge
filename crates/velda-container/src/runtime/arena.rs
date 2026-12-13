@@ -37,6 +37,7 @@ pub struct ContainerArena {
     pub value_stack_slots: usize,
     fiber_stack: Option<ArenaRegion>,
     dirty_bitmap: Box<[u64]>,
+    init_dirty_bitmap: Box<[u64]>,
     pub globals: Box<[u64]>,
     initial_globals: Box<[u64]>,
     mutable_segments: Box<[(u32, Box<[u8]>)]>,
@@ -152,6 +153,7 @@ impl ContainerArena {
             value_stack_slots,
             fiber_stack: None,
             dirty_bitmap: vec![0u64; bitmap_words].into_boxed_slice(),
+            init_dirty_bitmap: vec![0u64; bitmap_words].into_boxed_slice(),
             globals: live_globals,
             initial_globals,
             mutable_segments: mutable_segments.into_boxed_slice(),
@@ -236,8 +238,13 @@ impl ContainerArena {
         let ro_end = self.rodata_end as usize;
         let writable_len = self.writable_len;
         let mem = &mut self.region.as_mut_slice()[..writable_len];
-        for (word_idx, word) in self.dirty_bitmap.iter_mut().enumerate() {
-            let mut bits = *word;
+        for (word_idx, (word, init_word)) in self
+            .dirty_bitmap
+            .iter_mut()
+            .zip(self.init_dirty_bitmap.iter())
+            .enumerate()
+        {
+            let mut bits = *word | *init_word;
             *word = 0;
             while bits != 0 {
                 let tz = bits.trailing_zeros() as usize;
@@ -260,6 +267,12 @@ impl ContainerArena {
     }
 
     #[inline]
+    pub fn snapshot_init_dirty_pages(&mut self) {
+        self.init_dirty_bitmap.copy_from_slice(&self.dirty_bitmap);
+        self.dirty_bitmap.fill(0);
+    }
+
+    #[inline]
     pub fn clear_dirty_tracking(&mut self) {
         self.dirty_bitmap.fill(0);
     }
@@ -267,9 +280,31 @@ impl ContainerArena {
 
 impl Drop for ContainerArena {
     fn drop(&mut self) {
+        let ro_end = self.rodata_end as usize;
+        let writable_len = self.writable_len;
+        let mem = self.region.as_mut_slice();
+        for (word_idx, (word, init_word)) in self
+            .dirty_bitmap
+            .iter_mut()
+            .zip(self.init_dirty_bitmap.iter())
+            .enumerate()
+        {
+            let mut bits = *word | *init_word;
+            *word = 0;
+            while bits != 0 {
+                let tz = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let page = (word_idx << 6) + tz;
+                let start = (page * PAGE_SIZE).max(ro_end);
+                let end = ((page + 1) * PAGE_SIZE).min(writable_len);
+                if start < end {
+                    wipe_bytes(&mut mem[start..end]);
+                }
+            }
+        }
         if self.env_buf_len > 0 {
             let end = self.env_buf_off + self.env_buf_len;
-            wipe_bytes(&mut self.region.as_mut_slice()[self.env_buf_off..end]);
+            wipe_bytes(&mut mem[self.env_buf_off..end]);
         }
     }
 }

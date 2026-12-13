@@ -177,7 +177,7 @@ impl ContainerImage {
             )));
         }
 
-        arena.clear_dirty_tracking();
+        arena.snapshot_init_dirty_pages();
 
         Ok(ContainerInstance {
             arena,
@@ -237,6 +237,40 @@ pub struct ContainerInstance {
     pub(crate) prev_body_len: usize,
     pub(crate) prev_mut_len: usize,
     pub(crate) prev_log_len: usize,
+}
+
+impl ContainerInstance {
+    pub fn reset_dirty_memory(&mut self, image: &ContainerImage) -> Result<(), ContainerError> {
+        self.arena.reset_after_trap();
+        let mut host = ContainerHostCtx::new(image.module.meta, std::ptr::null_mut());
+        if let Some(start_fn) = image.module.start_func {
+            let mut fuel = image.module.limits.max_fuel;
+            image.exec_raw(&mut self.arena, &mut host, start_fn, &[], &mut fuel)?;
+        }
+        if let Some(init_fn) = image.module.export_initialize {
+            let mut fuel = image
+                .module
+                .limits
+                .max_fuel
+                .max(crate::limits::MAX_FUEL_LIMIT);
+            image.exec_raw(&mut self.arena, &mut host, init_fn, &[], &mut fuel)?;
+        }
+        let mut fuel = 100_000;
+        let _ = image.exec_raw(
+            &mut self.arena,
+            &mut host,
+            image.module.export_arena_ptr,
+            &[],
+            &mut fuel,
+        )?;
+        self.prev_meta_len = 0;
+        self.prev_header_len = 0;
+        self.prev_body_len = 0;
+        self.prev_mut_len = 0;
+        self.prev_log_len = 0;
+        self.arena.snapshot_init_dirty_pages();
+        Ok(())
+    }
 }
 
 #[derive(Debug)]

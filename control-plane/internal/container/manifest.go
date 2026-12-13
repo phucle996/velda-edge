@@ -97,6 +97,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	setDefault("max_concurrency_per_core", float64(defaultMaxConcurrency))
 	setDefault("idle_ttl_ms", float64(defaultIdleTTLMs))
 	setDefault("max_code_bytes", float64(defaultCodeBytes))
+	setDefault("reset_memory_on_reuse", false)
 
 	fm, okFM := cfg["fail_mode"].(string)
 	fm = strings.ToLower(strings.TrimSpace(fm))
@@ -180,6 +181,9 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 	if ttl, ok := cfg["idle_ttl_ms"].(float64); !ok || ttl < 0 || ttl > 86400000 {
 		return errx.Validation("invalid_config", "container idle_ttl_ms must be between 0 and 86400000")
+	}
+	if _, ok := cfg["reset_memory_on_reuse"].(bool); !ok {
+		return errx.Validation("invalid_config", "container reset_memory_on_reuse must be a boolean")
 	}
 	delete(cfg, "max_etp_calls")
 	delete(cfg, "max_rodata_bytes")
