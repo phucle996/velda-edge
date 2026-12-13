@@ -125,7 +125,7 @@ func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, m
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validateAndNormalizeETPAccess(ctx, actor, wsPrev, &parsed); err != nil {
+	if err := s.validateAndNormalizeETPAccess(actor, wsPrev, &parsed); err != nil {
 		return nil, err
 	}
 
@@ -166,7 +166,7 @@ func (s *Service) resolveETPOwner(ctx context.Context, actor user.Actor, request
 	return target.ID, target.EffectiveLevel(), nil
 }
 
-func (s *Service) validateAndNormalizeETPAccess(ctx context.Context, actor user.Actor, wsPrev syncbranch.WorkingDraft, parsed *configops.ImportRequest) error {
+func (s *Service) validateAndNormalizeETPAccess(actor user.Actor, wsPrev syncbranch.WorkingDraft, parsed *configops.ImportRequest) error {
 	prevETPs := make(map[string]etp.ETP, len(wsPrev.ETPs))
 	for _, e := range wsPrev.ETPs {
 		prevETPs[e.ID] = e
@@ -199,25 +199,12 @@ func (s *Service) validateAndNormalizeETPAccess(ctx context.Context, actor user.
 			if !etp.CanAccess(actor, existing.OwnerID, existing.OwnerLevel) {
 				return errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id))
 			}
-			reqOwner := strings.TrimSpace(parsed.ETPs[i].OwnerID)
-			if reqOwner != "" && reqOwner != existing.OwnerID {
-				oid, olvl, err := s.resolveETPOwner(ctx, actor, reqOwner)
-				if err != nil {
-					return err
-				}
-				parsed.ETPs[i].OwnerID = oid
-				parsed.ETPs[i].OwnerLevel = &olvl
-			} else {
-				parsed.ETPs[i].OwnerID = existing.OwnerID
-				olvl := existing.OwnerLevel
-				parsed.ETPs[i].OwnerLevel = &olvl
-			}
+			parsed.ETPs[i].OwnerID = existing.OwnerID
+			olvl := existing.OwnerLevel
+			parsed.ETPs[i].OwnerLevel = &olvl
 		} else {
-			oid, olvl, err := s.resolveETPOwner(ctx, actor, parsed.ETPs[i].OwnerID)
-			if err != nil {
-				return err
-			}
-			parsed.ETPs[i].OwnerID = oid
+			parsed.ETPs[i].OwnerID = actor.ID
+			olvl := actor.EffectiveLevel()
 			parsed.ETPs[i].OwnerLevel = &olvl
 		}
 	}

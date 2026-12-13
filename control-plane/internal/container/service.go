@@ -3,39 +3,25 @@ package container
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
-var validGitHubRepoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-
 type Service struct {
-	repo          *Repository
-	containerBin  string
-	githubAPIBase string
-	httpClient    *http.Client
+	repo         *Repository
+	containerBin string
 }
 
 func NewService(repo *Repository) *Service {
 	return &Service{
-		repo:          repo,
-		containerBin:  resolveContainerBinary(),
-		githubAPIBase: "https://api.github.com",
-		httpClient:    &http.Client{Timeout: 30 * time.Second},
+		repo:         repo,
+		containerBin: resolveContainerBinary(),
 	}
 }
 
@@ -116,19 +102,6 @@ func mergeProvenanceMeta(metaRaw json.RawMessage, prov ArtifactProvenance) json.
 		return metaRaw
 	}
 	return json.RawMessage(out)
-}
-
-func normalizeGitHubRepo(raw string) (string, error) {
-	r := strings.TrimSpace(raw)
-	r = strings.TrimPrefix(r, "https://github.com/")
-	r = strings.TrimPrefix(r, "http://github.com/")
-	r = strings.TrimPrefix(r, "github.com/")
-	r = strings.TrimSuffix(r, ".git")
-	r = strings.Trim(r, "/")
-	if !validGitHubRepoRe.MatchString(r) {
-		return "", fmt.Errorf("repo must be in 'owner/repo' format, got %q", raw)
-	}
-	return r, nil
 }
 
 func validateSHA256Hex(raw string) (string, error) {
@@ -217,126 +190,6 @@ func (s *Service) Upload(ctx context.Context, actor string, req UploadRequest) (
 		AotCompileMs:        parsed.AotCompileMs,
 		Stored:              true,
 	}, nil
-}
-
-func (s *Service) ImportGitHubRelease(ctx context.Context, actor string, in ImportReleaseRequest) (UploadResult, error) {
-	repo, err := normalizeGitHubRepo(in.Repo)
-	if err != nil {
-		return UploadResult{}, errx.Validation("invalid_repo", err.Error())
-	}
-	tag := strings.TrimSpace(in.Tag)
-	apiBase := strings.TrimRight(s.githubAPIBase, "/")
-	var releaseURL string
-	if tag == "" || strings.EqualFold(tag, "latest") {
-		releaseURL = fmt.Sprintf("%s/repos/%s/releases/latest", apiBase, repo)
-	} else {
-		releaseURL = fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBase, repo, url.PathEscape(tag))
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releaseURL, nil)
-	if err != nil {
-		return UploadResult{}, errx.Validation("invalid_request", err.Error())
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "velda-control-plane")
-	if tok := strings.TrimSpace(in.GitHubToken); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return UploadResult{}, errx.Validation("github_fetch_failed", "failed to query GitHub Release API: "+err.Error())
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return UploadResult{}, errx.Validation("github_release_error", fmt.Sprintf("GitHub API returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))))
-	}
-
-	var rel struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-		Target  string `json:"target_commitish"`
-		Assets  []struct {
-			Name               string `json:"name"`
-			Size               int64  `json:"size"`
-			URL                string `json:"url"`
-			BrowserDownloadURL string `json:"browser_download_url"`
-		} `json:"assets"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&rel); err != nil {
-		return UploadResult{}, errx.Validation("github_parse_error", err.Error())
-	}
-
-	wantName := strings.TrimSpace(in.AssetName)
-	var chosenName, downloadURL string
-	var chosenSize int64
-	for _, a := range rel.Assets {
-		match := (wantName != "" && a.Name == wantName) || (wantName == "" && strings.HasSuffix(strings.ToLower(a.Name), ".wasm"))
-		if !match {
-			continue
-		}
-		chosenName, chosenSize = a.Name, a.Size
-		if strings.TrimSpace(in.GitHubToken) != "" && a.URL != "" {
-			downloadURL = a.URL
-		} else {
-			downloadURL = a.BrowserDownloadURL
-		}
-		break
-	}
-	if downloadURL == "" {
-		return UploadResult{}, errx.Validation("asset_not_found", fmt.Sprintf("no matching .wasm asset found in release %s@%s", repo, rel.TagName))
-	}
-	if chosenSize > maxWasmUploadBytes {
-		return UploadResult{}, errx.Validation("wasm_too_large", fmt.Sprintf("asset %q exceeds 16 MiB limit", chosenName))
-	}
-
-	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
-	if err != nil {
-		return UploadResult{}, errx.Validation("invalid_download_url", err.Error())
-	}
-	dlReq.Header.Set("User-Agent", "velda-control-plane")
-	if tok := strings.TrimSpace(in.GitHubToken); tok != "" {
-		dlReq.Header.Set("Authorization", "Bearer "+tok)
-		dlReq.Header.Set("Accept", "application/octet-stream")
-	}
-	dlResp, err := s.httpClient.Do(dlReq)
-	if err != nil {
-		return UploadResult{}, errx.Validation("asset_download_failed", "failed to download release asset: "+err.Error())
-	}
-	defer func() { _ = dlResp.Body.Close() }()
-	if dlResp.StatusCode != http.StatusOK {
-		return UploadResult{}, errx.Validation("asset_download_failed", fmt.Sprintf("release asset download returned HTTP %d", dlResp.StatusCode))
-	}
-	rawWasm, err := io.ReadAll(io.LimitReader(dlResp.Body, maxWasmUploadBytes+1))
-	if err != nil {
-		return UploadResult{}, errx.Validation("asset_download_failed", err.Error())
-	}
-	if len(rawWasm) > maxWasmUploadBytes {
-		return UploadResult{}, errx.Validation("wasm_too_large", "downloaded .wasm exceeds 16 MiB limit")
-	}
-
-	if wantSHA := strings.ToLower(strings.TrimSpace(in.ExpectedSHA256)); wantSHA != "" {
-		sum := sha256.Sum256(rawWasm)
-		gotSHA := hex.EncodeToString(sum[:])
-		if gotSHA != wantSHA {
-			return UploadResult{}, errx.Validation("sha256_mismatch", fmt.Sprintf("downloaded asset sha256 %s does not match expected %s", gotSHA, wantSHA))
-		}
-	}
-
-	return s.Upload(ctx, actor, UploadRequest{
-		RawWasm:    rawWasm,
-		Limits:     in.Limits,
-		Language:   in.Language,
-		Serverless: true,
-		Provenance: ArtifactProvenance{
-			Source:    "github_release",
-			Filename:  chosenName,
-			GitRepo:   repo,
-			GitRef:    rel.TagName,
-			GitCommit: rel.Target,
-			CIRunURL:  rel.HTMLURL,
-		},
-	})
 }
 
 func (s *Service) Simulate(ctx context.Context, in SimulateRequest) (map[string]any, error) {

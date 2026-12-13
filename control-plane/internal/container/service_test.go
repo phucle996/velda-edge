@@ -80,7 +80,7 @@ func TestValidateContainerConfig(t *testing.T) {
 	}
 }
 
-func TestUploadGitHubReleaseAndSimulate(t *testing.T) {
+func TestUploadAndSimulate(t *testing.T) {
 	bin := resolveContainerBinary()
 	if _, err := exec.LookPath(bin); err != nil {
 		t.Skipf("velda-container binary not built at %s", bin)
@@ -97,29 +97,6 @@ func TestUploadGitHubReleaseAndSimulate(t *testing.T) {
 	rawWasm := buildMinimalTestWasm()
 	rawSum := sha256.Sum256(rawWasm)
 	rawHex := hex.EncodeToString(rawSum[:])
-
-	var ghSrv *httptest.Server
-	ghSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/acme/edge-fn/releases/tags/v1.0.0":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name":         "v1.0.0",
-				"html_url":         "https://github.com/acme/edge-fn/releases/tag/v1.0.0",
-				"target_commitish": "deadbeef1234",
-				"assets": []map[string]any{{
-					"name":                 "worker.wasm",
-					"size":                 len(rawWasm),
-					"browser_download_url": ghSrv.URL + "/download/worker.wasm",
-				}},
-			})
-		case "/download/worker.wasm":
-			_, _ = w.Write(rawWasm)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer ghSrv.Close()
-	svc.githubAPIBase = ghSrv.URL
 
 	router := gin.New()
 	mw := middleware.Set{
@@ -174,21 +151,6 @@ func TestUploadGitHubReleaseAndSimulate(t *testing.T) {
 		t.Fatalf("expected custom_script upload without velda_meta to fail, got: %d %s", wScript.Code, wScript.Body.String())
 	}
 
-	// 3. GitHub Release import WITHOUT contract
-	impBody, _ := json.Marshal(map[string]any{
-		"repo":            "acme/edge-fn",
-		"tag":             "v1.0.0",
-		"expected_sha256": rawHex,
-	})
-	reqImp := httptest.NewRequest(http.MethodPost, "/api/v1/containers/import-release", bytes.NewReader(impBody))
-	reqImp.Header.Set("Content-Type", "application/json")
-	wImp := httptest.NewRecorder()
-	router.ServeHTTP(wImp, reqImp)
-	if wImp.Code != http.StatusCreated {
-		t.Fatalf("import-release failed: %d %s", wImp.Code, wImp.Body.String())
-	}
-
-	// 4. Simulate stored serverless artifact with env
 	simBody, _ := json.Marshal(map[string]any{
 		"artifact_sha256":  upResp.SHA256,
 		"env":              map[string]string{"API_KEY": "s3cr3t"},

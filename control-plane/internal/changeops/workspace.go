@@ -564,14 +564,9 @@ func (s *Service) saveETP(isCreate bool) gin.HandlerFunc {
 		}
 
 		resolvedOwnerID := actor.ID
-		if isCreate || (strings.TrimSpace(req.OwnerID) != "" && existing != nil && strings.TrimSpace(req.OwnerID) != existing.OwnerID) {
-			oid, olvl, rerr := s.resolveETPOwner(c.Request.Context(), actor, req.OwnerID)
-			if rerr != nil {
-				errx.Write(c, rerr)
-				return
-			}
-			resolvedOwnerID = oid
-			req.OwnerID = oid
+		if isCreate {
+			req.OwnerID = actor.ID
+			olvl := actor.EffectiveLevel()
 			req.OwnerLevel = &olvl
 		} else if existing != nil {
 			resolvedOwnerID = existing.OwnerID

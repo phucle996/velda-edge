@@ -140,24 +140,6 @@ func (h *Handler) uploadArtifact(c *gin.Context, serverless bool) {
 	c.JSON(http.StatusCreated, res)
 }
 
-func (h *Handler) ImportGitHubRelease(c *gin.Context) {
-	var in ImportReleaseRequest
-	if err := c.ShouldBindJSON(&in); err != nil {
-		errx.Write(c, errx.Validation("invalid_json", err.Error()))
-		return
-	}
-	res, err := h.svc.ImportGitHubRelease(c.Request.Context(), c.GetString(middleware.ActorNameContextKey), in)
-	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	if !res.OK {
-		c.JSON(http.StatusOK, res)
-		return
-	}
-	c.JSON(http.StatusCreated, res)
-}
-
 func (h *Handler) Simulate(c *gin.Context) {
 	var in SimulateRequest
 	if err := c.ShouldBindJSON(&in); err != nil {

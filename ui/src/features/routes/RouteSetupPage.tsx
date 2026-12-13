@@ -10,6 +10,7 @@ import {
   Code2,
   Copy,
   ExternalLink,
+  Plug,
   Puzzle,
   Radio,
   Route as RouteIcon,
@@ -490,7 +491,7 @@ export function RouteSetupPage() {
                   </label>
                 }
               >
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <Field label="Route ID" hint="slug" required>
                     <Input
                       className="mono"
@@ -517,106 +518,123 @@ export function RouteSetupPage() {
                       })}
                     </Select>
                   </Field>
+                  <Field label="Target Type" hint="upstream · container · etp" required>
+                    <div className="inline-flex w-full rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] p-0.5 text-[11.5px]">
+                      <button
+                        type="button"
+                        disabled={!canWrite}
+                        onClick={() => updateForm({ targetType: 'upstream' })}
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded font-medium transition-colors cursor-pointer ${
+                          form.targetType === 'upstream'
+                            ? 'bg-white dark:bg-[#22252B] text-[#24292E] dark:text-[#F0F2F5] shadow-xs'
+                            : 'text-slate-500 dark:text-[#8E95A5] hover:text-[#24292E] dark:hover:text-[#F0F2F5]'
+                        }`}
+                      >
+                        <Server className="w-3.5 h-3.5" /> Upstream
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canWrite}
+                        onClick={() =>
+                          updateForm({
+                            targetType: 'container',
+                            containerId: form.containerId || containers[0]?.id || '',
+                          })
+                        }
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded font-medium transition-colors cursor-pointer ${
+                          form.targetType === 'container'
+                            ? 'bg-white dark:bg-[#22252B] text-[#24292E] dark:text-[#F0F2F5] shadow-xs'
+                            : 'text-slate-500 dark:text-[#8E95A5] hover:text-[#24292E] dark:hover:text-[#F0F2F5]'
+                        }`}
+                      >
+                        <Box className="w-3.5 h-3.5" /> Container
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canWrite}
+                        onClick={() =>
+                          updateForm({
+                            targetType: 'etp',
+                            etpId: form.etpId || etps[0]?.id || '',
+                          })
+                        }
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded font-medium transition-colors cursor-pointer ${
+                          form.targetType === 'etp'
+                            ? 'bg-white dark:bg-[#22252B] text-[#24292E] dark:text-[#F0F2F5] shadow-xs'
+                            : 'text-slate-500 dark:text-[#8E95A5] hover:text-[#24292E] dark:hover:text-[#F0F2F5]'
+                        }`}
+                      >
+                        <Plug className="w-3.5 h-3.5" /> ETP
+                      </button>
+                    </div>
+                  </Field>
                   <Field
-                    label={proto === 'etp' ? 'ETP Target' : proto === 'http' ? 'Target' : 'Upstream'}
+                    label={
+                      form.targetType === 'etp'
+                        ? 'ETP Target'
+                        : form.targetType === 'container'
+                          ? 'Container Target'
+                          : 'Upstream Target'
+                    }
                     hint={
-                      proto === 'etp'
-                        ? 'Expose ETP on this L4 ETP listener'
-                        : proto === 'http'
-                          ? form.targetType === 'container'
-                            ? 'Serverless .wasm target'
-                            : 'HTTP upstream'
-                          : `${protocolLabel(proto)} compatible`
+                      form.targetType === 'etp'
+                        ? 'L4 ETP transport'
+                        : form.targetType === 'container'
+                          ? 'Serverless .wasm target'
+                          : 'Backend upstream'
                     }
                     required
                   >
-                    <div className="space-y-1.5">
-                      {proto === 'http' && (
-                        <div className="inline-flex w-full rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] p-0.5 text-[11px]">
-                          <button
-                            type="button"
-                            disabled={!canWrite}
-                            onClick={() => updateForm({ targetType: 'upstream' })}
-                            className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded font-medium transition-colors ${
-                              form.targetType === 'upstream'
-                                ? 'bg-white dark:bg-[#22252B] text-[#24292E] dark:text-[#F0F2F5] shadow-xs'
-                                : 'text-slate-500 dark:text-[#8E95A5]'
-                            }`}
-                          >
-                            <Server className="w-3 h-3" /> Upstream
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!canWrite}
-                            onClick={() =>
-                              updateForm({
-                                targetType: 'container',
-                                containerId: form.containerId || containers[0]?.id || '',
-                              })
-                            }
-                            className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded font-medium transition-colors ${
-                              form.targetType === 'container'
-                                ? 'bg-white dark:bg-[#22252B] text-[#24292E] dark:text-[#F0F2F5] shadow-xs'
-                                : 'text-slate-500 dark:text-[#8E95A5]'
-                            }`}
-                          >
-                            <Box className="w-3 h-3" /> Container
-                          </button>
-                        </div>
-                      )}
-                      {proto === 'etp' ? (
-                        <Select
-                          value={form.etpId}
-                          disabled={!canWrite}
-                          onChange={(e) => updateForm({ targetType: 'etp', etpId: e.target.value })}
-                        >
-                          <option value="">
-                            {etps.length === 0 ? 'No ETP transports configured' : 'Select ETP…'}
+                    {form.targetType === 'etp' ? (
+                      <Select
+                        value={form.etpId}
+                        disabled={!canWrite}
+                        onChange={(e) => updateForm({ etpId: e.target.value })}
+                      >
+                        <option value="">
+                          {etps.length === 0 ? 'No ETPs' : 'Select ETP…'}
+                        </option>
+                        {etps.map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {e.id} ({e.kind})
                           </option>
-                          {etps.map((e) => (
-                            <option key={e.id} value={e.id}>
-                              {e.id} ({e.kind})
+                        ))}
+                      </Select>
+                    ) : form.targetType === 'container' ? (
+                      <Select
+                        value={form.containerId}
+                        disabled={!canWrite}
+                        onChange={(e) => updateForm({ containerId: e.target.value })}
+                      >
+                        <option value="">
+                          {containers.length === 0 ? 'No containers' : 'Select container…'}
+                        </option>
+                        {containers.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.id} ({c.artifact_sha256.slice(0, 10)}…)
+                          </option>
+                        ))}
+                      </Select>
+                    ) : (
+                      <Select
+                        value={form.upstreamId}
+                        disabled={!canWrite}
+                        onChange={(e) => updateForm({ upstreamId: e.target.value })}
+                      >
+                        <option value="">
+                          {upstreamOptions.length === 0 ? 'No upstreams' : 'Select upstream…'}
+                        </option>
+                        {upstreamOptions.map((u) => {
+                          const ok = isUpstreamCompatible(u, proto);
+                          return (
+                            <option key={u.id} value={u.id}>
+                              {u.id} ({u.transport_protocol}/{u.application_protocol})
+                              {!ok ? ' — incompatible' : ''}
                             </option>
-                          ))}
-                        </Select>
-                      ) : proto === 'http' && form.targetType === 'container' ? (
-                        <Select
-                          value={form.containerId}
-                          disabled={!canWrite}
-                          onChange={(e) => updateForm({ containerId: e.target.value })}
-                        >
-                          <option value="">
-                            {containers.length === 0 ? 'No containers configured' : 'Select container…'}
-                          </option>
-                          {containers.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.id} ({c.artifact_sha256.slice(0, 10)}…)
-                            </option>
-                          ))}
-                        </Select>
-                      ) : (
-                        <Select
-                          value={form.upstreamId}
-                          disabled={!canWrite}
-                          onChange={(e) => updateForm({ upstreamId: e.target.value })}
-                        >
-                          <option value="">
-                            {upstreamOptions.length === 0
-                              ? `No ${protocolLabel(proto)} upstreams`
-                              : 'Select upstream…'}
-                          </option>
-                          {upstreamOptions.map((u) => {
-                            const ok = isUpstreamCompatible(u, proto);
-                            return (
-                              <option key={u.id} value={u.id}>
-                                {u.id} ({u.transport_protocol}/{u.application_protocol})
-                                {!ok ? ' — incompatible' : ''}
-                              </option>
-                            );
-                          })}
-                        </Select>
-                      )}
-                    </div>
+                          );
+                        })}
+                      </Select>
+                    )}
                   </Field>
                 </div>
               </Panel>
@@ -1028,24 +1046,24 @@ export function RouteSetupPage() {
               <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] px-3 py-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-[#7D8596]">
-                    {proto === 'etp'
+                    {form.targetType === 'etp'
                       ? 'Exposed ETP Transport'
-                      : proto === 'http' && form.targetType === 'container'
+                      : form.targetType === 'container'
                         ? 'Serverless Container'
                         : 'Backend Upstream'}
                   </span>
-                  {proto === 'etp' ? (
+                  {form.targetType === 'etp' ? (
                     <Badge tone="amber">ETP L4</Badge>
-                  ) : proto === 'http' && form.targetType === 'container' ? (
+                  ) : form.targetType === 'container' ? (
                     <Badge tone="purple">Wasm</Badge>
                   ) : (
                     selectedUpstream?.tls && <Badge tone="green">TLS</Badge>
                   )}
                 </div>
-                {proto === 'etp' ? (
+                {form.targetType === 'etp' ? (
                   <>
                     <div className="flex items-center gap-1.5 mt-1 mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                      <Server className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <Plug className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                       <span className="truncate">{selectedEtp?.id ?? 'Unbound'}</span>
                     </div>
                     {selectedEtp && (
@@ -1054,7 +1072,7 @@ export function RouteSetupPage() {
                       </div>
                     )}
                   </>
-                ) : proto === 'http' && form.targetType === 'container' ? (
+                ) : form.targetType === 'container' ? (
                   <>
                     <div className="flex items-center gap-1.5 mt-1 mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
                       <Box className="w-3.5 h-3.5 text-purple-500 shrink-0" />
@@ -1118,7 +1136,7 @@ export function RouteSetupPage() {
                           {r.id}
                         </div>
                         <div className="mono text-[10.5px] text-slate-500 dark:text-[#8E95A5] truncate">
-                          {rule} → {r.upstream_id}
+                          {rule} → {r.etp_id || r.container_id || r.upstream_id}
                         </div>
                       </div>
                       <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
@@ -1134,7 +1152,7 @@ export function RouteSetupPage() {
       <ConfirmDialog
         open={deleteOpen}
         title="Delete Draft Route?"
-        message={`Delete route "${editingRoute?.id}" (${editingRoute?.listener_id} → ${editingRoute?.upstream_id}) from the Working Draft?`}
+        message={`Delete route "${editingRoute?.id}" (${editingRoute?.listener_id} → ${editingRoute?.etp_id || editingRoute?.container_id || editingRoute?.upstream_id}) from the Working Draft?`}
         confirmLabel="Delete Route"
         onCancel={() => setDeleteOpen(false)}
         onConfirm={() => void confirmDelete()}

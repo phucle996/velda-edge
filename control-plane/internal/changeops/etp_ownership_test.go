@@ -140,7 +140,7 @@ func TestETPOwnershipAndHierarchy(t *testing.T) {
 
 	// Hierarchy: admin(L0) -> lead(L1) -> alice(L2), bob(L2) -> junior(L3).
 	mustRole("lead-role", rootCookies)
-	_ = mustUser("lead", "lead-role", rootCookies)
+	lead := mustUser("lead", "lead-role", rootCookies)
 	leadCookies := login("lead", "Password123!")
 
 	mustRole("dev-role", leadCookies)
@@ -341,18 +341,22 @@ func TestETPOwnershipAndHierarchy(t *testing.T) {
 		t.Fatalf("demoted bob must get 404 on L2 pg-alice, got %d", w.Code)
 	}
 
-	// Delegation on create: lead delegates new ETP to subordinate bob (L3), rejected if delegating to unknown/superior.
-	wDel := doReq(http.MethodPost, "/api/v1/etps", map[string]any{
-		"id":       "pg-delegated",
+	// Creator-only ownership on create: spoofed owner_id is ignored and owner is always the creator (lead).
+	wOwn := doReq(http.MethodPost, "/api/v1/etps", map[string]any{
+		"id":       "pg-creator-only",
 		"kind":     "postgres",
 		"security": "plain",
 		"owner_id": bob.ID,
 		"settings": map[string]any{"host": "127.0.0.1", "port": 5432, "database": "sub", "user": "sub"},
 	}, leadCookies, nil)
-	if wDel.Code != http.StatusCreated {
-		t.Fatalf("lead delegate create ETP to bob: %d %s", wDel.Code, wDel.Body.String())
+	if wOwn.Code != http.StatusCreated {
+		t.Fatalf("lead create ETP: %d %s", wOwn.Code, wOwn.Body.String())
 	}
-	if !bytes.Contains(wDel.Body.Bytes(), []byte(bob.ID)) {
-		t.Fatalf("delegated ETP response must record bob as owner: %s", wDel.Body.String())
+	var ownResp struct {
+		OwnerID string `json:"owner_id"`
+	}
+	_ = json.Unmarshal(wOwn.Body.Bytes(), &ownResp)
+	if ownResp.OwnerID != lead.ID {
+		t.Fatalf("created ETP must always be owned by creator %s, got %s (%s)", lead.ID, ownResp.OwnerID, wOwn.Body.String())
 	}
 }

@@ -260,8 +260,8 @@ export function buildRoutePayload(form: RouteFormState, listener?: Listener) {
         }
       : { protocol: proto === 'etp' ? 'tcp' : proto };
 
-  const useEtp = proto === 'etp';
-  const useContainer = proto === 'http' && form.targetType === 'container';
+  const useEtp = form.targetType === 'etp';
+  const useContainer = form.targetType === 'container';
 
   return {
     id: form.id.trim(),
@@ -307,18 +307,20 @@ export function getRouteValidationWarnings(
   const upstream = upstreams.find((u) => u.id === form.upstreamId);
   const proto = resolveListenerProtocol(listener) ?? form.fallbackProtocol;
 
-  if (proto === 'etp' || form.targetType === 'etp') {
-    if (proto !== 'etp') {
+  if (form.targetType === 'etp') {
+    if (listener && proto !== 'etp') {
       warnings.push(`ETPs can only be exposed on L4 ETP listeners, not ${protocolLabel(proto)}.`);
     } else if (!form.etpId) {
-      warnings.push('Select an ETP target to expose on this ETP listener.');
+      warnings.push('Select an ETP target.');
     }
   } else if (form.targetType === 'container') {
-    if (proto !== 'http') {
+    if (listener && proto !== 'http') {
       warnings.push(`Containers can only be targeted by HTTP listeners, not ${protocolLabel(proto)}.`);
     } else if (!form.containerId) {
       warnings.push('Select a Serverless Container target.');
     }
+  } else if (listener && proto === 'etp') {
+    warnings.push('L4 ETP listeners require an ETP target.');
   } else if (upstream && !isUpstreamCompatible(upstream, proto)) {
     warnings.push(
       `Upstream "${upstream.id}" (${upstream.transport_protocol}/${upstream.application_protocol}) is incompatible with ${protocolLabel(proto)} listener "${form.listenerId}".`,

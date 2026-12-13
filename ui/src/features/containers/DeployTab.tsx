@@ -3,16 +3,15 @@ import { Link } from 'react-router-dom';
 import {
   CheckCircle2,
   Copy,
-  GitBranch,
   KeyRound,
   Play,
   Plus,
+  Rocket,
   Terminal,
-  Upload,
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import { Badge, Button, Field, Input, Panel, Select } from '../../components/ui';
+import { Badge, Button, Field, Panel } from '../../components/ui';
 import { formatBytes, type UploadArtifactResult } from './types';
 
 interface DeployTabProps {
@@ -30,15 +29,7 @@ export function DeployTab({
 }: DeployTabProps) {
   const [wasmFile, setWasmFile] = useState<File | null>(null);
   const [wasmBase64, setWasmBase64] = useState('');
-  const [language, setLanguage] = useState('wasm');
-  const [uploading, setUploading] = useState(false);
-
-  const [ghRepo, setGhRepo] = useState('');
-  const [ghTag, setGhTag] = useState('latest');
-  const [ghAsset, setGhAsset] = useState('');
-  const [ghSha, setGhSha] = useState('');
-  const [ghToken, setGhToken] = useState('');
-  const [importing, setImporting] = useState(false);
+  const [deploying, setDeploying] = useState(false);
 
   const [result, setResult] = useState<UploadArtifactResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -69,9 +60,9 @@ export function DeployTab({
     reader.readAsArrayBuffer(f);
   };
 
-  const handleUpload = async () => {
+  const handleDeploy = async () => {
     if (!wasmBase64 || !wasmFile) return;
-    setUploading(true);
+    setDeploying(true);
     setErrorMsg(null);
     setResult(null);
     try {
@@ -80,8 +71,8 @@ export function DeployTab({
         body: {
           wasm_base64: wasmBase64,
           filename: wasmFile.name,
-          language,
-          source: 'upload',
+          language: 'wasm',
+          source: 'deploy',
         },
       });
       setResult(res);
@@ -91,39 +82,9 @@ export function DeployTab({
         setErrorMsg(res.error);
       }
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Upload failed');
+      setErrorMsg(e instanceof Error ? e.message : 'Deploy failed');
     } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleImportRelease = async () => {
-    if (!ghRepo.trim()) return;
-    setImporting(true);
-    setErrorMsg(null);
-    setResult(null);
-    try {
-      const res = await apiRequest<UploadArtifactResult>('/api/v1/containers/import-release', {
-        method: 'POST',
-        body: {
-          repo: ghRepo.trim(),
-          tag: ghTag.trim() || 'latest',
-          asset_name: ghAsset.trim() || undefined,
-          expected_sha256: ghSha.trim().toLowerCase() || undefined,
-          github_token: ghToken.trim() || undefined,
-        },
-      });
-      setResult(res);
-      if (res.ok && res.sha256) {
-        setGhToken('');
-        onArtifactStored(res.sha256);
-      } else if (res.error) {
-        setErrorMsg(res.error);
-      }
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'GitHub Release import failed');
-    } finally {
-      setImporting(false);
+      setDeploying(false);
     }
   };
 
@@ -133,19 +94,18 @@ on:
     branches: [main]
 
 jobs:
-  build-and-push:
+  build-and-deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build .wasm artifact
         run: cargo build --target wasm32-unknown-unknown --release
-      - name: Push artifact to Velda Control Plane
+      - name: Deploy artifact to Velda Control Plane
         run: |
           curl -fsS -X POST "${origin}/api/v1/containers/artifacts" \\
             -H "X-Velda-Api-Key: \${{ secrets.VELDA_API_KEY }}" \\
             -H "X-Velda-Api-Secret: \${{ secrets.VELDA_API_SECRET }}" \\
             -F "file=@target/wasm32-unknown-unknown/release/worker.wasm" \\
-            -F "language=rust" \\
             -F "git_repo=\${{ github.repository }}" \\
             -F "git_ref=\${{ github.ref_name }}" \\
             -F "git_commit=\${{ github.sha }}" \\
@@ -165,7 +125,7 @@ jobs:
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 font-medium text-emerald-700 dark:text-emerald-300">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Validated & stored immutable artifact</span>
+              <span>Deployed & validated immutable artifact</span>
               <Badge tone="neutral" className="mono">
                 {formatBytes(result.raw_size_bytes)} → {formatBytes(result.compressed_size_bytes)} zstd
               </Badge>
@@ -185,120 +145,42 @@ jobs:
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        <Panel title="Upload .wasm Artifact" subtitle="Upload a pre-compiled .wasm binary directly from your machine.">
-          <div className="space-y-3">
-            <Field label=".wasm Binary" required hint="Max 16 MiB · Validated statically on upload">
-              <input
-                type="file"
-                accept=".wasm,application/wasm"
-                disabled={!canWrite}
-                onChange={handleFileChange}
-                className="block w-full text-xs text-slate-600 dark:text-[#C7CDD6] file:mr-3 file:py-1.5 file:px-3 file:rounded file:border file:border-[#DCE1E7] dark:file:border-[#2C3235] file:text-xs file:font-medium file:bg-slate-50 dark:file:bg-[#1C1F23] file:text-[#24292E] dark:file:text-[#F0F2F5] hover:file:border-[var(--velda-accent)]"
-              />
-              {wasmFile && (
-                <p className="mt-1 text-[11px] mono text-slate-500 dark:text-[#8E95A5]">
-                  Selected: {wasmFile.name} ({formatBytes(wasmFile.size)})
-                </p>
-              )}
-            </Field>
+      <Panel
+        title="Deploy .wasm Artifact"
+        subtitle="Deploy a compiled .wasm binary directly from your machine to the Control Plane registry."
+      >
+        <div className="space-y-3">
+          <Field label=".wasm Binary" required hint="Max 16 MiB · Validated & compressed statically on deploy">
+            <input
+              type="file"
+              accept=".wasm,application/wasm"
+              disabled={!canWrite}
+              onChange={handleFileChange}
+              className="block w-full text-xs text-slate-600 dark:text-[#C7CDD6] file:mr-3 file:py-1.5 file:px-3 file:rounded file:border file:border-[#DCE1E7] dark:file:border-[#2C3235] file:text-xs file:font-medium file:bg-slate-50 dark:file:bg-[#1C1F23] file:text-[#24292E] dark:file:text-[#F0F2F5] hover:file:border-[var(--velda-accent)]"
+            />
+            {wasmFile && (
+              <p className="mt-1 text-[11px] mono text-slate-500 dark:text-[#8E95A5]">
+                Selected: {wasmFile.name} ({formatBytes(wasmFile.size)})
+              </p>
+            )}
+          </Field>
 
-            <Field label="Source Language Label">
-              <Select value={language} onChange={(e) => setLanguage(e.target.value)}>
-                <option value="wasm">wasm</option>
-                <option value="rust">rust</option>
-                <option value="go">go (tinygo)</option>
-                <option value="zig">zig</option>
-                <option value="c">c</option>
-                <option value="assemblyscript">assemblyscript</option>
-              </Select>
-            </Field>
-
-            <div className="flex justify-end">
-              <Button
-                variant="primary"
-                disabled={!canWrite || !wasmBase64 || uploading}
-                onClick={() => void handleUpload()}
-              >
-                <Upload className="w-3.5 h-3.5" />
-                {uploading ? 'Validating & Storing…' : 'Upload & Validate .wasm'}
-              </Button>
-            </div>
+          <div className="flex justify-end">
+            <Button
+              variant="primary"
+              disabled={!canWrite || !wasmBase64 || deploying}
+              onClick={() => void handleDeploy()}
+            >
+              <Rocket className="w-3.5 h-3.5" />
+              {deploying ? 'Deploying…' : 'Deploy .wasm'}
+            </Button>
           </div>
-        </Panel>
-
-        <Panel
-          title="Import from GitHub Release"
-          subtitle="Pull a pre-built .wasm asset directly from a GitHub Release tag over HTTPS."
-        >
-          <div className="space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div className="sm:col-span-2">
-                <Field label="Repository (owner/repo)" required>
-                  <Input
-                    value={ghRepo}
-                    onChange={(e) => setGhRepo(e.target.value)}
-                    placeholder="acme/velda-workers"
-                    className="mono text-xs"
-                  />
-                </Field>
-              </div>
-              <Field label="Release Tag">
-                <Input
-                  value={ghTag}
-                  onChange={(e) => setGhTag(e.target.value)}
-                  placeholder="latest or v1.2.0"
-                  className="mono text-xs"
-                />
-              </Field>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <Field label="Asset Filename" hint="Blank = first .wasm asset">
-                <Input
-                  value={ghAsset}
-                  onChange={(e) => setGhAsset(e.target.value)}
-                  placeholder="worker.wasm"
-                  className="mono text-xs"
-                />
-              </Field>
-              <Field label="Expected SHA-256" hint="Optional checksum verification">
-                <Input
-                  value={ghSha}
-                  onChange={(e) => setGhSha(e.target.value)}
-                  placeholder="64-char hex checksum"
-                  className="mono text-xs"
-                />
-              </Field>
-            </div>
-
-            <Field label="GitHub Token (private repo only)" hint="Used once for download, never stored">
-              <Input
-                type="password"
-                value={ghToken}
-                onChange={(e) => setGhToken(e.target.value)}
-                placeholder="ghp_… (leave empty for public releases)"
-                className="mono text-xs"
-              />
-            </Field>
-
-            <div className="flex justify-end">
-              <Button
-                variant="primary"
-                disabled={!canWrite || !ghRepo.trim() || importing}
-                onClick={() => void handleImportRelease()}
-              >
-                <GitBranch className="w-3.5 h-3.5" />
-                {importing ? 'Fetching Release…' : 'Pull Release .wasm'}
-              </Button>
-            </div>
-          </div>
-        </Panel>
-      </div>
+        </div>
+      </Panel>
 
       <Panel
-        title="Git CI Push Integration (GitHub Actions / GitLab CI)"
-        subtitle="Build in your CI pipeline and push the compiled .wasm artifact directly to Control Plane using a scoped API Token."
+        title="CI/CD Deploy Integration (GitHub Actions / GitLab CI)"
+        subtitle="Build in your CI pipeline and deploy the compiled .wasm artifact via API using a scoped API Key."
         actions={
           <div className="flex items-center gap-2">
             <Link

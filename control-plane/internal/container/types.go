@@ -77,16 +77,6 @@ type UploadResult struct {
 	Stored              bool            `json:"stored,omitempty"`
 }
 
-type ImportReleaseRequest struct {
-	Repo           string           `json:"repo"`
-	Tag            string           `json:"tag"`
-	AssetName      string           `json:"asset_name"`
-	ExpectedSHA256 string           `json:"expected_sha256"`
-	GitHubToken    string           `json:"github_token"`
-	Limits         *ContainerLimits `json:"limits"`
-	Language       string           `json:"language"`
-}
-
 type SimulateRequest struct {
 	ArtifactSHA256      string            `json:"artifact_sha256"`
 	WasmBase64          string            `json:"wasm_base64"`

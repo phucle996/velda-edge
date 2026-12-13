@@ -13,8 +13,8 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Rocket,
   Trash2,
-  Upload,
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
@@ -40,11 +40,9 @@ type ActiveTab = 'containers' | 'deploy' | 'artifacts' | 'simulator';
 function sourceBadge(src?: string) {
   switch (src) {
     case 'ci_push':
-      return <Badge tone="blue">CI Push</Badge>;
-    case 'github_release':
-      return <Badge tone="purple">GitHub Release</Badge>;
+      return <Badge tone="blue">CI Deploy</Badge>;
     default:
-      return <Badge tone="neutral">Upload</Badge>;
+      return <Badge tone="neutral">Deploy</Badge>;
   }
 }
 
@@ -271,7 +269,7 @@ export function ContainersPage() {
               : 'border-transparent text-slate-500 dark:text-[#8E95A5] hover:text-[#24292E] dark:hover:text-[#F0F2F5]'
           }`}
         >
-          <Upload className="w-3.5 h-3.5" />
+          <Rocket className="w-3.5 h-3.5" />
           Deploy & CI
         </button>
         <button
@@ -336,7 +334,7 @@ export function ContainersPage() {
           subtitle="Artifacts are content-addressed by SHA-256, stored zstd-compressed, and compiled to native CPU machine code on velda-edge."
           actions={
             <Button size="sm" variant="primary" onClick={() => switchTab('deploy')}>
-              <Upload className="w-3.5 h-3.5" /> Upload / Import .wasm
+              <Rocket className="w-3.5 h-3.5" /> Deploy .wasm
             </Button>
           }
         >
@@ -345,8 +343,8 @@ export function ContainersPage() {
               <Package className="w-8 h-8 text-slate-400 mx-auto" />
               <p className="text-sm font-medium text-[#24292E] dark:text-[#F0F2F5]">No container artifacts yet</p>
               <p className="text-xs text-slate-500 dark:text-[#8E95A5]">
-                Upload a pre-built <code className="mono">.wasm</code> file, pull from a GitHub Release, or push from
-                your CI workflow.
+                Deploy a compiled <code className="mono">.wasm</code> binary directly or push from your CI workflow
+                with an API Key.
               </p>
             </div>
           ) : (
