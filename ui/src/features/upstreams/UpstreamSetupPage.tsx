@@ -184,7 +184,10 @@ export function UpstreamSetupPage() {
     const needsQuicTls =
       nextApp === 'http3' || (nextApp === 'grpc' && nextTransport === 'quic');
     let nextTlsEnabled = form.tls.enabled;
-    if (needsQuicTls && !form.tls.enabled) {
+    if (nextTransport === 'rdma') {
+      nextTlsEnabled = false;
+      setAutoTlsEnabled(false);
+    } else if (needsQuicTls && !form.tls.enabled) {
       nextTlsEnabled = true;
       setAutoTlsEnabled(true);
     } else if (!needsQuicTls && autoTlsEnabled) {
@@ -207,7 +210,10 @@ export function UpstreamSetupPage() {
     const needsQuicTls =
       form.appProto === 'http3' || (form.appProto === 'grpc' && nextTransport === 'quic');
     let nextTlsEnabled = form.tls.enabled;
-    if (needsQuicTls && !form.tls.enabled) {
+    if (nextTransport === 'rdma') {
+      nextTlsEnabled = false;
+      setAutoTlsEnabled(false);
+    } else if (needsQuicTls && !form.tls.enabled) {
       nextTlsEnabled = true;
       setAutoTlsEnabled(true);
     } else if (!needsQuicTls && autoTlsEnabled) {
@@ -1040,7 +1046,7 @@ export function UpstreamSetupPage() {
                   <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
                     <Switch
                       checked={form.tls.enabled}
-                      disabled={!canWrite}
+                      disabled={!canWrite || form.transport === 'rdma'}
                       onChange={(en) => {
                         setAutoTlsEnabled(false);
                         updateForm({
@@ -1172,7 +1178,9 @@ export function UpstreamSetupPage() {
                   </div>
                 ) : (
                   <div className="text-xs text-slate-500 dark:text-[#8E95A5]">
-                    Connections to backend endpoints use plaintext {form.transport.toUpperCase()}. Toggle the switch above to enable TLS or mTLS.
+                    {form.transport === 'rdma'
+                      ? 'RDMA transport operates directly over zero-copy RDMA fabric without TLS.'
+                      : `Connections to backend endpoints use plaintext ${form.transport.toUpperCase()}. Toggle the switch above to enable TLS or mTLS.`}
                   </div>
                 )}
               </Panel>

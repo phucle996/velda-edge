@@ -228,12 +228,13 @@ pub fn build_upstreams(
         let transport = config.protocol.transport.to_ascii_lowercase();
         let app = config.protocol.application.to_ascii_lowercase();
 
+        let is_rdma = transport == "rdma";
         let is_quic =
             app == "http3" || (app == "grpc" && matches!(transport.as_str(), "quic" | "udp"));
         let expected_alpn = match app.as_str() {
-            "http1" => Some("http/1.1"),
-            "http2" => Some("h2"),
-            "grpc" if !is_quic => Some("h2"),
+            "http1" if !is_rdma => Some("http/1.1"),
+            "http2" if !is_rdma => Some("h2"),
+            "grpc" if !is_quic && !is_rdma => Some("h2"),
             "http3" => Some("h3"),
             _ => None,
         };
@@ -289,21 +290,9 @@ pub fn build_upstreams(
 
         let uid = idx as u16;
 
-        if transport == "rdma" && app != "grpc" {
-            let rdma_config = velda_rdma::RdmaConfig {
-                device_name: None,
-                timeout_ms: timeouts.connect.as_millis().max(1000) as u64,
-                ..Default::default()
-            };
-            let u = Arc::new(RdmaUpstream::new(inner, rdma_config, pool_config));
-            rdma_map.insert(uid, Arc::clone(&u));
-            raw_map.insert(uid, Arc::new(RawUpstream::Rdma(u)));
-            continue;
-        }
-
         match app.as_str() {
             "grpc" => {
-                if transport == "rdma" {
+                if is_rdma {
                     let mut rdma_config =
                         velda_rdma::RdmaConfig::for_streaming(config.protocol.streaming, None);
                     rdma_config.timeout_ms = timeouts.connect.as_millis().max(1000) as u64;
@@ -387,11 +376,20 @@ pub fn build_upstreams(
                 );
             }
             "http2" => {
+                let (h2_tls, h2_rdma) = if is_rdma {
+                    let mut rdma_config =
+                        velda_rdma::RdmaConfig::for_streaming(config.protocol.streaming, None);
+                    rdma_config.timeout_ms = timeouts.connect.as_millis().max(1000) as u64;
+                    (None, Some(rdma_config))
+                } else {
+                    (tls, None)
+                };
                 http_map.insert(
                     uid,
                     Arc::new(HttpUpstream::Http2(Arc::new(Http2Upstream::new(
                         inner,
-                        tls,
+                        h2_tls,
+                        h2_rdma,
                         config.protocol.streaming,
                         shard_count,
                         mux_conns,
@@ -400,17 +398,36 @@ pub fn build_upstreams(
                 );
             }
             "http" | "http1" => {
+                let (h1_tls, h1_rdma) = if is_rdma {
+                    let mut rdma_config =
+                        velda_rdma::RdmaConfig::for_streaming(config.protocol.streaming, None);
+                    rdma_config.timeout_ms = timeouts.connect.as_millis().max(1000) as u64;
+                    (None, Some(rdma_config))
+                } else {
+                    (tls, None)
+                };
                 http_map.insert(
                     uid,
                     Arc::new(HttpUpstream::Http1(Arc::new(Http1Upstream::new(
                         inner,
-                        tls,
+                        h1_tls,
+                        h1_rdma,
                         config.protocol.streaming,
                         pool_config,
                         shard_count,
                         config.buffer.as_ref(),
                     )))),
                 );
+            }
+            "raw" | "tcp" | "rdma" if is_rdma => {
+                let rdma_config = velda_rdma::RdmaConfig {
+                    device_name: None,
+                    timeout_ms: timeouts.connect.as_millis().max(1000) as u64,
+                    ..Default::default()
+                };
+                let u = Arc::new(RdmaUpstream::new(inner, rdma_config, pool_config));
+                rdma_map.insert(uid, Arc::clone(&u));
+                raw_map.insert(uid, Arc::new(RawUpstream::Rdma(u)));
             }
             "raw" | "udp" if transport == "udp" => {
                 raw_map.insert(
@@ -583,16 +600,26 @@ mod tests {
                 u.protocol.transport = "rdma".to_string();
                 u
             },
+            {
+                let mut u = make_test_upstream("u-http1-rdma", "http1", "static");
+                u.protocol.transport = "rdma".to_string();
+                u
+            },
+            {
+                let mut u = make_test_upstream("u-http2-rdma", "http2", "static");
+                u.protocol.transport = "rdma".to_string();
+                u
+            },
             u_dns,
         ];
 
         let table = build_upstreams_default(&configs, None);
         assert_eq!(table.raw.len(), 3);
-        assert_eq!(table.http.len(), 4);
+        assert_eq!(table.http.len(), 6);
         assert_eq!(table.grpc.len(), 2);
         assert_eq!(table.rdma.len(), 1);
-        assert_eq!(table.len(), 10);
-        assert_eq!(table.get_http(8).unwrap().id(), "u-dns");
+        assert_eq!(table.len(), 12);
+        assert_eq!(table.get_http(10).unwrap().id(), "u-dns");
     }
 
     #[test]

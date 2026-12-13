@@ -4,18 +4,100 @@ use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use velda_connection_pool::{PoolConfig, PoolManager, PoolableResource};
 use velda_core::StreamingMode;
-pub use velda_http1::client::connector::UpstreamHttp1Stream;
 use velda_http1::server::connection::{ensure_io_buf, recycle_io_buf};
 use velda_http1::strategy::Http1PipeStrategy;
+use velda_rdma::{RdmaConfig, RdmaConnector, RdmaStream};
 use velda_tls::TlsClientEngine;
 
 use crate::error::EdgeError;
 use crate::upstream::lb::EdgeUpstream;
+
+pub enum UpstreamHttp1Stream {
+    Tcp(velda_http1::client::connector::UpstreamHttp1Stream),
+    Rdma(Box<RdmaStream>),
+}
+
+impl UpstreamHttp1Stream {
+    pub fn is_healthy(&self) -> bool {
+        match self {
+            Self::Tcp(s) => s.is_healthy(),
+            Self::Rdma(s) => s.is_healthy(),
+        }
+    }
+}
+
+impl std::fmt::Debug for UpstreamHttp1Stream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tcp(s) => f.debug_tuple("Tcp").field(s).finish(),
+            Self::Rdma(_) => f.debug_tuple("Rdma").finish(),
+        }
+    }
+}
+
+impl AsyncRead for UpstreamHttp1Stream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Rdma(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for UpstreamHttp1Stream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Rdma(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_write_vectored(cx, bufs),
+            Self::Rdma(s) => Pin::new(s.as_mut()).poll_write_vectored(cx, bufs),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            Self::Tcp(s) => s.is_write_vectored(),
+            Self::Rdma(s) => s.is_write_vectored(),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_flush(cx),
+            Self::Rdma(s) => Pin::new(s.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Rdma(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
 
 thread_local! {
     static H1_IO_BUF_SCRATCH: RefCell<Vec<bytes::BytesMut>> = const { RefCell::new(Vec::new()) };
@@ -231,6 +313,7 @@ pub struct Http1Upstream {
     inner: EdgeUpstream,
     pool: Arc<PoolManager<(u128, u16), Http1ClientResource>>,
     tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
+    rdma: Option<RdmaConfig>,
     pub streaming: StreamingMode,
     pub strategy: Http1PipeStrategy,
     pub config: velda_http1::config::Http1Config,
@@ -243,6 +326,7 @@ impl std::fmt::Debug for Http1Upstream {
         f.debug_struct("Http1Upstream")
             .field("id", &self.inner.id())
             .field("tls_sni", &self.tls.as_ref().map(|(_, sni)| sni))
+            .field("rdma", &self.rdma.is_some())
             .field("streaming", &self.streaming)
             .field("strategy", &self.strategy)
             .field("proxy_buffer_size", &self.proxy_buffer_size)
@@ -254,6 +338,7 @@ impl Http1Upstream {
     pub fn new(
         inner: EdgeUpstream,
         tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
+        rdma: Option<RdmaConfig>,
         streaming: StreamingMode,
         pool_config: PoolConfig,
         shard_count: usize,
@@ -293,12 +378,39 @@ impl Http1Upstream {
             inner,
             pool,
             tls,
+            rdma,
             streaming,
             strategy,
             config,
             proxy_buffer_size,
             last_probe_sec: AtomicU64::new(0),
         }
+    }
+
+    async fn connect_stream(
+        &self,
+        endpoint: (u128, u16),
+        connect_timeout: std::time::Duration,
+    ) -> Result<UpstreamHttp1Stream, String> {
+        if let Some(ref rdma_cfg) = self.rdma {
+            let stream = RdmaConnector::connect_stream(endpoint.0, endpoint.1, rdma_cfg)
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(UpstreamHttp1Stream::Rdma(Box::new(stream)));
+        }
+        let tls = self
+            .tls
+            .as_ref()
+            .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
+        let stream = velda_http1::client::connector::connect(
+            endpoint.0,
+            endpoint.1,
+            tls,
+            Some(connect_timeout),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(UpstreamHttp1Stream::Tcp(stream))
     }
 
     #[inline]
@@ -352,10 +464,6 @@ impl Http1Upstream {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Http1Lease<'_>, EdgeError>> + Send + '_>> {
         Box::pin(async move {
-            let tls = self
-                .tls
-                .as_ref()
-                .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
             let connect_timeout = self.inner.timeouts().connect;
             let safe_idle_ms = self.inner.safe_idle_ms();
             let pool = &self.pool;
@@ -375,14 +483,7 @@ impl Http1Upstream {
                         return Ok::<_, String>((res.stream, endpoint, res.created_at_ms, true));
                     }
 
-                    let stream = velda_http1::client::connector::connect(
-                        endpoint.0,
-                        endpoint.1,
-                        tls,
-                        Some(connect_timeout),
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    let stream = self.connect_stream(endpoint, connect_timeout).await?;
 
                     Ok::<_, String>((stream, endpoint, velda_core::clock::coarse_millis(), false))
                 })
@@ -414,23 +515,12 @@ impl Http1Upstream {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Http1Lease<'_>, EdgeError>> + Send + '_>> {
         Box::pin(async move {
-            let tls = self
-                .tls
-                .as_ref()
-                .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
             let connect_timeout = self.inner.timeouts().connect;
 
             let (stream, endpoint) = self
                 .inner
                 .execute(|endpoint| async move {
-                    let stream = velda_http1::client::connector::connect(
-                        endpoint.0,
-                        endpoint.1,
-                        tls,
-                        Some(connect_timeout),
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    let stream = self.connect_stream(endpoint, connect_timeout).await?;
 
                     Ok::<_, String>((stream, endpoint))
                 })
@@ -482,20 +572,9 @@ impl Http1Upstream {
                 continue;
             }
             for _ in 0..(min_idle - idle) {
-                let tls_ref = self
-                    .tls
-                    .as_ref()
-                    .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
                 let connect_timeout = self.inner.timeouts().connect;
 
-                match velda_http1::client::connector::connect(
-                    addr.0,
-                    addr.1,
-                    tls_ref,
-                    Some(connect_timeout),
-                )
-                .await
-                {
+                match self.connect_stream(addr, connect_timeout).await {
                     Ok(stream) => {
                         let now_ms = velda_core::clock::coarse_millis();
                         let res = Http1ClientResource {
@@ -541,14 +620,20 @@ impl Http1Upstream {
         for ep in all_eps {
             let addr = (ep.ip, ep.port_be);
             let success = if active_cfg.check_type.eq_ignore_ascii_case("tcp") {
-                match velda_sock::connect::connect_tcp_u128(addr.0, addr.1, timeout).await {
-                    Ok(stream) => {
-                        let _ = stream
-                            .into_std()
-                            .and_then(|s| s.shutdown(std::net::Shutdown::Both));
-                        true
+                if let Some(ref rdma_cfg) = self.rdma {
+                    RdmaConnector::connect_stream(addr.0, addr.1, rdma_cfg)
+                        .await
+                        .is_ok()
+                } else {
+                    match velda_sock::connect::connect_tcp_u128(addr.0, addr.1, timeout).await {
+                        Ok(stream) => {
+                            let _ = stream
+                                .into_std()
+                                .and_then(|s| s.shutdown(std::net::Shutdown::Both));
+                            true
+                        }
+                        _ => false,
                     }
-                    _ => false,
                 }
             } else {
                 let safe_idle_ms = self.inner.safe_idle_ms();
@@ -558,23 +643,13 @@ impl Http1Upstream {
 
                 let (mut stream, was_reused) = match sampled {
                     Some(res) => (res.stream, true),
-                    None => {
-                        let tls_ref = self.tls.as_ref().map(|(e, s)| (e.as_ref(), s.as_ref()));
-                        match velda_http1::client::connector::connect(
-                            addr.0,
-                            addr.1,
-                            tls_ref,
-                            Some(timeout),
-                        )
-                        .await
-                        {
-                            Ok(s) => (s, false),
-                            Err(_) => {
-                                health.record_active_result(&addr, false);
-                                continue;
-                            }
+                    None => match self.connect_stream(addr, timeout).await {
+                        Ok(s) => (s, false),
+                        Err(_) => {
+                            health.record_active_result(&addr, false);
+                            continue;
                         }
-                    }
+                    },
                 };
 
                 let path = active_cfg.path.as_deref().unwrap_or("/healthz");

@@ -56,6 +56,7 @@ async fn http1_warmup() {
     let h1_upstream = Http1Upstream::new(
         edge_upstream,
         None,
+        None,
         StreamingMode::DISABLED,
         PoolConfig::default(),
         4,
@@ -152,7 +153,15 @@ async fn http2_warmup() {
         timeouts,
     );
 
-    let h2_upstream = Http2Upstream::new(edge_upstream, None, StreamingMode::DISABLED, 4, 4, 100);
+    let h2_upstream = Http2Upstream::new(
+        edge_upstream,
+        None,
+        None,
+        StreamingMode::DISABLED,
+        4,
+        4,
+        100,
+    );
 
     let config = velda_http2::config::Http2Config::auto();
 
@@ -331,6 +340,7 @@ async fn http1_active_health() {
 
     let h1_upstream = Http1Upstream::new(
         edge_upstream,
+        None,
         None,
         StreamingMode::DISABLED,
         PoolConfig::default(),

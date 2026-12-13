@@ -3,20 +3,17 @@ import { toast } from 'sonner';
 import {
   ArrowRight,
   Box,
-  ChevronDown,
-  ChevronRight,
   Package,
   Play,
   Plus,
   RefreshCw,
   Rocket,
   Upload,
-  X,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import type { Container, ETP } from '../../api/types';
 import { Badge, Button, Field, Input, Panel, Select, Switch } from '../../components/ui';
-import { NumberInput } from '../plugins/editors';
+import { EtpBindingPicker } from './EtpBindingPicker';
 import { SealedEnvEditor } from './SealedEnvEditor';
 import {
   CONTAINER_MEMORY_PRESETS,
@@ -58,7 +55,6 @@ export function DeployTab({
   const [artifactSha, setArtifactSha] = useState(() => prefillArtifactSha || artifacts[0]?.sha256 || '');
   const [enabled, setEnabled] = useState(true);
   const [cfg, setCfg] = useState<ContainerConfig>({ ...DEFAULT_CONTAINER_CONFIG });
-  const [limitsOpen, setLimitsOpen] = useState(false);
   const [deploying, setDeploying] = useState(false);
 
   useEffect(() => {
@@ -306,68 +302,17 @@ export function DeployTab({
 
           <Field
             label="Allowed ETP Connections"
-            hint="Explicit allowlist of ETP IDs this container can connect to via velda::connect(etp_id)."
+            hint="Explicit allowlist of ETP transports this container can access via velda.Connect(etp_id)."
           >
-            <div className="space-y-2">
-              {cfg.etps.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {cfg.etps.map((etpId) => {
-                    const info = etps.find((e) => e.id === etpId);
-                    return (
-                      <span
-                        key={etpId}
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#1C1F23] text-xs"
-                      >
-                        <span className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">{etpId}</span>
-                        {info && (
-                          <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-                            {info.kind}
-                          </span>
-                        )}
-                        {canWrite && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCfg((prev) => ({ ...prev, etps: prev.etps.filter((x) => x !== etpId) }))
-                            }
-                            className="text-slate-400 hover:text-rose-500"
-                            title="Remove ETP binding"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        )}
-                      </span>
-                    );
-                  })}
-                </div>
-              )}
-              <Select
-                value=""
-                disabled={!canWrite || etps.filter((e) => e.enabled && !cfg.etps.includes(e.id)).length === 0}
-                onChange={(e) => {
-                  const picked = e.target.value;
-                  if (picked && !cfg.etps.includes(picked)) {
-                    setCfg((prev) => ({ ...prev, etps: [...prev.etps, picked] }));
-                  }
-                }}
-              >
-                <option value="">
-                  {etps.filter((e) => e.enabled).length === 0
-                    ? 'No enabled ETPs available — create one under ETP Transports'
-                    : 'Attach an ETP…'}
-                </option>
-                {etps
-                  .filter((e) => e.enabled && !cfg.etps.includes(e.id))
-                  .map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.id} ({e.kind})
-                    </option>
-                  ))}
-              </Select>
-            </div>
+            <EtpBindingPicker
+              value={cfg.etps}
+              etps={etps}
+              onChange={(next) => setCfg((prev) => ({ ...prev, etps: next }))}
+              disabled={!canWrite}
+            />
           </Field>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="max-w-xs">
             <Field label="Memory Limit" hint="OOMKilled immediately when exceeded">
               <Select
                 value={String(cfg.max_memory_bytes)}
@@ -386,73 +331,6 @@ export function DeployTab({
                 ))}
               </Select>
             </Field>
-            <Field label="Trap Fail Mode">
-              <Select
-                value={cfg.fail_mode}
-                disabled={!canWrite}
-                onChange={(e) =>
-                  setCfg((prev) => ({
-                    ...prev,
-                    fail_mode: e.target.value === 'fail_open' ? 'fail_open' : 'fail_closed',
-                  }))
-                }
-              >
-                <option value="fail_closed">fail_closed (HTTP 500 on trap)</option>
-                <option value="fail_open">fail_open (HTTP 200 empty on trap)</option>
-              </Select>
-            </Field>
-            <Field label="Memory Isolation" hint="Wipe dirty pages between requests">
-              <div className="flex items-center gap-2 h-9">
-                <Switch
-                  checked={cfg.reset_memory_on_reuse}
-                  disabled={!canWrite}
-                  onChange={(v) => setCfg((prev) => ({ ...prev, reset_memory_on_reuse: v }))}
-                />
-                <span className="text-xs text-slate-600 dark:text-[#C7CDD6]">
-                  {cfg.reset_memory_on_reuse ? 'Reset on reuse' : 'Keep warm heap'}
-                </span>
-              </div>
-            </Field>
-          </div>
-
-          <div className="pt-1 border-t border-[#DCE1E7] dark:border-[#2C3235]">
-            <button
-              type="button"
-              onClick={() => setLimitsOpen((o) => !o)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-[#C7CDD6] hover:text-[#24292E] dark:hover:text-[#F0F2F5]"
-            >
-              {limitsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-              Advanced Concurrency & Logs
-            </button>
-            {limitsOpen && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
-                <Field label="Concurrency / Core" hint="1..64">
-                  <NumberInput
-                    value={cfg.max_concurrency_per_core}
-                    onChange={(v) => setCfg((p) => ({ ...p, max_concurrency_per_core: v ?? 8 }))}
-                    min={1}
-                    max={64}
-                  />
-                </Field>
-                <Field label="Idle LRU TTL (ms)">
-                  <NumberInput
-                    value={cfg.idle_ttl_ms}
-                    onChange={(v) => setCfg((p) => ({ ...p, idle_ttl_ms: v ?? 60000 }))}
-                    min={0}
-                    max={86400000}
-                  />
-                </Field>
-                <Field label="Max Log Buffer (B)" hint="0 = off · 4 KiB step">
-                  <NumberInput
-                    value={cfg.max_log_bytes}
-                    onChange={(v) => setCfg((p) => ({ ...p, max_log_bytes: v ?? 4096 }))}
-                    min={0}
-                    max={65536}
-                    step={4096}
-                  />
-                </Field>
-              </div>
-            )}
           </div>
 
           <div className="flex justify-end">

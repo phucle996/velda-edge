@@ -809,8 +809,10 @@ func buildContainersDomain(items []container.Container) (json.RawMessage, error)
 		}
 		var cfg map[string]any
 		if len(c.Config) > 0 && json.Unmarshal(c.Config, &cfg) == nil {
-			for k, v := range cfg {
-				entry[k] = v
+			for _, k := range []string{"env", "etps", "max_memory_bytes"} {
+				if v, ok := cfg[k]; ok {
+					entry[k] = v
+				}
 			}
 		}
 		out = append(out, entry)

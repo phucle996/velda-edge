@@ -13,16 +13,14 @@ import (
 const (
 	maxWasmUploadBytes = 16 * 1024 * 1024
 
-	minMemoryBytes        = 64 * 1024
-	defaultMemoryBytes    = 4 * 1024 * 1024
-	maxMemoryBytes        = 64 * 1024 * 1024
-	defaultLogBytes       = 4 * 1024
-	defaultCallDepth      = 256
-	defaultFuelLimit      = 50000000
-	defaultMaxConcurrency = 8
-	defaultIdleTTLMs      = 60000
-	defaultCodeBytes      = 4 * 1024 * 1024
-	maxETPBindings        = 64
+	minMemoryBytes     = 64 * 1024
+	defaultMemoryBytes = 4 * 1024 * 1024
+	maxMemoryBytes     = 64 * 1024 * 1024
+	defaultLogBytes    = 16 * 1024
+	defaultCallDepth   = 256
+	defaultFuelLimit   = 50000000
+	defaultCodeBytes   = 4 * 1024 * 1024
+	maxETPBindings     = 64
 )
 
 func defaultContainerLimits() ContainerLimits {
@@ -43,7 +41,6 @@ func normalizeContainerLimits(in *ContainerLimits) ContainerLimits {
 	if in.MaxMemoryBytes != 0 {
 		d.MaxMemoryBytes = in.MaxMemoryBytes
 	}
-	d.MaxLogBytes = in.MaxLogBytes
 	if in.MaxCallDepth != 0 {
 		d.MaxCallDepth = in.MaxCallDepth
 	}
@@ -82,21 +79,9 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 			cfg[k] = v
 		}
 	}
-	setDefault("fail_mode", "fail_closed")
 	setDefault("env", map[string]any{})
 	setDefault("etps", []any{})
 	setDefault("max_memory_bytes", float64(defaultMemoryBytes))
-	setDefault("max_log_bytes", float64(defaultLogBytes))
-	setDefault("max_concurrency_per_core", float64(defaultMaxConcurrency))
-	setDefault("idle_ttl_ms", float64(defaultIdleTTLMs))
-	setDefault("reset_memory_on_reuse", false)
-
-	fm, okFM := cfg["fail_mode"].(string)
-	fm = strings.ToLower(strings.TrimSpace(fm))
-	if !okFM || (fm != "fail_closed" && fm != "fail_open") {
-		return errx.Validation("invalid_config", fmt.Sprintf("container fail_mode must be 'fail_closed' or 'fail_open', got %q", fm))
-	}
-	cfg["fail_mode"] = fm
 
 	envMap, okEnv := cfg["env"].(map[string]any)
 	if !okEnv {
@@ -139,33 +124,18 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		seenETPs[etpID] = struct{}{}
 		cleanETPs = append(cleanETPs, etpID)
 	}
-	cfg["etps"] = cleanETPs
 
-	checkAlignedBound := func(field string, minV, maxV, align int64) error {
-		f, ok := cfg[field].(float64)
-		v := int64(f)
-		if !ok || float64(v) != f || v < minV || v > maxV || v%align != 0 {
-			return errx.Validation("invalid_config", fmt.Sprintf("container %s must be a %d-byte multiple between %d and %d", field, align, minV, maxV))
-		}
-		return nil
-	}
-	if err := checkAlignedBound("max_memory_bytes", minMemoryBytes, maxMemoryBytes, 65536); err != nil {
-		return err
-	}
-	if err := checkAlignedBound("max_log_bytes", 0, 64*1024, 4096); err != nil {
-		return err
-	}
-	if mc, ok := cfg["max_concurrency_per_core"].(float64); !ok || float64(int64(mc)) != mc || mc < 1 || mc > 64 {
-		return errx.Validation("invalid_config", "container max_concurrency_per_core must be an integer between 1 and 64")
-	}
-	if ttl, ok := cfg["idle_ttl_ms"].(float64); !ok || float64(int64(ttl)) != ttl || ttl < 0 || ttl > 86400000 {
-		return errx.Validation("invalid_config", "container idle_ttl_ms must be an integer between 0 and 86400000")
-	}
-	if _, ok := cfg["reset_memory_on_reuse"].(bool); !ok {
-		return errx.Validation("invalid_config", "container reset_memory_on_reuse must be a boolean")
+	memRaw, okMem := cfg["max_memory_bytes"].(float64)
+	memVal := int64(memRaw)
+	if !okMem || float64(memVal) != memRaw || memVal < minMemoryBytes || memVal > maxMemoryBytes || memVal%65536 != 0 {
+		return errx.Validation("invalid_config", fmt.Sprintf("container max_memory_bytes must be a 65536-byte multiple between %d and %d", minMemoryBytes, maxMemoryBytes))
 	}
 
-	normalized, err := json.Marshal(cfg)
+	normalized, err := json.Marshal(map[string]any{
+		"env":              envMap,
+		"etps":             cleanETPs,
+		"max_memory_bytes": memVal,
+	})
 	if err != nil {
 		return errx.Internal("marshal container config", err)
 	}

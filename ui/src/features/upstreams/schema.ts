@@ -149,7 +149,7 @@ export function allowedTransportsForApp(appProto: UpstreamAppProto): UpstreamTra
   switch (appProto) {
     case 'http1':
     case 'http2':
-      return ['tcp'];
+      return ['tcp', 'rdma'];
     case 'http3':
       return ['quic', 'udp'];
     case 'grpc':
@@ -165,11 +165,11 @@ export function expectedAlpnForApp(
 ): string | null {
   switch (appProto) {
     case 'http1':
-      return 'http/1.1';
+      return transport === 'tcp' ? 'http/1.1' : null;
     case 'http2':
-      return 'h2';
+      return transport === 'tcp' ? 'h2' : null;
     case 'grpc':
-      return transport === 'quic' || transport === 'udp' ? null : 'h2';
+      return transport === 'tcp' ? 'h2' : null;
     case 'http3':
       return 'h3';
     case 'raw':
@@ -413,7 +413,7 @@ export function buildUpstreamPayload(form: UpstreamFormState) {
   }
 
   let tlsPayload: Record<string, unknown> | null = null;
-  if (form.tls.enabled) {
+  if (form.tls.enabled && form.transport !== 'rdma') {
     const versions: string[] = [];
     if (form.tls.tls12) versions.push('tls1.2');
     if (form.tls.tls13) versions.push('tls1.3');

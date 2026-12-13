@@ -5,6 +5,7 @@ use velda_connection_pool::{MultiplexedPool, PoolableResource};
 use velda_core::StreamingMode;
 use velda_http2::client::connection::Http2Client;
 use velda_http2::strategy::Http2PipeStrategy;
+use velda_rdma::{RdmaConfig, RdmaConnector};
 use velda_tls::TlsClientEngine;
 
 use crate::error::EdgeError;
@@ -33,6 +34,7 @@ impl PoolableResource for Http2ClientResource {
 pub struct Http2Upstream {
     inner: EdgeUpstream,
     tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
+    rdma: Option<RdmaConfig>,
     pub streaming: StreamingMode,
     pub strategy: Http2PipeStrategy,
     pool: Arc<MultiplexedPool<(u128, u16), Http2ClientResource>>,
@@ -47,6 +49,7 @@ impl std::fmt::Debug for Http2Upstream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Http2Upstream")
             .field("id", &self.inner.id())
+            .field("rdma", &self.rdma.is_some())
             .field("streaming", &self.streaming)
             .field("strategy", &self.strategy)
             .field("max_connections_per_key", &self.max_connections_per_key)
@@ -59,6 +62,7 @@ impl Http2Upstream {
     pub fn new(
         inner: EdgeUpstream,
         tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
+        rdma: Option<RdmaConfig>,
         streaming: StreamingMode,
         shard_count: usize,
         max_connections_per_key: usize,
@@ -68,6 +72,7 @@ impl Http2Upstream {
         Self {
             inner,
             tls,
+            rdma,
             streaming,
             strategy,
             pool: Arc::new(
@@ -83,6 +88,42 @@ impl Http2Upstream {
             connect_lock: tokio::sync::Mutex::new(()),
             last_probe_sec: AtomicU64::new(0),
         }
+    }
+
+    async fn connect_client(
+        &self,
+        endpoint: (u128, u16),
+        config: &velda_http2::config::Http2Config,
+        connect_timeout: std::time::Duration,
+        driver_runtime: Option<&tokio::runtime::Handle>,
+    ) -> Result<Http2Client, String> {
+        if let Some(ref rdma_cfg) = self.rdma {
+            let stream = RdmaConnector::connect_stream(endpoint.0, endpoint.1, rdma_cfg)
+                .await
+                .map_err(|e| e.to_string())?;
+            return velda_http2::client::connector::handshake_stream(
+                stream,
+                config,
+                Some(connect_timeout),
+                driver_runtime,
+            )
+            .await
+            .map_err(|e| e.to_string());
+        }
+        let tls = self
+            .tls
+            .as_ref()
+            .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
+        velda_http2::client::connector::connect(
+            endpoint.0,
+            endpoint.1,
+            tls,
+            config,
+            Some(connect_timeout),
+            driver_runtime,
+        )
+        .await
+        .map_err(|e| e.to_string())
     }
 
     #[inline]
@@ -125,10 +166,6 @@ impl Http2Upstream {
         let max_streams = self.max_concurrent_streams;
         let connect_timeout = self.inner.timeouts().connect;
         let safe_idle_ms = self.inner.safe_idle_ms();
-        let tls = self
-            .tls
-            .as_ref()
-            .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
 
         let (client_and_lease, _endpoint) = self
             .inner
@@ -151,16 +188,9 @@ impl Http2Upstream {
                     lease.mark_goaway();
                 }
 
-                let fresh = velda_http2::client::connector::connect(
-                    endpoint.0,
-                    endpoint.1,
-                    tls,
-                    config,
-                    Some(connect_timeout),
-                    None,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
+                let fresh = self
+                    .connect_client(endpoint, config, connect_timeout, None)
+                    .await?;
 
                 let res = Http2ClientResource::new(fresh.clone(), endpoint);
                 let lease = self.pool.register(endpoint, res, max_streams);
@@ -185,24 +215,13 @@ impl Http2Upstream {
     > {
         let max_streams = self.max_concurrent_streams;
         let connect_timeout = self.inner.timeouts().connect;
-        let tls = self
-            .tls
-            .as_ref()
-            .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
 
         let (client_and_lease, _endpoint) = self
             .inner
             .execute(|endpoint| async move {
-                let fresh = velda_http2::client::connector::connect(
-                    endpoint.0,
-                    endpoint.1,
-                    tls,
-                    config,
-                    Some(connect_timeout),
-                    None,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
+                let fresh = self
+                    .connect_client(endpoint, config, connect_timeout, None)
+                    .await?;
 
                 let res = Http2ClientResource::new(fresh.clone(), endpoint);
                 let lease = self.pool.register(endpoint, res, max_streams);
@@ -253,21 +272,11 @@ impl Http2Upstream {
             };
 
             for _ in 0..to_establish {
-                let tls = self
-                    .tls
-                    .as_ref()
-                    .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
                 let connect_timeout = self.inner.timeouts().connect;
 
-                match velda_http2::client::connector::connect(
-                    addr.0,
-                    addr.1,
-                    tls,
-                    config,
-                    Some(connect_timeout),
-                    driver_runtime,
-                )
-                .await
+                match self
+                    .connect_client(addr, config, connect_timeout, driver_runtime)
+                    .await
                 {
                     Ok(fresh) => {
                         if fresh.is_healthy() {
@@ -316,14 +325,20 @@ impl Http2Upstream {
         for ep in all_eps {
             let addr = (ep.ip, ep.port_be);
             let success = if active_cfg.check_type.eq_ignore_ascii_case("tcp") {
-                match velda_sock::connect::connect_tcp_u128(addr.0, addr.1, timeout).await {
-                    Ok(stream) => {
-                        let _ = stream
-                            .into_std()
-                            .and_then(|s| s.shutdown(std::net::Shutdown::Both));
-                        true
+                if let Some(ref rdma_cfg) = self.rdma {
+                    RdmaConnector::connect_stream(addr.0, addr.1, rdma_cfg)
+                        .await
+                        .is_ok()
+                } else {
+                    match velda_sock::connect::connect_tcp_u128(addr.0, addr.1, timeout).await {
+                        Ok(stream) => {
+                            let _ = stream
+                                .into_std()
+                                .and_then(|s| s.shutdown(std::net::Shutdown::Both));
+                            true
+                        }
+                        _ => false,
                     }
-                    _ => false,
                 }
             } else {
                 let safe_idle_ms = self.inner.safe_idle_ms();
@@ -336,25 +351,13 @@ impl Http2Upstream {
                         health.record_active_result(&addr, false);
                         continue;
                     }
-                    None => {
-                        let tls = self.tls.as_ref().map(|(e, s)| (e.as_ref(), s.as_ref()));
-                        match velda_http2::client::connector::connect(
-                            addr.0,
-                            addr.1,
-                            tls,
-                            &self.config,
-                            Some(timeout),
-                            None,
-                        )
-                        .await
-                        {
-                            Ok(fresh) => (fresh, None),
-                            Err(_) => {
-                                health.record_active_result(&addr, false);
-                                continue;
-                            }
+                    None => match self.connect_client(addr, &self.config, timeout, None).await {
+                        Ok(fresh) => (fresh, None),
+                        Err(_) => {
+                            health.record_active_result(&addr, false);
+                            continue;
                         }
-                    }
+                    },
                 };
 
                 let path = active_cfg.path.as_deref().unwrap_or("/healthz");

@@ -361,11 +361,13 @@ where
         }
 
         match upstream.protocol.application.as_str() {
-            "http1" | "http2" if upstream.protocol.transport != "tcp" => {
+            "http1" | "http2"
+                if !matches!(upstream.protocol.transport.as_str(), "tcp" | "rdma") =>
+            {
                 return Err(SyncError::Validation {
                     domain: "upstreams".into(),
                     reason: format!(
-                        "Upstream '{}': '{}' requires 'tcp' transport, found '{}'",
+                        "Upstream '{}': '{}' requires 'tcp' or 'rdma' transport, found '{}'",
                         upstream.id, upstream.protocol.application, upstream.protocol.transport
                     ),
                 });
@@ -1172,14 +1174,25 @@ mod tests {
             validate_upstreams_internal(&mut [u_raw.clone(), u_grpc], || active_profile).is_ok()
         );
 
-        let mut u_http = mock_upstream_config("rdma-http");
-        u_http.protocol.transport = "rdma".into();
-        u_http.protocol.application = "http1".into();
+        let mut u_http1_rdma = mock_upstream_config("rdma-http1");
+        u_http1_rdma.protocol.transport = "rdma".into();
+        u_http1_rdma.protocol.application = "http1".into();
+        let mut u_http2_rdma = mock_upstream_config("rdma-http2");
+        u_http2_rdma.protocol.transport = "rdma".into();
+        u_http2_rdma.protocol.application = "http2".into();
         assert!(
-            validate_upstreams_internal(&mut [u_http], || active_profile)
+            validate_upstreams_internal(&mut [u_http1_rdma, u_http2_rdma], || active_profile)
+                .is_ok()
+        );
+
+        let mut u_http_udp = mock_upstream_config("udp-http1");
+        u_http_udp.protocol.transport = "udp".into();
+        u_http_udp.protocol.application = "http1".into();
+        assert!(
+            validate_upstreams_internal(&mut [u_http_udp], || active_profile)
                 .unwrap_err()
                 .to_string()
-                .contains("'http1' requires 'tcp' transport, found 'rdma'")
+                .contains("'http1' requires 'tcp' or 'rdma' transport, found 'udp'")
         );
 
         let test_dir = tempdir().unwrap();

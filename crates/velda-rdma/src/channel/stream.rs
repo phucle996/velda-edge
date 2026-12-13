@@ -271,7 +271,22 @@ impl RdmaStream {
             self.read_half.receiver.clone(),
         )
     }
+
+    #[inline(always)]
+    pub fn is_healthy(&self) -> bool {
+        self.write_half.sender.is_healthy() && self.read_half.receiver.is_healthy()
+    }
 }
+
+// SAFETY: `read_state` and `write_state` are private and only accessed under `&mut self`
+// (AsyncRead/AsyncWrite polling). All fields readable via `&self` (`sender`, `receiver`) are Sync.
+const _: fn() = || {
+    fn assert_sync<T: Sync>() {}
+    assert_sync::<RdmaSender>();
+    assert_sync::<RdmaReceiver>();
+};
+unsafe impl Sync for RdmaReadHalf {}
+unsafe impl Sync for RdmaWriteHalf {}
 
 impl AsyncRead for RdmaStream {
     fn poll_read(

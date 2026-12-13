@@ -82,7 +82,6 @@ type SimulateRequest struct {
 	WasmBase64          string            `json:"wasm_base64"`
 	Limits              *ContainerLimits  `json:"limits"`
 	MaxRequestBodyBytes uint32            `json:"max_request_body_bytes"`
-	FailMode            string            `json:"fail_mode"`
 	Env                 map[string]string `json:"env"`
 	Phase               string            `json:"phase"`
 	BenchIterations     int               `json:"bench_iterations"`

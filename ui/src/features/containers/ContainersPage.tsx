@@ -5,8 +5,6 @@ import {
   Activity,
   Box,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Package,
   Play,
   RefreshCw,
@@ -17,7 +15,7 @@ import { apiRequest } from '../../api/client';
 import type { Container, ETP, ListResponse, Route } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { Badge, Button, Field, Input, Panel, Select } from '../../components/ui';
-import { KvMapEditor, NumberInput } from '../plugins/editors';
+import { KvMapEditor } from '../plugins/editors';
 import { ArtifactsTab } from './ArtifactsTab';
 import { ContainersTab } from './ContainersTab';
 import { DeployTab } from './DeployTab';
@@ -57,9 +55,7 @@ export function ContainersPage() {
   const [simSha, setSimSha] = useState<string>(searchParams.get('artifact') ?? '');
   const [localWasmName, setLocalWasmName] = useState('');
   const [localWasmBase64, setLocalWasmBase64] = useState('');
-  const [limitsOpen, setLimitsOpen] = useState(false);
   const [limits, setLimits] = useState<ContainerLimits>({ ...DEFAULT_CONTAINER_LIMITS });
-  const [failMode, setFailMode] = useState('fail_closed');
   const [envVars, setEnvVars] = useState<Record<string, string>>({});
 
   const [simMethod, setSimMethod] = useState('GET');
@@ -165,7 +161,6 @@ export function ContainersPage() {
           artifact_sha256: localWasmBase64 ? '' : simSha,
           wasm_base64: localWasmBase64 || undefined,
           limits,
-          fail_mode: failMode,
           env: envVars,
           phase: 'pre_upstream',
           bench_iterations: 200,
@@ -364,49 +359,20 @@ export function ContainersPage() {
                   />
                 </Field>
 
-                <div className="pt-1 border-t border-[#DCE1E7] dark:border-[#2C3235]">
-                  <button
-                    type="button"
-                    onClick={() => setLimitsOpen((o) => !o)}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-[#C7CDD6] hover:text-[#24292E] dark:hover:text-[#F0F2F5]"
+                <Field label="Memory Limit" hint="OOMKilled immediately when exceeded">
+                  <Select
+                    value={String(limits.max_memory_bytes)}
+                    onChange={(e) =>
+                      setLimits({ max_memory_bytes: Number(e.target.value) || 4194304 })
+                    }
                   >
-                    {limitsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                    Arena Limits & Trap Policy
-                  </button>
-                  {limitsOpen && (
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 mt-3">
-                      <Field label="Memory Limit">
-                        <Select
-                          value={String(limits.max_memory_bytes)}
-                          onChange={(e) =>
-                            setLimits((l) => ({ ...l, max_memory_bytes: Number(e.target.value) || 4194304 }))
-                          }
-                        >
-                          {CONTAINER_MEMORY_PRESETS.map((p) => (
-                            <option key={p.bytes} value={String(p.bytes)}>
-                              {p.label}
-                            </option>
-                          ))}
-                        </Select>
-                      </Field>
-                      <Field label="Max Log (B)">
-                        <NumberInput
-                          value={limits.max_log_bytes}
-                          onChange={(v) => setLimits((l) => ({ ...l, max_log_bytes: v ?? 4096 }))}
-                          min={0}
-                          max={65536}
-                          step={4096}
-                        />
-                      </Field>
-                      <Field label="Trap Fail Mode">
-                        <Select value={failMode} onChange={(e) => setFailMode(e.target.value)}>
-                          <option value="fail_closed">fail_closed</option>
-                          <option value="fail_open">fail_open</option>
-                        </Select>
-                      </Field>
-                    </div>
-                  )}
-                </div>
+                    {CONTAINER_MEMORY_PRESETS.map((p) => (
+                      <option key={p.bytes} value={String(p.bytes)}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
               </div>
             </Panel>
 

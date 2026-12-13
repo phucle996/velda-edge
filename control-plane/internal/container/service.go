@@ -194,9 +194,6 @@ func (s *Service) Upload(ctx context.Context, actor string, req UploadRequest) (
 
 func (s *Service) Simulate(ctx context.Context, in SimulateRequest) (map[string]any, error) {
 	limits := normalizeContainerLimits(in.Limits)
-	if in.FailMode == "" {
-		in.FailMode = "fail_closed"
-	}
 	if in.Phase == "" {
 		in.Phase = "pre_upstream"
 	}
@@ -220,7 +217,7 @@ func (s *Service) Simulate(ctx context.Context, in SimulateRequest) (map[string]
 		"limits":           limits,
 		"serverless":       true,
 		"max_body_bytes":   maxBody,
-		"fail_mode":        in.FailMode,
+		"fail_mode":        "fail_closed",
 		"env":              in.Env,
 		"phase":            in.Phase,
 		"bench_iterations": in.BenchIterations,

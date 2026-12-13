@@ -51,8 +51,8 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 
 	switch req.ApplicationProtocol {
 	case "http1", "http2":
-		if req.TransportProtocol != "tcp" {
-			return errx.Validation("protocol_mismatch", fmt.Sprintf("%s upstream requires tcp transport", req.ApplicationProtocol))
+		if req.TransportProtocol != "tcp" && req.TransportProtocol != "rdma" {
+			return errx.Validation("protocol_mismatch", fmt.Sprintf("%s upstream requires tcp or rdma transport", req.ApplicationProtocol))
 		}
 	case "http3":
 		if req.TransportProtocol != "quic" && req.TransportProtocol != "udp" {

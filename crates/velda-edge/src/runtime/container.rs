@@ -7,7 +7,8 @@ use velda_container::{
     BakedEnvTable, BakedEtpTable, ContainerFailMode, ContainerImage, ContainerLease,
     ContainerLimits, ContainerOutcome, ContainerPool, ETP_ERR_INVALID_BINDING,
     ETP_ERR_MALFORMED_REQUEST, PHASE_PRE_UPSTREAM, PendingEtpCall, PoolAcquireError,
-    RUNTIME_MAX_CALL_DEPTH, RUNTIME_MAX_CODE_BYTES, RUNTIME_MAX_FUEL, RUNTIME_SLICE_FUEL,
+    RUNTIME_IDLE_TTL_MS, RUNTIME_MAX_CALL_DEPTH, RUNTIME_MAX_CODE_BYTES,
+    RUNTIME_MAX_CONCURRENCY_PER_CORE, RUNTIME_MAX_FUEL, RUNTIME_MAX_LOG_BYTES, RUNTIME_SLICE_FUEL,
     RequestInput, SliceStart, SliceStep, decode_etp_request, encode_etp_response,
 };
 use velda_core::{Action, L7Request, L7Response};
@@ -24,11 +25,9 @@ pub struct ContainerWorker {
     pub id: String,
     pool: ContainerPool,
     image: ContainerImage,
-    fail_mode: ContainerFailMode,
     baked_env: BakedEnvTable,
     baked_etp: BakedEtpTable,
     etp_bindings: Box<[Arc<EtpInstance>]>,
-    reset_memory_on_reuse: bool,
 }
 
 impl std::fmt::Debug for ContainerWorker {
@@ -66,7 +65,7 @@ impl ContainerWorker {
     ) -> Result<Self, EdgeError> {
         let limits = ContainerLimits {
             max_memory_bytes: cfg.max_memory_bytes,
-            max_log_bytes: cfg.max_log_bytes,
+            max_log_bytes: RUNTIME_MAX_LOG_BYTES,
             max_call_depth: RUNTIME_MAX_CALL_DEPTH,
             max_fuel: RUNTIME_MAX_FUEL,
             max_code_bytes: RUNTIME_MAX_CODE_BYTES,
@@ -105,21 +104,17 @@ impl ContainerWorker {
                 detail: format!("Container '{}': {e}", cfg.id),
             })?;
 
-        let pool =
-            ContainerPool::new(cfg.max_concurrency_per_core, cfg.idle_ttl_ms).map_err(|e| {
-                EdgeError::InvalidConfig {
-                    detail: format!("Container '{}': {e}", cfg.id),
-                }
+        let pool = ContainerPool::new(RUNTIME_MAX_CONCURRENCY_PER_CORE, RUNTIME_IDLE_TTL_MS)
+            .map_err(|e| EdgeError::InvalidConfig {
+                detail: format!("Container '{}': {e}", cfg.id),
             })?;
         Ok(Self {
             id: cfg.id.clone(),
             pool,
             image,
-            fail_mode: cfg.fail_mode,
             baked_env,
             baked_etp,
             etp_bindings: etp_bindings.into_boxed_slice(),
-            reset_memory_on_reuse: cfg.reset_memory_on_reuse,
         })
     }
 
@@ -163,7 +158,7 @@ impl ContainerWorker {
             path: &path,
             query: &query,
             client_ip: &ip_buf[..ip_len],
-            fail_mode: self.fail_mode,
+            fail_mode: ContainerFailMode::FailClosed,
             fuel_limit: self.image.limits().max_fuel,
             need_start_ns: global_telemetry_store().has_trace_subscribers(),
             emit_log_store: true,
@@ -260,16 +255,6 @@ impl ContainerWorker {
                     etp_calls = outcome.telemetry.etp_calls,
                     "container execution trapped; evicting instance from pool"
                 );
-            }
-        } else if self.reset_memory_on_reuse {
-            if let Err(e) = lease.instance_mut().reset_dirty_memory(&self.image) {
-                tracing::warn!(
-                    container = %self.id,
-                    error = %e,
-                    "container dirty-memory reset failed; evicting instance from pool"
-                );
-            } else {
-                lease.mark_completed();
             }
         } else {
             lease.mark_completed();

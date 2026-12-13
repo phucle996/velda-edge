@@ -1,8 +1,31 @@
+use tokio::io::{AsyncRead, AsyncWrite};
 use velda_tls::TlsClientEngine;
 
 use crate::client::connection::Http2Client;
 use crate::config::Http2Config;
 use crate::outcome::Http2Outcome;
+
+pub async fn handshake_stream<IO>(
+    stream: IO,
+    config: &Http2Config,
+    timeout: Option<std::time::Duration>,
+    driver_runtime: Option<&tokio::runtime::Handle>,
+) -> Result<Http2Client, Http2Outcome>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let h2_fut = Http2Client::handshake(stream, config, driver_runtime);
+    if let Some(to) = timeout {
+        tokio::time::timeout(to, h2_fut).await.map_err(|_| {
+            Http2Outcome::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "HTTP/2 stream handshake timed out",
+            ))
+        })?
+    } else {
+        h2_fut.await
+    }
+}
 
 pub async fn connect(
     target_ip: u128,

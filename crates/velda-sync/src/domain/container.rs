@@ -2,38 +2,23 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use velda_container::{
-    ContainerFailMode, ContainerLimits, DEFAULT_LOG_BYTES, DEFAULT_MEMORY_BYTES, MAX_ETP_BINDINGS,
-    RUNTIME_MAX_CALL_DEPTH, RUNTIME_MAX_CODE_BYTES, RUNTIME_MAX_FUEL,
+    ContainerLimits, DEFAULT_MEMORY_BYTES, MAX_ETP_BINDINGS, RUNTIME_MAX_CALL_DEPTH,
+    RUNTIME_MAX_CODE_BYTES, RUNTIME_MAX_FUEL, RUNTIME_MAX_LOG_BYTES,
 };
 
 pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 6;
+pub const CURRENT_COMPILER_VERSION: u32 = 7;
 const TAG_CONTAINERS: [u8; 8] = *b"CONTAIN\0";
 
-pub const DEFAULT_MAX_CONCURRENCY_PER_CORE: u16 = 8;
-pub const MAX_CONCURRENCY_PER_CORE: u16 = 64;
-pub const DEFAULT_IDLE_TTL_MS: u64 = 60_000;
 pub const MAX_ENV_COUNT: usize = 64;
 pub const MAX_ENV_KEY_BYTES: usize = 128;
 pub const MAX_ENV_VAL_BYTES: usize = 8192;
 
-const fn default_fail_mode() -> ContainerFailMode {
-    ContainerFailMode::FailClosed
-}
 const fn default_memory_bytes() -> u32 {
     DEFAULT_MEMORY_BYTES
-}
-const fn default_log_bytes() -> u32 {
-    DEFAULT_LOG_BYTES
-}
-const fn default_max_concurrency() -> u16 {
-    DEFAULT_MAX_CONCURRENCY_PER_CORE
-}
-const fn default_idle_ttl_ms() -> u64 {
-    DEFAULT_IDLE_TTL_MS
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,18 +36,8 @@ pub struct ContainerSyncConfig {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub etps: Vec<String>,
-    #[serde(default = "default_fail_mode")]
-    pub fail_mode: ContainerFailMode,
     #[serde(default = "default_memory_bytes")]
     pub max_memory_bytes: u32,
-    #[serde(default = "default_log_bytes")]
-    pub max_log_bytes: u32,
-    #[serde(default = "default_max_concurrency")]
-    pub max_concurrency_per_core: u16,
-    #[serde(default = "default_idle_ttl_ms")]
-    pub idle_ttl_ms: u64,
-    #[serde(default)]
-    pub reset_memory_on_reuse: bool,
 }
 
 impl ContainerSyncConfig {
@@ -70,7 +45,7 @@ impl ContainerSyncConfig {
     pub const fn container_limits(&self) -> ContainerLimits {
         ContainerLimits {
             max_memory_bytes: self.max_memory_bytes,
-            max_log_bytes: self.max_log_bytes,
+            max_log_bytes: RUNTIME_MAX_LOG_BYTES,
             max_call_depth: RUNTIME_MAX_CALL_DEPTH,
             max_fuel: RUNTIME_MAX_FUEL,
             max_code_bytes: RUNTIME_MAX_CODE_BYTES,
@@ -186,16 +161,6 @@ pub fn validate_containers(containers: &mut [ContainerSyncConfig]) -> Result<(),
                     reason: format!("Container '{}' has duplicate ETP id '{etp_id}'", c.id),
                 });
             }
-        }
-        if c.max_concurrency_per_core == 0 || c.max_concurrency_per_core > MAX_CONCURRENCY_PER_CORE
-        {
-            return Err(SyncError::Validation {
-                domain: "containers".into(),
-                reason: format!(
-                    "Container '{}' max_concurrency_per_core {} out of bounds (1..={MAX_CONCURRENCY_PER_CORE})",
-                    c.id, c.max_concurrency_per_core
-                ),
-            });
         }
     }
 

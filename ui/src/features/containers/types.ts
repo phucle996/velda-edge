@@ -9,34 +9,22 @@ export const CONTAINER_MEMORY_PRESETS = [
 
 export interface ContainerLimits {
   max_memory_bytes: number;
-  max_log_bytes: number;
 }
 
 export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = {
   max_memory_bytes: 4194304,
-  max_log_bytes: 4096,
 };
 
 export interface ContainerConfig {
-  fail_mode: 'fail_closed' | 'fail_open';
   env: Record<string, string>;
   etps: string[];
   max_memory_bytes: number;
-  max_log_bytes: number;
-  max_concurrency_per_core: number;
-  idle_ttl_ms: number;
-  reset_memory_on_reuse: boolean;
 }
 
 export const DEFAULT_CONTAINER_CONFIG: ContainerConfig = {
-  fail_mode: 'fail_closed',
   env: {},
   etps: [],
   max_memory_bytes: 4194304,
-  max_log_bytes: 4096,
-  max_concurrency_per_core: 8,
-  idle_ttl_ms: 60000,
-  reset_memory_on_reuse: false,
 };
 
 export function hydrateContainerConfig(raw?: Record<string, unknown>): ContainerConfig {
@@ -50,17 +38,9 @@ export function hydrateContainerConfig(raw?: Record<string, unknown>): Container
     ? raw.etps.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
     : [];
   return {
-    fail_mode: raw?.fail_mode === 'fail_open' ? 'fail_open' : 'fail_closed',
     env,
     etps,
     max_memory_bytes: num(raw?.max_memory_bytes, DEFAULT_CONTAINER_CONFIG.max_memory_bytes),
-    max_log_bytes: num(raw?.max_log_bytes, DEFAULT_CONTAINER_CONFIG.max_log_bytes),
-    max_concurrency_per_core: num(
-      raw?.max_concurrency_per_core,
-      DEFAULT_CONTAINER_CONFIG.max_concurrency_per_core,
-    ),
-    idle_ttl_ms: num(raw?.idle_ttl_ms, DEFAULT_CONTAINER_CONFIG.idle_ttl_ms),
-    reset_memory_on_reuse: raw?.reset_memory_on_reuse === true,
   };
 }
 
