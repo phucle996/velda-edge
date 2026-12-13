@@ -6,22 +6,18 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Copy,
-  ExternalLink,
-  GitBranch,
   Package,
   Play,
-  Plus,
   RefreshCw,
   Rocket,
-  Trash2,
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import type { Container, ETP, ListResponse, Route } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
-import { Badge, Button, ConfirmDialog, Field, Input, Panel, Select } from '../../components/ui';
+import { Badge, Button, Field, Input, Panel, Select } from '../../components/ui';
 import { KvMapEditor, NumberInput } from '../plugins/editors';
+import { ArtifactsTab } from './ArtifactsTab';
 import { ContainersTab } from './ContainersTab';
 import { DeployTab } from './DeployTab';
 import {
@@ -36,15 +32,6 @@ import {
 } from './types';
 
 type ActiveTab = 'containers' | 'deploy' | 'artifacts' | 'simulator';
-
-function sourceBadge(src?: string) {
-  switch (src) {
-    case 'ci_push':
-      return <Badge tone="blue">CI Deploy</Badge>;
-    default:
-      return <Badge tone="neutral">Deploy</Badge>;
-  }
-}
 
 export function ContainersPage() {
   const { can } = useAuth();
@@ -63,8 +50,6 @@ export function ContainersPage() {
   const [routes, setRoutes] = useState<Route[]>([]);
   const [etps, setEtps] = useState<ETP[]>([]);
   const [loading, setLoading] = useState(true);
-  const [copiedSha, setCopiedSha] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<ArtifactMetaItem | null>(null);
   const [prefillArtifactSha, setPrefillArtifactSha] = useState<string | undefined>(undefined);
 
   // Simulator state
@@ -139,12 +124,6 @@ export function ContainersPage() {
     return map;
   }, [containers]);
 
-  const handleCopy = (sha: string) => {
-    void navigator.clipboard.writeText(sha);
-    setCopiedSha(sha);
-    setTimeout(() => setCopiedSha(null), 1500);
-  };
-
   const openSimulator = (sha: string) => {
     setSimSha(sha);
     setLocalWasmBase64('');
@@ -154,9 +133,9 @@ export function ContainersPage() {
     switchTab('simulator', sha);
   };
 
-  const openCreateContainerWithSha = (sha: string) => {
+  const openDeployWithSha = (sha: string) => {
     setPrefillArtifactSha(sha);
-    switchTab('containers');
+    switchTab('deploy', sha);
   };
 
   const handleLocalWasmPick = (e: ChangeEvent<HTMLInputElement>) => {
@@ -210,19 +189,6 @@ export function ContainersPage() {
     }
   };
 
-  const handleDeleteArtifact = async () => {
-    if (!deleteTarget) return;
-    try {
-      await apiRequest(`/api/v1/containers/artifacts/${encodeURIComponent(deleteTarget.sha256)}`, {
-        method: 'DELETE',
-      });
-      setArtifacts((prev) => prev.filter((a) => a.sha256 !== deleteTarget.sha256));
-      if (simSha === deleteTarget.sha256) setSimSha('');
-    } finally {
-      setDeleteTarget(null);
-    }
-  };
-
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -270,7 +236,7 @@ export function ContainersPage() {
           }`}
         >
           <Rocket className="w-3.5 h-3.5" />
-          Deploy & CI
+          Deploy
         </button>
         <button
           type="button"
@@ -308,169 +274,46 @@ export function ContainersPage() {
           artifacts={artifacts}
           routes={routes}
           etps={etps}
-          prefillArtifactSha={prefillArtifactSha}
-          onClearPrefill={() => setPrefillArtifactSha(undefined)}
           onChanged={() => void fetchAll()}
           onSimulateArtifact={openSimulator}
           onGoToDeploy={() => switchTab('deploy')}
+          onGoToArtifacts={() => switchTab('artifacts')}
         />
       )}
 
       {activeTab === 'deploy' && (
         <DeployTab
           canWrite={canWrite}
-          onArtifactStored={(sha) => {
-            setSimSha(sha);
+          containers={containers}
+          artifacts={artifacts}
+          etps={etps}
+          prefillArtifactSha={prefillArtifactSha}
+          onClearPrefill={() => setPrefillArtifactSha(undefined)}
+          onDeployed={() => {
             void fetchAll();
+            switchTab('containers');
           }}
           onSimulateArtifact={openSimulator}
-          onCreateContainer={openCreateContainerWithSha}
+          onGoToArtifacts={() => switchTab('artifacts')}
         />
       )}
 
       {activeTab === 'artifacts' && (
-        <Panel
-          title="Immutable Artifact Registry"
-          subtitle="Artifacts are content-addressed by SHA-256, stored zstd-compressed, and compiled to native CPU machine code on velda-edge."
-          actions={
-            <Button size="sm" variant="primary" onClick={() => switchTab('deploy')}>
-              <Rocket className="w-3.5 h-3.5" /> Deploy .wasm
-            </Button>
-          }
-        >
-          {artifacts.length === 0 ? (
-            <div className="py-10 text-center space-y-2">
-              <Package className="w-8 h-8 text-slate-400 mx-auto" />
-              <p className="text-sm font-medium text-[#24292E] dark:text-[#F0F2F5]">No container artifacts yet</p>
-              <p className="text-xs text-slate-500 dark:text-[#8E95A5]">
-                Deploy a compiled <code className="mono">.wasm</code> binary directly or push from your CI workflow
-                with an API Key.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-[#DCE1E7] dark:border-[#2C3235] text-left text-[11px] uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-                    <th className="py-2 pr-3">Artifact SHA-256</th>
-                    <th className="py-2 pr-3">Origin / CI</th>
-                    <th className="py-2 pr-3">Size</th>
-                    <th className="py-2 pr-3">Bound Containers</th>
-                    <th className="py-2 pr-3">Created</th>
-                    <th className="py-2 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#DCE1E7] dark:divide-[#2C3235]">
-                  {artifacts.map((a) => {
-                    const bound = containersByArtifact.get(a.sha256.toLowerCase()) ?? [];
-                    const prov = a.meta?.provenance;
-                    return (
-                      <tr key={a.sha256} className="hover:bg-slate-50/70 dark:hover:bg-[#1C1F23]/60">
-                        <td className="py-2.5 pr-3">
-                          <div className="flex items-center gap-1.5">
-                            <code className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                              {a.sha256.slice(0, 14)}…
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy(a.sha256)}
-                              className="text-slate-400 hover:text-[var(--velda-accent)]"
-                              title="Copy full SHA-256"
-                            >
-                              <Copy className="w-3 h-3" />
-                            </button>
-                            {copiedSha === a.sha256 && <span className="text-[10px] text-emerald-500">copied</span>}
-                          </div>
-                          {prov?.filename && (
-                            <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5] mt-0.5">
-                              {prov.filename} · {a.language}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {sourceBadge(prov?.source)}
-                            {prov?.git_repo && (
-                              <span className="inline-flex items-center gap-1 mono text-[11px] text-slate-600 dark:text-[#C7CDD6]">
-                                <GitBranch className="w-3 h-3" />
-                                {prov.git_repo}
-                                {prov.git_ref ? `@${prov.git_ref}` : ''}
-                              </span>
-                            )}
-                            {prov?.ci_run_url && (
-                              <a
-                                href={prov.ci_run_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-[var(--velda-accent)] hover:underline inline-flex items-center gap-0.5"
-                              >
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
-                            )}
-                          </div>
-                          {prov?.git_commit && (
-                            <div className="mono text-[10px] text-slate-500 dark:text-[#8E95A5] mt-0.5">
-                              commit {prov.git_commit.slice(0, 10)}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 pr-3 mono text-[11px] text-slate-600 dark:text-[#C7CDD6]">
-                          <div>{formatBytes(a.compressed_size_bytes)} zstd</div>
-                          <div className="text-slate-400">{formatBytes(a.raw_size_bytes)} raw</div>
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          {bound.length === 0 ? (
-                            <span className="text-slate-400">—</span>
-                          ) : (
-                            <div className="flex flex-wrap gap-1">
-                              {bound.map((cid) => (
-                                <Badge key={cid} tone="purple" className="mono">
-                                  {cid}
-                                </Badge>
-                              ))}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 pr-3 text-[11px] text-slate-500 dark:text-[#8E95A5]">
-                          <div>{a.created_by || 'system'}</div>
-                          <div>{new Date(a.created_at).toLocaleString()}</div>
-                        </td>
-                        <td className="py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <Button size="sm" variant="ghost" onClick={() => openSimulator(a.sha256)} title="Simulate">
-                              <Play className="w-3.5 h-3.5" />
-                            </Button>
-                            {canWrite && (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => openCreateContainerWithSha(a.sha256)}
-                                title="Create a serverless Container from this artifact"
-                              >
-                                <Plus className="w-3.5 h-3.5" /> Deploy
-                              </Button>
-                            )}
-                            {canWrite && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={bound.length > 0}
-                                title={bound.length > 0 ? 'Remove bound containers first' : 'Delete artifact'}
-                                onClick={() => setDeleteTarget(a)}
-                              >
-                                <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                              </Button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Panel>
+        <ArtifactsTab
+          canWrite={canWrite}
+          artifacts={artifacts}
+          containersByArtifact={containersByArtifact}
+          onArtifactStored={(sha) => {
+            setSimSha(sha);
+            void fetchAll();
+          }}
+          onArtifactDeleted={(sha) => {
+            setArtifacts((prev) => prev.filter((a) => a.sha256 !== sha));
+            if (simSha === sha) setSimSha('');
+          }}
+          onSimulateArtifact={openSimulator}
+          onDeployArtifact={openDeployWithSha}
+        />
       )}
 
       {activeTab === 'simulator' && (
@@ -723,15 +566,6 @@ export function ContainersPage() {
           </div>
         </div>
       )}
-
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        title="Delete Artifact?"
-        message={`Delete artifact ${deleteTarget?.sha256.slice(0, 16)}… from the registry?`}
-        confirmLabel="Delete Artifact"
-        onCancel={() => setDeleteTarget(null)}
-        onConfirm={() => void handleDeleteArtifact()}
-      />
     </div>
   );
 }

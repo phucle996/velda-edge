@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
@@ -22,6 +22,7 @@ import {
   CONTAINER_MEMORY_PRESETS,
   DEFAULT_CONTAINER_CONFIG,
   formatBytes,
+  hydrateContainerConfig,
   type ArtifactMetaItem,
   type ContainerConfig,
 } from './types';
@@ -32,33 +33,10 @@ interface ContainersTabProps {
   artifacts: ArtifactMetaItem[];
   routes: Route[];
   etps: ETP[];
-  prefillArtifactSha?: string;
-  onClearPrefill: () => void;
   onChanged: () => void;
   onSimulateArtifact: (sha: string) => void;
   onGoToDeploy: () => void;
-}
-
-function hydrateConfig(raw?: Record<string, unknown>): ContainerConfig {
-  const num = (v: unknown, def: number) => (typeof v === 'number' && Number.isFinite(v) ? v : def);
-  const envRaw = (raw?.env && typeof raw.env === 'object' ? raw.env : {}) as Record<string, unknown>;
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(envRaw)) {
-    if (typeof v === 'string') env[k] = v;
-  }
-  const etps = Array.isArray(raw?.etps)
-    ? raw.etps.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-    : [];
-  return {
-    fail_mode: raw?.fail_mode === 'fail_open' ? 'fail_open' : 'fail_closed',
-    env,
-    etps,
-    max_memory_bytes: num(raw?.max_memory_bytes, DEFAULT_CONTAINER_CONFIG.max_memory_bytes),
-    max_log_bytes: num(raw?.max_log_bytes, DEFAULT_CONTAINER_CONFIG.max_log_bytes),
-    max_concurrency_per_core: num(raw?.max_concurrency_per_core, DEFAULT_CONTAINER_CONFIG.max_concurrency_per_core),
-    idle_ttl_ms: num(raw?.idle_ttl_ms, DEFAULT_CONTAINER_CONFIG.idle_ttl_ms),
-    reset_memory_on_reuse: raw?.reset_memory_on_reuse === true,
-  };
+  onGoToArtifacts: () => void;
 }
 
 export function ContainersTab({
@@ -67,11 +45,10 @@ export function ContainersTab({
   artifacts,
   routes,
   etps,
-  prefillArtifactSha,
-  onClearPrefill,
   onChanged,
   onSimulateArtifact,
   onGoToDeploy,
+  onGoToArtifacts,
 }: ContainersTabProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -83,34 +60,12 @@ export function ContainersTab({
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Container | null>(null);
 
-  useEffect(() => {
-    if (prefillArtifactSha) {
-      setEditingId(null);
-      setId('');
-      setArtifactSha(prefillArtifactSha);
-      setEnabled(true);
-      setCfg({ ...DEFAULT_CONTAINER_CONFIG });
-      setFormOpen(true);
-      onClearPrefill();
-    }
-  }, [prefillArtifactSha, onClearPrefill]);
-
-  const openCreate = () => {
-    setEditingId(null);
-    setId('');
-    setArtifactSha(artifacts[0]?.sha256 ?? '');
-    setEnabled(true);
-    setCfg({ ...DEFAULT_CONTAINER_CONFIG });
-    setLimitsOpen(false);
-    setFormOpen(true);
-  };
-
   const openEdit = (c: Container) => {
     setEditingId(c.id);
     setId(c.id);
     setArtifactSha(c.artifact_sha256);
     setEnabled(c.enabled);
-    setCfg(hydrateConfig(c.config));
+    setCfg(hydrateContainerConfig(c.config));
     setLimitsOpen(false);
     setFormOpen(true);
   };
@@ -399,8 +354,8 @@ export function ContainersTab({
         subtitle="First-class compute targets dispatched directly by HTTP Routes without network upstreams."
         actions={
           canWrite && (
-            <Button size="sm" variant="primary" onClick={openCreate}>
-              <Plus className="w-3.5 h-3.5" /> New Container
+            <Button size="sm" variant="primary" onClick={onGoToDeploy}>
+              <Plus className="w-3.5 h-3.5" /> Deploy Container
             </Button>
           )
         }
@@ -410,18 +365,17 @@ export function ContainersTab({
             <Box className="w-8 h-8 text-slate-400 mx-auto" />
             <p className="text-sm font-medium text-[#24292E] dark:text-[#F0F2F5]">No containers configured yet</p>
             <p className="text-xs text-slate-500 dark:text-[#8E95A5]">
-              Upload a <code className="mono">.wasm</code> artifact, then create a container and bind it to any HTTP
-              Route.
+              Upload a <code className="mono">.wasm</code> artifact in Artifacts, then select it in Deploy to run.
             </p>
             <div className="flex justify-center gap-2 pt-1">
               {artifacts.length === 0 ? (
-                <Button size="sm" variant="primary" onClick={onGoToDeploy}>
+                <Button size="sm" variant="primary" onClick={onGoToArtifacts}>
                   Upload .wasm Artifact
                 </Button>
               ) : (
                 canWrite && (
-                  <Button size="sm" variant="primary" onClick={openCreate}>
-                    <Plus className="w-3.5 h-3.5" /> Create Container
+                  <Button size="sm" variant="primary" onClick={onGoToDeploy}>
+                    <Plus className="w-3.5 h-3.5" /> Deploy Container
                   </Button>
                 )
               )}
@@ -441,7 +395,7 @@ export function ContainersTab({
               </thead>
               <tbody className="divide-y divide-[#DCE1E7] dark:divide-[#2C3235]">
                 {containers.map((c) => {
-                  const hc = hydrateConfig(c.config);
+                  const hc = hydrateContainerConfig(c.config);
                   const envCount = Object.keys(hc.env).length;
                   const boundRoutes = routesForContainer(c.id);
                   return (

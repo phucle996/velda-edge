@@ -39,6 +39,31 @@ export const DEFAULT_CONTAINER_CONFIG: ContainerConfig = {
   reset_memory_on_reuse: false,
 };
 
+export function hydrateContainerConfig(raw?: Record<string, unknown>): ContainerConfig {
+  const num = (v: unknown, def: number) => (typeof v === 'number' && Number.isFinite(v) ? v : def);
+  const envRaw = (raw?.env && typeof raw.env === 'object' ? raw.env : {}) as Record<string, unknown>;
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(envRaw)) {
+    if (typeof v === 'string') env[k] = v;
+  }
+  const etps = Array.isArray(raw?.etps)
+    ? raw.etps.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+  return {
+    fail_mode: raw?.fail_mode === 'fail_open' ? 'fail_open' : 'fail_closed',
+    env,
+    etps,
+    max_memory_bytes: num(raw?.max_memory_bytes, DEFAULT_CONTAINER_CONFIG.max_memory_bytes),
+    max_log_bytes: num(raw?.max_log_bytes, DEFAULT_CONTAINER_CONFIG.max_log_bytes),
+    max_concurrency_per_core: num(
+      raw?.max_concurrency_per_core,
+      DEFAULT_CONTAINER_CONFIG.max_concurrency_per_core,
+    ),
+    idle_ttl_ms: num(raw?.idle_ttl_ms, DEFAULT_CONTAINER_CONFIG.idle_ttl_ms),
+    reset_memory_on_reuse: raw?.reset_memory_on_reuse === true,
+  };
+}
+
 export interface ArtifactProvenance {
   source?: string;
   filename?: string;
