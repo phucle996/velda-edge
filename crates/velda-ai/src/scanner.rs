@@ -83,16 +83,17 @@ pub fn match_openai_path(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct ScannedAiRequest<'a> {
+    pub include_usage_false_span: Option<(usize, usize)>,
     pub model: &'a [u8],
+    pub stream_options_open_brace: Option<usize>,
+    pub root_close_brace: usize,
+    pub prefix_hash: u64,
     pub stream: Option<bool>,
     pub has_include_usage: bool,
-    pub stream_options_open_brace: Option<usize>,
     pub stream_options_has_entries: bool,
-    pub include_usage_false_span: Option<(usize, usize)>,
-    pub root_close_brace: usize,
     pub root_has_entries: bool,
-    pub prefix_hash: u64,
 }
 
 #[inline(always)]
@@ -385,6 +386,7 @@ pub fn ensure_include_usage(body: &[u8], scan: &ScannedAiRequest<'_>, out: &mut 
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(C)]
 pub struct TokenUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -557,11 +559,18 @@ pub fn scan_usage(bytes: &[u8]) -> Option<TokenUsage> {
 }
 
 #[derive(Default)]
+#[repr(C)]
 pub struct SseUsageScanner {
+    pub usage: Option<TokenUsage>,
     line_buf: Vec<u8>,
     overflowed: bool,
-    pub usage: Option<TokenUsage>,
 }
+
+const _: () = {
+    assert!(std::mem::size_of::<TokenUsage>() == 24);
+    assert!(std::mem::size_of::<ScannedAiRequest<'static>>() == 80);
+    assert!(std::mem::size_of::<SseUsageScanner>() == 64);
+};
 
 impl SseUsageScanner {
     #[inline]

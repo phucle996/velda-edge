@@ -212,27 +212,34 @@ async fn write_models_list<S: AsyncWrite + Unpin>(
 }
 
 #[derive(Clone, Copy)]
+#[repr(C)]
 struct Span {
-    start: usize,
-    end: usize,
+    start: u32,
+    end: u32,
 }
 
 impl Span {
     #[inline(always)]
     fn slice(self, buf: &[u8]) -> &[u8] {
-        &buf[self.start..self.end]
+        &buf[self.start as usize..self.end as usize]
     }
 }
 
+#[repr(C)]
 struct ParsedHttpHead {
+    content_length: Option<usize>,
+    header_end: usize,
+    auth: Option<Span>,
     method: Span,
     path: Span,
-    auth: Option<Span>,
-    content_length: Option<usize>,
     chunked: bool,
     keep_alive: bool,
-    header_end: usize,
 }
+
+const _: () = {
+    assert!(std::mem::size_of::<Span>() == 8);
+    assert!(std::mem::size_of::<ParsedHttpHead>() <= 64);
+};
 
 async fn read_http_head<S: AsyncRead + Unpin>(
     stream: &mut S,
@@ -268,15 +275,18 @@ async fn read_http_head<S: AsyncRead + Unpin>(
     let Some(sp1) = req_line.iter().position(|&b| b == b' ') else {
         return Err(OpenAiErrorKind::InvalidJson);
     };
-    let method = Span { start: 0, end: sp1 };
+    let method = Span {
+        start: 0,
+        end: sp1 as u32,
+    };
     let rest_after_m = &req_line[sp1 + 1..];
     let sp2 = rest_after_m
         .iter()
         .position(|&b| b == b' ')
         .unwrap_or(rest_after_m.len());
     let path = Span {
-        start: sp1 + 1,
-        end: sp1 + 1 + sp2,
+        start: (sp1 + 1) as u32,
+        end: (sp1 + 1 + sp2) as u32,
     };
     let version = if sp2 < rest_after_m.len() {
         &rest_after_m[sp2 + 1..]
@@ -320,8 +330,8 @@ async fn read_http_head<S: AsyncRead + Unpin>(
         let val = &head[v_start..line_end];
         if name.eq_ignore_ascii_case(b"authorization") {
             auth = Some(Span {
-                start: v_start,
-                end: line_end,
+                start: v_start as u32,
+                end: line_end as u32,
             });
         } else if name.eq_ignore_ascii_case(b"content-length") {
             content_length = std::str::from_utf8(val)

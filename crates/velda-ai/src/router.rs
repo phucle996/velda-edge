@@ -24,11 +24,11 @@ pub struct LlmUpstreamSpec {
 
 #[repr(C, align(64))]
 pub struct LlmEndpointSlot {
-    pub addr: SocketAddr,
-    pub weight: u32,
-    pub max_inflight: u32,
-    healthy: AtomicBool,
     inflight: AtomicU32,
+    pub max_inflight: u32,
+    pub weight: u32,
+    healthy: AtomicBool,
+    pub addr: SocketAddr,
 }
 
 impl LlmEndpointSlot {
@@ -79,15 +79,29 @@ impl LlmEndpointSlot {
     }
 }
 
+#[repr(C, align(64))]
+struct AlignedU32(AtomicU32);
+
+#[repr(C, align(64))]
 pub struct LlmUpstreamPool {
-    pub id: Box<str>,
     pub endpoints: Box<[LlmEndpointSlot]>,
-    pub kv_cache_affinity: bool,
-    pub ttft_timeout_ms: u64,
     ring: Box<[u16]>,
-    rr_cursor: AtomicU32,
     rr_recip: u64,
+    pub ttft_timeout_ms: u64,
+    pub kv_cache_affinity: bool,
+    rr_cursor: AlignedU32,
+    pub id: Box<str>,
 }
+
+const _: () = {
+    assert!(std::mem::align_of::<LlmEndpointSlot>() == 64);
+    assert!(std::mem::size_of::<LlmEndpointSlot>() == 64);
+    assert!(std::mem::align_of::<LlmUpstreamPool>() == 64);
+    assert!(std::mem::offset_of!(LlmUpstreamPool, kv_cache_affinity) < 64);
+    assert!(std::mem::offset_of!(LlmUpstreamPool, rr_cursor) == 64);
+    assert!(std::mem::offset_of!(LlmUpstreamPool, id) == 128);
+    assert!(std::mem::size_of::<LlmUpstreamPool>() == 192);
+};
 
 impl LlmUpstreamPool {
     pub fn build(spec: &LlmUpstreamSpec) -> Self {
@@ -111,7 +125,7 @@ impl LlmUpstreamPool {
             kv_cache_affinity: spec.kv_cache_affinity,
             ttft_timeout_ms: spec.ttft_timeout_ms,
             ring,
-            rr_cursor: AtomicU32::new(0),
+            rr_cursor: AlignedU32(AtomicU32::new(0)),
             rr_recip,
         }
     }
@@ -125,7 +139,7 @@ impl LlmUpstreamPool {
             let slot = (prefix_hash % (AI_MAGLEV_M as u64)) as usize;
             self.ring[slot] as usize
         } else {
-            let c = self.rr_cursor.fetch_add(1, Ordering::Relaxed) as u64;
+            let c = self.rr_cursor.0.fetch_add(1, Ordering::Relaxed) as u64;
             let lowbits = c.wrapping_mul(self.rr_recip);
             (((lowbits as u128) * (n as u128)) >> 64) as usize
         };
@@ -223,6 +237,7 @@ pub struct ModelMappingSpec {
     pub upstream_idx: u16,
 }
 
+#[repr(C)]
 pub struct AiModelTable {
     mappings: Box<[(Box<[u8]>, u16)]>,
 }

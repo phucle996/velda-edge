@@ -23,15 +23,22 @@ const QUOTA_RECONCILE_MS: u64 = 1_000;
 const QUOTA_FULL_RECONCILE_EVERY: u32 = 10;
 const LLM_HEALTH_PROBE_SECS: u64 = 2;
 
+#[repr(C, align(64))]
 pub struct AiListenerRuntime {
-    pub listener_id: Box<str>,
-    pub quota_etp_id: Box<str>,
     pub models: AiModelTable,
     pub upstreams: Box<[Arc<AiUpstream>]>,
     pub ledger: Arc<AiQuotaLedger>,
     pub max_body_bytes: usize,
     pub idle_timeout: Duration,
+    pub listener_id: Box<str>,
+    pub quota_etp_id: Box<str>,
 }
+
+const _: () = {
+    assert!(std::mem::align_of::<AiListenerRuntime>() == 64);
+    assert!(std::mem::offset_of!(AiListenerRuntime, listener_id) == 64);
+    assert!(std::mem::size_of::<AiListenerRuntime>() == 128);
+};
 
 impl std::fmt::Debug for AiListenerRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

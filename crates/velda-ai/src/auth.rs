@@ -60,24 +60,35 @@ pub struct AiKeySpec {
 }
 
 #[derive(Debug)]
+#[repr(C, align(64))]
 pub struct AiKeyEntry {
-    pub id: Box<str>,
     pub key_hash: [u8; 32],
-    pub enabled: bool,
     pub expires_at_unix: u64,
-    pub allow_all_models: bool,
     pub allowed_models: Box<[Box<[u8]>]>,
+    pub enabled: bool,
+    pub allow_all_models: bool,
+    pub id: Box<str>,
     pub tokens_5h_limit: TokenLimit,
     pub tokens_7d_limit: TokenLimit,
     pub max_inflight: u32,
 }
 
 #[derive(Debug)]
+#[repr(C, align(64))]
 pub struct AiKeyTable {
-    entries: Box<[AiKeyEntry]>,
     slots: Box<[u32]>,
+    entries: Box<[AiKeyEntry]>,
     mask: usize,
 }
+
+const _: () = {
+    assert!(std::mem::align_of::<AiKeyEntry>() == 64);
+    assert!(std::mem::size_of::<AiKeyEntry>() == 128);
+    assert!(std::mem::offset_of!(AiKeyEntry, key_hash) == 0);
+    assert!(std::mem::offset_of!(AiKeyEntry, allow_all_models) < 64);
+    assert!(std::mem::align_of::<AiKeyTable>() == 64);
+    assert!(std::mem::size_of::<AiKeyTable>() == 64);
+};
 
 #[inline(always)]
 fn load_u64_at(s: &[u8; 32], off: usize) -> u64 {

@@ -26,21 +26,27 @@ pub struct AiUpstreamConfig {
     pub shard_count: usize,
 }
 
+#[repr(C, align(64))]
 pub struct AiUpstream {
-    pub id: Box<str>,
-    pub selector: LlmUpstreamPool,
     raw_endpoints: Box<[(u128, u16)]>,
     pool: Arc<PoolManager<(u128, u16), Http1ClientResource>>,
-    tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
-    rdma: Option<RdmaConfig>,
+    safe_idle_ms: u64,
     pub host_header: Box<str>,
     pub base_path: Box<str>,
+    pub selector: LlmUpstreamPool,
     pub ttft_timeout: Duration,
+    provider_api_key: Option<Vec<u8>>,
+    pub id: Box<str>,
     connect_timeout: Duration,
     idle_timeout: Duration,
-    safe_idle_ms: u64,
-    provider_api_key: Option<Vec<u8>>,
+    tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
+    rdma: Option<RdmaConfig>,
 }
+
+const _: () = {
+    assert!(std::mem::align_of::<AiUpstream>() == 64);
+    assert!(std::mem::offset_of!(AiUpstream, selector) == 64);
+};
 
 impl Drop for AiUpstream {
     fn drop(&mut self) {
@@ -62,14 +68,15 @@ impl std::fmt::Debug for AiUpstream {
     }
 }
 
+#[repr(C)]
 pub struct AiLease<'a> {
-    stream: Option<UpstreamHttp1Stream>,
     pub endpoint: (u128, u16),
-    pub ep_idx: usize,
-    pub is_reused: bool,
-    created_at_ms: u64,
-    reusable: bool,
+    stream: Option<UpstreamHttp1Stream>,
     upstream: &'a AiUpstream,
+    pub ep_idx: usize,
+    created_at_ms: u64,
+    pub is_reused: bool,
+    reusable: bool,
 }
 
 impl<'a> AiLease<'a> {

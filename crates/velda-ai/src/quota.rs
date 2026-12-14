@@ -73,8 +73,8 @@ pub struct CoreWindowSlot {
     micro_rem: AtomicI64,
     local_spent: AtomicI64,
     bucket_id: AtomicU64,
-    overdraft_floor: i64,
     low_watermark: AtomicI64,
+    overdraft_floor: i64,
 }
 
 impl CoreWindowSlot {
@@ -109,6 +109,7 @@ impl CoreWindowSlot {
     }
 }
 
+#[repr(C, align(64))]
 pub struct CoreKeySlots {
     pub win_5h: CoreWindowSlot,
     pub win_7d: CoreWindowSlot,
@@ -224,6 +225,7 @@ impl KeyQuotaState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct ChargeOutcome {
     pub remaining_5h: i64,
     pub remaining_7d: i64,
@@ -231,21 +233,46 @@ pub struct ChargeOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct SyncBatchItem {
-    pub key_idx: u32,
-    pub kind: WindowKind,
     pub bucket_id: u64,
     pub delta: i64,
+    pub key_idx: u32,
+    pub kind: WindowKind,
     pub set_expire: bool,
 }
 
+#[repr(C, align(64))]
+struct SyncTrigger {
+    notified: AtomicBool,
+    notify: Notify,
+}
+
+#[repr(C, align(64))]
 pub struct AiQuotaLedger {
     keys: Box<[KeyQuotaState]>,
     lanes: Box<[CoreQuotaLane]>,
     etp_healthy: AtomicBool,
-    sync_notified: AtomicBool,
-    sync_notify: Notify,
+    sync: SyncTrigger,
 }
+
+const _: () = {
+    assert!(std::mem::align_of::<CoreWindowSlot>() == 64);
+    assert!(std::mem::size_of::<CoreWindowSlot>() == 64);
+    assert!(std::mem::align_of::<CoreKeySlots>() == 64);
+    assert!(std::mem::size_of::<CoreKeySlots>() == 128);
+    assert!(std::mem::align_of::<CoreQuotaLane>() == 64);
+    assert!(std::mem::size_of::<CoreQuotaLane>() == 64);
+    assert!(std::mem::align_of::<NodeWindowBatch>() == 64);
+    assert!(std::mem::size_of::<NodeWindowBatch>() == 64);
+    assert!(std::mem::align_of::<KeyQuotaState>() == 64);
+    assert!(std::mem::size_of::<KeyQuotaState>() == 192);
+    assert!(std::mem::offset_of!(KeyQuotaState, inflight) == 128);
+    assert!(std::mem::align_of::<AiQuotaLedger>() == 64);
+    assert!(std::mem::offset_of!(AiQuotaLedger, sync) == 64);
+    assert!(std::mem::size_of::<SyncBatchItem>() == 24);
+    assert!(std::mem::size_of::<ChargeOutcome>() == 24);
+};
 
 impl AiQuotaLedger {
     pub fn from_entries(entries: &[AiKeyEntry], num_lanes: usize) -> Self {
@@ -262,8 +289,10 @@ impl AiQuotaLedger {
             keys: keys.into_boxed_slice(),
             lanes: lanes.into_boxed_slice(),
             etp_healthy: AtomicBool::new(false),
-            sync_notified: AtomicBool::new(false),
-            sync_notify: Notify::new(),
+            sync: SyncTrigger {
+                notified: AtomicBool::new(false),
+                notify: Notify::new(),
+            },
         }
     }
 
@@ -321,17 +350,18 @@ impl AiQuotaLedger {
     #[inline(always)]
     fn wake_background_sync(&self) {
         if self
-            .sync_notified
+            .sync
+            .notified
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
         {
-            self.sync_notify.notify_one();
+            self.sync.notify.notify_one();
         }
     }
 
     pub async fn wait_sync_signal(&self) {
-        self.sync_notify.notified().await;
-        self.sync_notified.store(false, Ordering::Release);
+        self.sync.notify.notified().await;
+        self.sync.notified.store(false, Ordering::Release);
     }
 
     #[inline]

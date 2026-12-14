@@ -12,13 +12,18 @@ const ETP_OP_TIMEOUT: Duration = Duration::from_secs(3);
 const ETP_PING_TIMEOUT: Duration = Duration::from_millis(800);
 
 #[derive(Debug, Clone, Copy)]
+#[repr(C)]
 pub struct QuotaSyncOp<'a> {
     pub key_id: &'a str,
-    pub window: WindowKind,
     pub bucket_id: u64,
     pub delta: i64,
+    pub window: WindowKind,
     pub set_expire: bool,
 }
+
+const _: () = {
+    assert!(std::mem::size_of::<QuotaSyncOp<'static>>() == 40);
+};
 
 pub struct AiQuotaStore {
     etp: Arc<EtpInstance>,
