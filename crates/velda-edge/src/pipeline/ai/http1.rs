@@ -119,7 +119,6 @@ async fn read_http_head<S: AsyncRead + Unpin>(
     buf: &mut Vec<u8>,
     idle_timeout: Duration,
 ) -> Result<Option<ParsedHttpHead>, OpenAiErrorKind> {
-    let mut tmp = [0u8; 4096];
     let header_end = loop {
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos + 4;
@@ -127,14 +126,14 @@ async fn read_http_head<S: AsyncRead + Unpin>(
         if buf.len() >= MAX_HEADER_BYTES {
             return Err(OpenAiErrorKind::PayloadTooLarge);
         }
-        let read_res = tokio::time::timeout(idle_timeout, stream.read(&mut tmp)).await;
+        buf.reserve(4096);
+        let read_res = tokio::time::timeout(idle_timeout, stream.read_buf(buf)).await;
         let Ok(Ok(n)) = read_res else {
             return Ok(None);
         };
         if n == 0 {
             return Ok(None);
         }
-        buf.extend_from_slice(&tmp[..n]);
     };
 
     let head = &buf[..header_end - 4];
@@ -272,20 +271,19 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
 ) -> Result<(), OpenAiErrorKind> {
     out.clear();
     if chunked {
-        let mut tmp = [0u8; 8192];
         loop {
             let nl = loop {
                 if let Some(pos) = read_buf.windows(2).position(|w| w == b"\r\n") {
                     break pos;
                 }
+                read_buf.reserve(4096);
                 let n = stream
-                    .read(&mut tmp)
+                    .read_buf(read_buf)
                     .await
                     .map_err(|_| OpenAiErrorKind::InvalidJson)?;
                 if n == 0 {
                     return Err(OpenAiErrorKind::InvalidJson);
                 }
-                read_buf.extend_from_slice(&tmp[..n]);
                 if read_buf.len() > MAX_HEADER_BYTES {
                     return Err(OpenAiErrorKind::PayloadTooLarge);
                 }
@@ -300,14 +298,14 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
             read_buf.drain(..nl + 2);
             if size == 0 {
                 while read_buf.len() < 2 {
+                    read_buf.reserve(64);
                     let n = stream
-                        .read(&mut tmp)
+                        .read_buf(read_buf)
                         .await
                         .map_err(|_| OpenAiErrorKind::InvalidJson)?;
                     if n == 0 {
                         break;
                     }
-                    read_buf.extend_from_slice(&tmp[..n]);
                 }
                 if read_buf.starts_with(b"\r\n") {
                     read_buf.drain(..2);
@@ -318,14 +316,14 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
                 return Err(OpenAiErrorKind::PayloadTooLarge);
             }
             while read_buf.len() < size + 2 {
+                read_buf.reserve(4096);
                 let n = stream
-                    .read(&mut tmp)
+                    .read_buf(read_buf)
                     .await
                     .map_err(|_| OpenAiErrorKind::InvalidJson)?;
                 if n == 0 {
                     return Err(OpenAiErrorKind::InvalidJson);
                 }
-                read_buf.extend_from_slice(&tmp[..n]);
             }
             out.extend_from_slice(&read_buf[..size]);
             read_buf.drain(..size + 2);
@@ -1099,7 +1097,6 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
     hdr_buf.extend_from_slice(ibuf.format(body.len()).as_bytes());
     hdr_buf.extend_from_slice(b"\r\nConnection: keep-alive\r\n\r\n");
 
-    let mut tmp = [0u8; 16384];
     let header_end = loop {
         resp_buf.clear();
         let write_ok = {
@@ -1132,9 +1129,10 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                     OpenAiErrorKind::UpstreamBadGateway,
                 ));
             }
+            resp_buf.reserve(4096);
             let read_res = tokio::select! {
                 biased;
-                res = tokio::time::timeout(upstream.ttft_timeout, lease.read(&mut tmp)) => res,
+                res = tokio::time::timeout(upstream.ttft_timeout, lease.read_buf(resp_buf)) => res,
                 _ = wait_downstream_eof(downstream, downstream_read_buf) => {
                     lease.mark_closed();
                     return Err(UpstreamForwardErr::MidStreamIo);
@@ -1169,7 +1167,6 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                     OpenAiErrorKind::UpstreamBadGateway,
                 ));
             }
-            resp_buf.extend_from_slice(&tmp[..n]);
         };
 
         if stale_eof {
@@ -1194,12 +1191,13 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
 
     if endpoint_kind == AiEndpointKind::Embeddings {
         plain_buf.clear();
-        let initial = &resp_buf[header_end..];
         if is_chunked {
             let mut decoder = StreamChunkDecoder::new();
-            decoder.push(initial, plain_buf);
+            decoder.push(&resp_buf[header_end..], plain_buf);
             while !decoder.done {
-                let n = lease.read(&mut tmp).await.map_err(|_| {
+                resp_buf.clear();
+                resp_buf.reserve(8192);
+                let n = lease.read_buf(resp_buf).await.map_err(|_| {
                     lease.mark_closed();
                     UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway)
                 })?;
@@ -1213,27 +1211,32 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                         OpenAiErrorKind::UpstreamBadGateway,
                     ));
                 }
-                decoder.push(&tmp[..n], plain_buf);
+                decoder.push(resp_buf, plain_buf);
             }
         } else {
-            plain_buf.extend_from_slice(initial);
+            plain_buf.extend_from_slice(&resp_buf[header_end..]);
             let target = content_length.unwrap_or(MAX_EMBEDDING_RESP_BYTES);
             while plain_buf.len() < target {
-                let n = lease.read(&mut tmp).await.map_err(|_| {
-                    lease.mark_closed();
-                    UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway)
-                })?;
+                let to_read = (target - plain_buf.len()).min(16384);
+                plain_buf.reserve(to_read);
+                let n = (&mut *lease)
+                    .take(to_read as u64)
+                    .read_buf(plain_buf)
+                    .await
+                    .map_err(|_| {
+                        lease.mark_closed();
+                        UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway)
+                    })?;
                 if n == 0 {
                     lease.mark_closed();
                     break;
                 }
-                if plain_buf.len() + n > MAX_EMBEDDING_RESP_BYTES {
+                if plain_buf.len() > MAX_EMBEDDING_RESP_BYTES {
                     lease.mark_closed();
                     return Err(UpstreamForwardErr::BeforeHeaders(
                         OpenAiErrorKind::UpstreamBadGateway,
                     ));
                 }
-                plain_buf.extend_from_slice(&tmp[..n]);
             }
         }
 
@@ -1354,9 +1357,11 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
         }
 
         while !decoder.done {
+            resp_buf.clear();
+            resp_buf.reserve(8192);
             let n = tokio::select! {
                 biased;
-                res = lease.read(&mut tmp) => match res {
+                res = lease.read_buf(resp_buf) => match res {
                     Ok(n) => n,
                     Err(_) => {
                         lease.mark_closed();
@@ -1372,7 +1377,7 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                 lease.mark_closed();
                 break;
             }
-            decoder.push(&tmp[..n], plain_buf);
+            decoder.push(resp_buf, plain_buf);
             if !plain_buf.is_empty() || decoder.done {
                 if !plain_buf.is_empty() {
                     if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
@@ -1444,17 +1449,20 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
             return Err(UpstreamForwardErr::MidStreamIo);
         }
         while rem > 0 {
-            let to_read = tmp.len().min(rem);
-            let n = tokio::select! {
-                biased;
-                res = lease.read(&mut tmp[..to_read]) => match res {
-                    Ok(n) => n,
-                    Err(_) => {
-                        lease.mark_closed();
-                        return Err(UpstreamForwardErr::MidStreamIo);
-                    }
-                },
-                _ = wait_downstream_eof(downstream, downstream_read_buf) => {
+            let to_read = rem.min(16384);
+            resp_buf.clear();
+            resp_buf.reserve(to_read);
+            let read_res = {
+                let mut limited = (&mut *lease).take(to_read as u64);
+                tokio::select! {
+                    biased;
+                    res = limited.read_buf(resp_buf) => Some(res),
+                    _ = wait_downstream_eof(downstream, downstream_read_buf) => None,
+                }
+            };
+            let n = match read_res {
+                Some(Ok(n)) => n,
+                Some(Err(_)) | None => {
                     lease.mark_closed();
                     return Err(UpstreamForwardErr::MidStreamIo);
                 }
@@ -1464,7 +1472,7 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                 break;
             }
             if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
-                && gs.feed(&tmp[..n], ge).is_some()
+                && gs.feed(resp_buf, ge).is_some()
             {
                 global_ai_metrics().inc_guardrail_output_blocked();
                 lease.mark_closed();
@@ -1472,13 +1480,13 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                     .await;
                 return Ok(keep_alive);
             }
-            scanner.feed(&tmp[..n]);
+            scanner.feed(resp_buf);
             if let Some(cap) = capture.as_mut() {
-                cap.push(&tmp[..n]);
+                cap.push(resp_buf);
             }
             rem = rem.saturating_sub(n);
             let done_now = rem == 0;
-            if write_http_chunk_ex(downstream, None, &tmp[..n], done_now)
+            if write_http_chunk_ex(downstream, None, resp_buf, done_now)
                 .await
                 .is_err()
             {

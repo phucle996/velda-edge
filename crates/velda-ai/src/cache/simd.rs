@@ -15,25 +15,25 @@ pub(super) fn scan_l2_slab<const PREFETCH_HINT: i32>(
     threshold: f32,
     now_sec: u64,
 ) -> Option<(usize, f32)> {
-    let count = hot.len();
     let q_scale = query.scale;
     let q_slice = &query.data;
     let mut best_sim = threshold;
     let mut best_idx: Option<usize> = None;
 
+    let mut rest = vecs;
     for (idx, meta) in hot.iter().enumerate() {
-        if idx + 1 < count {
+        let Some((vec_slice, next)) = rest.split_at_checked(dim) else {
+            break;
+        };
+        rest = next;
+        if rest.len() >= dim {
             #[cfg(target_arch = "x86_64")]
             {
-                let base = (idx + 1) * dim;
                 let mut cl = 0usize;
                 while cl < dim {
-                    // SAFETY: base + cl < vecs.len(); _mm_prefetch is a non-faulting hint.
+                    // SAFETY: rest.len() >= dim guarantees cl < dim stays in bounds; _mm_prefetch is non-faulting.
                     unsafe {
-                        std::arch::x86_64::_mm_prefetch(
-                            vecs.as_ptr().add(base + cl),
-                            PREFETCH_HINT,
-                        );
+                        std::arch::x86_64::_mm_prefetch(rest.as_ptr().add(cl), PREFETCH_HINT);
                     }
                     cl += 64;
                 }
@@ -42,8 +42,7 @@ pub(super) fn scan_l2_slab<const PREFETCH_HINT: i32>(
         if meta.expires_at_sec <= now_sec {
             continue;
         }
-        let off = idx * dim;
-        let raw = dot_i8(&vecs[off..off + dim], q_slice);
+        let raw = dot_i8(vec_slice, q_slice);
         let sim = (raw as f32) * (meta.scale * q_scale);
         if sim >= best_sim {
             best_sim = sim;

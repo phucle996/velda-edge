@@ -185,10 +185,8 @@ impl L2Bucket {
                 i += 1;
             }
         }
-        if self.hot.is_empty() {
+        if self.hot.is_empty() || self.clock_hand >= self.hot.len() {
             self.clock_hand = 0;
-        } else {
-            self.clock_hand %= self.hot.len();
         }
         freed
     }
@@ -199,7 +197,11 @@ impl L2Bucket {
             return 0;
         }
         let dim = self.dim;
-        let mut hand = self.clock_hand % len;
+        let mut hand = if self.clock_hand < len {
+            self.clock_hand
+        } else {
+            0
+        };
         let max_spins = len.saturating_mul(2).saturating_add(1);
         let mut victim = hand;
         for _ in 0..max_spins {
@@ -209,7 +211,10 @@ impl L2Bucket {
                 victim = hand;
                 break;
             }
-            hand = (hand + 1) % len;
+            hand += 1;
+            if hand >= len {
+                hand = 0;
+            }
         }
         let last = len - 1;
         let removed_bytes = Self::entry_bytes(dim, self.cold[victim].payload.len());
@@ -222,11 +227,7 @@ impl L2Bucket {
             self.vecs.copy_within(src_start..src_start + dim, dst_start);
         }
         self.vecs.truncate(last * dim);
-        if self.hot.is_empty() {
-            self.clock_hand = 0;
-        } else {
-            self.clock_hand = victim % self.hot.len();
-        }
+        self.clock_hand = if victim < last { victim } else { 0 };
         removed_bytes
     }
 
@@ -291,7 +292,11 @@ impl L2Bucket {
         if len == 0 {
             return delta;
         }
-        let mut hand = self.clock_hand % len;
+        let mut hand = if self.clock_hand < len {
+            self.clock_hand
+        } else {
+            0
+        };
         let max_spins = len.saturating_mul(2).saturating_add(1);
         let mut victim = hand;
         for _ in 0..max_spins {
@@ -301,7 +306,10 @@ impl L2Bucket {
                 victim = hand;
                 break;
             }
-            hand = (hand + 1) % len;
+            hand += 1;
+            if hand >= len {
+                hand = 0;
+            }
         }
 
         let old_bytes = Self::entry_bytes(dim, self.cold[victim].payload.len());
@@ -321,7 +329,8 @@ impl L2Bucket {
             total_tokens: record.total_tokens,
             payload: record.payload,
         };
-        self.clock_hand = (victim + 1) % len;
+        let next = victim + 1;
+        self.clock_hand = if next < len { next } else { 0 };
         delta + (new_bytes as isize - old_bytes as isize)
     }
 }

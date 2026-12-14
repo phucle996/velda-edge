@@ -442,7 +442,6 @@ async fn fetch_embedding_vector(
     }
 
     let mut resp_buf = Vec::with_capacity(8192);
-    let mut tmp = [0u8; 8192];
     let header_end = loop {
         if let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos + 4;
@@ -451,7 +450,8 @@ async fn fetch_embedding_vector(
             lease.mark_closed();
             return None;
         }
-        let n = tokio::time::timeout(upstream.ttft_timeout, lease.read(&mut tmp))
+        resp_buf.reserve(4096);
+        let n = tokio::time::timeout(upstream.ttft_timeout, lease.read_buf(&mut resp_buf))
             .await
             .ok()?
             .ok()?;
@@ -459,7 +459,6 @@ async fn fetch_embedding_vector(
             lease.mark_closed();
             return None;
         }
-        resp_buf.extend_from_slice(&tmp[..n]);
     };
 
     let head = &resp_buf[..header_end];
@@ -472,12 +471,13 @@ async fn fetch_embedding_vector(
     }
 
     let mut plain = Vec::with_capacity(4096);
-    let initial = &resp_buf[header_end..];
     if is_chunked {
         let mut decoder = StreamChunkDecoder::new();
-        decoder.push(initial, &mut plain);
+        decoder.push(&resp_buf[header_end..], &mut plain);
         while !decoder.done {
-            let n = lease.read(&mut tmp).await.ok()?;
+            resp_buf.clear();
+            resp_buf.reserve(8192);
+            let n = lease.read_buf(&mut resp_buf).await.ok()?;
             if n == 0 {
                 lease.mark_closed();
                 break;
@@ -486,22 +486,27 @@ async fn fetch_embedding_vector(
                 lease.mark_closed();
                 return None;
             }
-            decoder.push(&tmp[..n], &mut plain);
+            decoder.push(&resp_buf, &mut plain);
         }
     } else {
-        plain.extend_from_slice(initial);
+        plain.extend_from_slice(&resp_buf[header_end..]);
         let target = content_length.unwrap_or(MAX_EMBEDDING_RESP_BYTES);
         while plain.len() < target {
-            let n = lease.read(&mut tmp).await.ok()?;
+            let to_read = (target - plain.len()).min(16384);
+            plain.reserve(to_read);
+            let n = (&mut *lease)
+                .take(to_read as u64)
+                .read_buf(&mut plain)
+                .await
+                .ok()?;
             if n == 0 {
                 lease.mark_closed();
                 break;
             }
-            if plain.len().saturating_add(n) > MAX_EMBEDDING_RESP_BYTES {
+            if plain.len() > MAX_EMBEDDING_RESP_BYTES {
                 lease.mark_closed();
                 return None;
             }
-            plain.extend_from_slice(&tmp[..n]);
         }
     }
 
