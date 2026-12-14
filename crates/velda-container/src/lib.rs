@@ -3,6 +3,7 @@ mod engine;
 pub mod error;
 pub mod limits;
 mod runtime;
+pub mod sandbox;
 mod wasm;
 
 pub use abi::env::{BakedEnvTable, wipe_bytes};

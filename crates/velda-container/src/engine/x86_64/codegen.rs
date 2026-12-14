@@ -10,6 +10,7 @@ use super::{
     TRAP_STACK_OVERFLOW, TRAP_UNREACHABLE,
 };
 use crate::error::ContainerError;
+use crate::sandbox::GuardedCodeMap;
 use crate::wasm::decode::HostFuncId;
 use crate::wasm::validate::{Op, ValidatedModule};
 
@@ -407,34 +408,43 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                     cb.pop_vsp_rax();
                     // mov eax, eax (zero-extend u32 elem_idx -> u64 rax)
                     cb.emit(&[0x89, 0xC0]);
-                    // cmp rax, [rbx + OFF_TABLE_LEN]; jb in_bounds
-                    cb.emit(&[0x48, 0x3B, 0x83]);
-                    cb.emit_i32(OFF_TABLE_LEN);
-                    let j_in = cb.jcc_rel32(0x82);
-                    cb.mov_rbx_disp32_rax(OFF_TRAP_ARG0);
-                    cb.emit_trap_jump(trap_exit, TRAP_INDIRECT_UNDEF, func_idx, None);
-                    let in_bounds = cb.pos();
-                    cb.patch_rel32(j_in, in_bounds);
-                    // mov rdx, [rbx + OFF_TABLE_PTRS]; mov rcx, [rdx + rax*8]; test rcx, rcx; jnz defined
-                    cb.emit(&[0x48, 0x8B, 0x93]);
-                    cb.emit_i32(OFF_TABLE_PTRS);
-                    cb.emit(&[0x48, 0x8B, 0x0C, 0xC2, 0x48, 0x85, 0xC9]);
-                    let j_def = cb.jcc_rel32(0x85);
-                    cb.mov_rbx_disp32_rax(OFF_TRAP_ARG0);
-                    cb.emit_trap_jump(trap_exit, TRAP_INDIRECT_UNDEF, func_idx, None);
-                    let defined = cb.pos();
-                    cb.patch_rel32(j_def, defined);
-                    // mov rdx, [rbx + OFF_TABLE_TYPES]; cmp dword [rdx + rax*4], expected_canon; je type_ok
-                    cb.emit(&[0x48, 0x8B, 0x93]);
-                    cb.emit_i32(OFF_TABLE_TYPES);
-                    cb.emit(&[0x81, 0x3C, 0x82]);
-                    cb.emit_u32(expected_canon);
-                    let j_tok = cb.jcc_rel32(0x84);
-                    cb.emit_trap_jump(trap_exit, TRAP_INDIRECT_TYPE, func_idx, None);
-                    let type_ok = cb.pos();
-                    cb.patch_rel32(j_tok, type_ok);
-                    // call rcx
-                    cb.emit(&[0xFF, 0xD1]);
+                    if module.table.is_empty() {
+                        cb.mov_rbx_disp32_rax(OFF_TRAP_ARG0);
+                        cb.emit_trap_jump(trap_exit, TRAP_INDIRECT_UNDEF, func_idx, None);
+                    } else {
+                        // Spectre v1 guard: save original elem_idx in rsi, speculatively clamp OOB index to 0.
+                        // mov rsi, rax; xor r8d, r8d; cmp rax, [rbx + OFF_TABLE_LEN]; cmovae rax, r8; jb in_bounds
+                        cb.emit(&[0x48, 0x89, 0xC6, 0x45, 0x31, 0xC0, 0x48, 0x3B, 0x83]);
+                        cb.emit_i32(OFF_TABLE_LEN);
+                        cb.emit(&[0x49, 0x0F, 0x43, 0xC0]);
+                        let j_in = cb.jcc_rel32(0x82);
+                        cb.emit(&[0x48, 0x89, 0xB3]);
+                        cb.emit_i32(OFF_TRAP_ARG0);
+                        cb.emit_trap_jump(trap_exit, TRAP_INDIRECT_UNDEF, func_idx, None);
+                        let in_bounds = cb.pos();
+                        cb.patch_rel32(j_in, in_bounds);
+                        // mov rdx, [rbx + OFF_TABLE_PTRS]; mov rcx, [rdx + rax*8]; test rcx, rcx; jnz defined
+                        cb.emit(&[0x48, 0x8B, 0x93]);
+                        cb.emit_i32(OFF_TABLE_PTRS);
+                        cb.emit(&[0x48, 0x8B, 0x0C, 0xC2, 0x48, 0x85, 0xC9]);
+                        let j_def = cb.jcc_rel32(0x85);
+                        cb.emit(&[0x48, 0x89, 0xB3]);
+                        cb.emit_i32(OFF_TRAP_ARG0);
+                        cb.emit_trap_jump(trap_exit, TRAP_INDIRECT_UNDEF, func_idx, None);
+                        let defined = cb.pos();
+                        cb.patch_rel32(j_def, defined);
+                        // mov rdx, [rbx + OFF_TABLE_TYPES]; cmp dword [rdx + rax*4], expected_canon; je type_ok
+                        cb.emit(&[0x48, 0x8B, 0x93]);
+                        cb.emit_i32(OFF_TABLE_TYPES);
+                        cb.emit(&[0x81, 0x3C, 0x82]);
+                        cb.emit_u32(expected_canon);
+                        let j_tok = cb.jcc_rel32(0x84);
+                        cb.emit_trap_jump(trap_exit, TRAP_INDIRECT_TYPE, func_idx, None);
+                        let type_ok = cb.pos();
+                        cb.patch_rel32(j_tok, type_ok);
+                        // call rcx
+                        cb.emit(&[0xFF, 0xD1]);
+                    }
                 }
                 Op::Drop => {
                     // sub r13, 8
@@ -512,18 +522,37 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                     };
                     cb.pop_vsp_rax();
                     cb.emit_effective_addr_rax(off);
-                    cb.emit(&[0x48, 0x8D, 0x50, width as u8, 0x48, 0x3B, 0x93]);
+                    // Spectre v1 guard: keep exact faulting addr in rsi; cmov clamps OOB rax -> 0 on speculative path.
+                    cb.emit(&[
+                        0x48,
+                        0x89,
+                        0xC6,
+                        0x45,
+                        0x31,
+                        0xC0,
+                        0x48,
+                        0x8D,
+                        0x50,
+                        width as u8,
+                        0x48,
+                        0x3B,
+                        0x93,
+                    ]);
                     cb.emit_i32(OFF_CURRENT_LINEAR_LEN);
+                    cb.emit(&[0x49, 0x0F, 0x47, 0xC0]);
                     let j_ok_fast = cb.jcc_rel32(0x86);
-                    cb.emit(&[0x48, 0x3B, 0x83]);
+                    cb.emit(&[0x48, 0x89, 0xF0, 0x48, 0x3B, 0x83]);
                     cb.emit_i32(OFF_LOG_BUF_OFF);
+                    cb.emit(&[0x49, 0x0F, 0x42, 0xC0]);
                     let j_oob = cb.jcc_rel32(0x82);
                     cb.emit(&[0x48, 0x3B, 0x93]);
                     cb.emit_i32(OFF_RO_TAIL_END);
+                    cb.emit(&[0x49, 0x0F, 0x47, 0xC0]);
                     let j_ok_aux = cb.jcc_rel32(0x86);
                     let oob = cb.pos();
                     cb.patch_rel32(j_oob, oob);
-                    cb.mov_rbx_disp32_rax(OFF_TRAP_ARG0);
+                    cb.emit(&[0x48, 0x89, 0xB3]);
+                    cb.emit_i32(OFF_TRAP_ARG0);
                     cb.emit(&[0x48, 0xC7, 0x83]);
                     cb.emit_i32(OFF_TRAP_ARG1);
                     cb.emit_i32(width as i32);
@@ -602,18 +631,37 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                         let ro_ok = cb.pos();
                         cb.patch_rel32(j_ro, ro_ok);
                     }
-                    cb.emit(&[0x48, 0x8D, 0x50, width as u8, 0x48, 0x3B, 0x93]);
+                    // Spectre v1 guard: preserve rcx (store value) and exact faulting addr in rsi; cmov clamps OOB rax -> 0.
+                    cb.emit(&[
+                        0x48,
+                        0x89,
+                        0xC6,
+                        0x45,
+                        0x31,
+                        0xC0,
+                        0x48,
+                        0x8D,
+                        0x50,
+                        width as u8,
+                        0x48,
+                        0x3B,
+                        0x93,
+                    ]);
                     cb.emit_i32(OFF_CURRENT_LINEAR_LEN);
+                    cb.emit(&[0x49, 0x0F, 0x47, 0xC0]);
                     let j_ok_fast = cb.jcc_rel32(0x86);
-                    cb.emit(&[0x48, 0x3B, 0x83]);
+                    cb.emit(&[0x48, 0x89, 0xF0, 0x48, 0x3B, 0x83]);
                     cb.emit_i32(OFF_LOG_BUF_OFF);
+                    cb.emit(&[0x49, 0x0F, 0x42, 0xC0]);
                     let j_oob = cb.jcc_rel32(0x82);
                     cb.emit(&[0x48, 0x3B, 0x93]);
                     cb.emit_i32(OFF_LOG_BUF_END);
+                    cb.emit(&[0x49, 0x0F, 0x47, 0xC0]);
                     let j_ok_log = cb.jcc_rel32(0x86);
                     let oob = cb.pos();
                     cb.patch_rel32(j_oob, oob);
-                    cb.mov_rbx_disp32_rax(OFF_TRAP_ARG0);
+                    cb.emit(&[0x48, 0x89, 0xB3]);
+                    cb.emit_i32(OFF_TRAP_ARG0);
                     cb.emit(&[0x48, 0xC7, 0x83]);
                     cb.emit_i32(OFF_TRAP_ARG1);
                     cb.emit_i32(width as i32);
@@ -1253,38 +1301,8 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
         )));
     }
 
-    let page = velda_core::memory::PAGE_SIZE;
-    let map_len = code_size.next_multiple_of(page).max(page);
-
-    // SAFETY: Anonymous private RW mapping of `map_len` bytes, then switched strictly to RX (W^X).
-    let raw_ptr = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            map_len,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-            0,
-        )
-    };
-    if raw_ptr == libc::MAP_FAILED {
-        return Err(ContainerError::Codegen(
-            "mmap RW for native container code failed".into(),
-        ));
-    }
-    let code_ptr = raw_ptr as *mut u8;
-
-    // SAFETY: `code_ptr` is RW and `code_size <= map_len`.
-    unsafe {
-        std::ptr::copy_nonoverlapping(cb.bytes.as_ptr(), code_ptr, code_size);
-        let rc = libc::mprotect(raw_ptr, map_len, libc::PROT_READ | libc::PROT_EXEC);
-        if rc != 0 {
-            libc::munmap(raw_ptr, map_len);
-            return Err(ContainerError::Codegen(
-                "mprotect(PROT_READ | PROT_EXEC) failed".into(),
-            ));
-        }
-    }
+    let code_map = GuardedCodeMap::seal(&cb.bytes)?;
+    let code_ptr = code_map.as_ptr();
 
     let mut table_ptrs = Vec::with_capacity(module.table.len());
     let mut table_canon_types = Vec::with_capacity(module.table.len());
@@ -1304,8 +1322,7 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
     }
 
     Ok(NativeModule {
-        code_ptr,
-        code_len: map_len,
+        code_map,
         entry_trampoline_off,
         fiber_entry_trampoline_off,
         fiber_resume_trampoline_off,

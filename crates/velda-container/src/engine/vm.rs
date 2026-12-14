@@ -1,4 +1,4 @@
-use crate::abi::host::{ContainerHostCtx, HostDispatch, HostMemBounds};
+use crate::abi::host::{ContainerHostCtx, HostDispatch};
 use crate::error::ContainerTrap;
 use crate::limits::MAX_CALL_DEPTH;
 use crate::runtime::arena::ContainerArena;
@@ -43,63 +43,6 @@ impl VmSliceState {
         arena.value_stack_mut()[self.sp] = (rv as u32) as u64;
         self.sp += 1;
     }
-}
-
-#[inline(always)]
-fn check_load(
-    current_linear_len: usize,
-    log_buf_off: usize,
-    ro_tail_end: usize,
-    base: u32,
-    offset: u32,
-    width: usize,
-    func_idx: u32,
-) -> Result<usize, ContainerTrap> {
-    let addr = (base as u64) + (offset as u64);
-    let end = addr + (width as u64);
-    if end <= current_linear_len as u64 || (addr >= log_buf_off as u64 && end <= ro_tail_end as u64)
-    {
-        return Ok(addr as usize);
-    }
-    Err(ContainerTrap::OutOfBoundsMemory {
-        addr,
-        width: width as u32,
-        mem_len: current_linear_len as u32,
-        func_idx,
-    })
-}
-
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn check_store(
-    current_linear_len: usize,
-    log_buf_off: usize,
-    log_buf_end: usize,
-    rodata_end: u32,
-    base: u32,
-    offset: u32,
-    width: usize,
-    func_idx: u32,
-) -> Result<usize, ContainerTrap> {
-    let addr = (base as u64) + (offset as u64);
-    if addr < rodata_end as u64 {
-        return Err(ContainerTrap::ReadOnlyMemoryWrite {
-            addr: addr as u32,
-            rodata_end,
-            func_idx,
-        });
-    }
-    let end = addr + (width as u64);
-    if end <= current_linear_len as u64 || (addr >= log_buf_off as u64 && end <= log_buf_end as u64)
-    {
-        return Ok(addr as usize);
-    }
-    Err(ContainerTrap::OutOfBoundsMemory {
-        addr,
-        width: width as u32,
-        mem_len: current_linear_len as u32,
-        func_idx,
-    })
 }
 
 #[inline(always)]
@@ -319,12 +262,6 @@ pub(crate) fn start_vm_slice(
 ) -> Result<(VmSliceState, VmSliceResult), ContainerTrap> {
     let num_imports = module.host_imports.len() as u32;
     let max_slots = arena.value_stack_slots;
-    let bounds = HostMemBounds {
-        rodata_end: module.rodata_end,
-        current_linear_len: arena.current_linear_len,
-        log_buf_off: arena.log_buf_off,
-        ro_tail_end: arena.ro_tail_end,
-    };
 
     if entry_func < num_imports {
         let hid = module.host_imports[entry_func as usize];
@@ -332,7 +269,7 @@ pub(crate) fn start_vm_slice(
         for (i, &a) in args.iter().take(5).enumerate() {
             hargs[i] = a as u32;
         }
-        let res = match host.dispatch(hid, arena.linear_mem_mut(), bounds, hargs)? {
+        let res = match host.dispatch(hid, arena, hargs)? {
             HostDispatch::Return(v) => {
                 if hid == HostFuncId::HeaderGet
                     && let Some(n) = v
@@ -418,12 +355,8 @@ fn run_vm_loop(
     let num_imports = module.host_imports.len() as u32;
     let max_depth = module.limits.max_call_depth.min(MAX_CALL_DEPTH) as usize;
     let max_slots = arena.value_stack_slots;
-    let rodata_end = module.rodata_end;
-    let linear_len = arena.linear_len;
+    let layout = arena.layout;
     let mut current_linear_len = arena.current_linear_len;
-    let log_buf_off = arena.log_buf_off;
-    let log_buf_end = arena.log_buf_end;
-    let ro_tail_end = arena.ro_tail_end;
 
     let frames = &mut state.frames;
     let mut depth = state.depth;
@@ -559,15 +492,7 @@ fn run_vm_loop(
                         // SAFETY: `sp + i < max_slots`.
                         *slot = unsafe { *stack_ptr.add(sp + i) } as u32;
                     }
-                    // SAFETY: `linear_ptr` is disjoint from `stack_ptr`.
-                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
-                    let bounds = HostMemBounds {
-                        rodata_end,
-                        current_linear_len,
-                        log_buf_off,
-                        ro_tail_end,
-                    };
-                    match host.dispatch(hid, mem, bounds, hargs)? {
+                    match host.dispatch(hid, arena, hargs)? {
                         HostDispatch::Return(Some(rv)) => {
                             if hid == HostFuncId::HeaderGet && rv > 0 {
                                 arena.mark_dirty_range(hargs[2] as usize, rv as usize);
@@ -646,14 +571,7 @@ fn run_vm_loop(
                     for (i, slot) in hargs.iter_mut().take(nparams).enumerate() {
                         *slot = unsafe { *stack_ptr.add(sp + i) } as u32;
                     }
-                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
-                    let bounds = HostMemBounds {
-                        rodata_end,
-                        current_linear_len,
-                        log_buf_off,
-                        ro_tail_end,
-                    };
-                    match host.dispatch(hid, mem, bounds, hargs)? {
+                    match host.dispatch(hid, arena, hargs)? {
                         HostDispatch::Return(Some(rv)) => {
                             if hid == HostFuncId::HeaderGet && rv > 0 {
                                 arena.mark_dirty_range(hargs[2] as usize, rv as usize);
@@ -740,293 +658,105 @@ fn run_vm_loop(
             Op::GlobalGet(i) => push!(arena.globals[i as usize]),
             Op::GlobalSet(i) => arena.globals[i as usize] = pop!(),
 
-            Op::I32Load(off) => {
+            Op::I32Load(off) | Op::F32Load(off) | Op::I64Load32U(off) => {
                 let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    4,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let v = u32::from_le_bytes(mem[a..a + 4].try_into().unwrap());
+                let a = layout.check_read(current_linear_len, base_addr, off, 4, cur_func_idx)?;
+                // SAFETY: `check_read` proved `[a..a+4)` lies in a mapped readable region.
+                let v = unsafe { (linear_ptr.add(a) as *const u32).read_unaligned() }.to_le();
                 push!(v as u64);
             }
-            Op::I64Load(off) => {
+            Op::I64Load(off) | Op::F64Load(off) => {
                 let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    8,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let v = u64::from_le_bytes(mem[a..a + 8].try_into().unwrap());
-                push!(v);
-            }
-            Op::F32Load(off) => {
-                let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    4,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let v = u32::from_le_bytes(mem[a..a + 4].try_into().unwrap());
-                push!(v as u64);
-            }
-            Op::F64Load(off) => {
-                let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    8,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let v = u64::from_le_bytes(mem[a..a + 8].try_into().unwrap());
+                let a = layout.check_read(current_linear_len, base_addr, off, 8, cur_func_idx)?;
+                // SAFETY: `check_read` proved `[a..a+8)` lies in a mapped readable region.
+                let v = unsafe { (linear_ptr.add(a) as *const u64).read_unaligned() }.to_le();
                 push!(v);
             }
             Op::I32Load8S(off) => {
                 let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    1,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                push!(((mem[a] as i8) as i32 as u32) as u64);
+                let a = layout.check_read(current_linear_len, base_addr, off, 1, cur_func_idx)?;
+                // SAFETY: `check_read` proved `a` lies in a mapped readable region.
+                let b = unsafe { *linear_ptr.add(a) };
+                push!(((b as i8) as i32 as u32) as u64);
             }
-            Op::I32Load8U(off) => {
+            Op::I32Load8U(off) | Op::I64Load8U(off) => {
                 let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    1,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                push!(mem[a] as u64);
+                let a = layout.check_read(current_linear_len, base_addr, off, 1, cur_func_idx)?;
+                // SAFETY: `check_read` proved `a` lies in a mapped readable region.
+                let v = unsafe { *linear_ptr.add(a) } as u64;
+                push!(v);
             }
             Op::I32Load16S(off) => {
                 let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    2,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let v = i16::from_le_bytes([mem[a], mem[a + 1]]) as i32;
+                let a = layout.check_read(current_linear_len, base_addr, off, 2, cur_func_idx)?;
+                // SAFETY: `check_read` proved `[a..a+2)` lies in a mapped readable region.
+                let v =
+                    unsafe { (linear_ptr.add(a) as *const i16).read_unaligned() }.to_le() as i32;
                 push!((v as u32) as u64);
             }
-            Op::I32Load16U(off) => {
+            Op::I32Load16U(off) | Op::I64Load16U(off) => {
                 let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    2,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                push!(u16::from_le_bytes([mem[a], mem[a + 1]]) as u64);
+                let a = layout.check_read(current_linear_len, base_addr, off, 2, cur_func_idx)?;
+                // SAFETY: `check_read` proved `[a..a+2)` lies in a mapped readable region.
+                let v =
+                    unsafe { (linear_ptr.add(a) as *const u16).read_unaligned() }.to_le() as u64;
+                push!(v);
             }
             Op::I64Load8S(off) => {
                 let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    1,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                push!(((mem[a] as i8) as i64) as u64);
-            }
-            Op::I64Load8U(off) => {
-                let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    1,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                push!(mem[a] as u64);
+                let a = layout.check_read(current_linear_len, base_addr, off, 1, cur_func_idx)?;
+                // SAFETY: `check_read` proved `a` lies in a mapped readable region.
+                let b = unsafe { *linear_ptr.add(a) };
+                push!(((b as i8) as i64) as u64);
             }
             Op::I64Load16S(off) => {
                 let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    2,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                push!((i16::from_le_bytes([mem[a], mem[a + 1]]) as i64) as u64);
-            }
-            Op::I64Load16U(off) => {
-                let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    2,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                push!(u16::from_le_bytes([mem[a], mem[a + 1]]) as u64);
+                let a = layout.check_read(current_linear_len, base_addr, off, 2, cur_func_idx)?;
+                // SAFETY: `check_read` proved `[a..a+2)` lies in a mapped readable region.
+                let v =
+                    unsafe { (linear_ptr.add(a) as *const i16).read_unaligned() }.to_le() as i64;
+                push!(v as u64);
             }
             Op::I64Load32S(off) => {
                 let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    4,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                let v = i32::from_le_bytes(mem[a..a + 4].try_into().unwrap()) as i64;
+                let a = layout.check_read(current_linear_len, base_addr, off, 4, cur_func_idx)?;
+                // SAFETY: `check_read` proved `[a..a+4)` lies in a mapped readable region.
+                let v =
+                    unsafe { (linear_ptr.add(a) as *const i32).read_unaligned() }.to_le() as i64;
                 push!(v as u64);
             }
-            Op::I64Load32U(off) => {
-                let base_addr = pop!() as u32;
-                let a = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    base_addr,
-                    off,
-                    4,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts(linear_ptr, linear_len) };
-                push!(u32::from_le_bytes(mem[a..a + 4].try_into().unwrap()) as u64);
-            }
 
-            Op::I32Store(off) | Op::F32Store(off) => {
+            Op::I32Store(off) | Op::F32Store(off) | Op::I64Store32(off) => {
                 let val = pop!() as u32;
                 let base_addr = pop!() as u32;
-                let a = check_store(
-                    current_linear_len,
-                    log_buf_off,
-                    log_buf_end,
-                    rodata_end,
-                    base_addr,
-                    off,
-                    4,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
-                mem[a..a + 4].copy_from_slice(&val.to_le_bytes());
+                let a = layout.check_write(current_linear_len, base_addr, off, 4, cur_func_idx)?;
+                // SAFETY: `check_write` proved `[a..a+4)` lies in a mapped writable region.
+                unsafe { (linear_ptr.add(a) as *mut u32).write_unaligned(val.to_le()) };
                 arena.mark_dirty_range(a, 4);
             }
             Op::I64Store(off) | Op::F64Store(off) => {
                 let val = pop!();
                 let base_addr = pop!() as u32;
-                let a = check_store(
-                    current_linear_len,
-                    log_buf_off,
-                    log_buf_end,
-                    rodata_end,
-                    base_addr,
-                    off,
-                    8,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
-                mem[a..a + 8].copy_from_slice(&val.to_le_bytes());
+                let a = layout.check_write(current_linear_len, base_addr, off, 8, cur_func_idx)?;
+                // SAFETY: `check_write` proved `[a..a+8)` lies in a mapped writable region.
+                unsafe { (linear_ptr.add(a) as *mut u64).write_unaligned(val.to_le()) };
                 arena.mark_dirty_range(a, 8);
             }
             Op::I32Store8(off) | Op::I64Store8(off) => {
                 let val = pop!() as u8;
                 let base_addr = pop!() as u32;
-                let a = check_store(
-                    current_linear_len,
-                    log_buf_off,
-                    log_buf_end,
-                    rodata_end,
-                    base_addr,
-                    off,
-                    1,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
-                mem[a] = val;
+                let a = layout.check_write(current_linear_len, base_addr, off, 1, cur_func_idx)?;
+                // SAFETY: `check_write` proved `a` lies in a mapped writable region.
+                unsafe { *linear_ptr.add(a) = val };
                 arena.mark_dirty_range(a, 1);
             }
             Op::I32Store16(off) | Op::I64Store16(off) => {
                 let val = pop!() as u16;
                 let base_addr = pop!() as u32;
-                let a = check_store(
-                    current_linear_len,
-                    log_buf_off,
-                    log_buf_end,
-                    rodata_end,
-                    base_addr,
-                    off,
-                    2,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
-                mem[a..a + 2].copy_from_slice(&val.to_le_bytes());
+                let a = layout.check_write(current_linear_len, base_addr, off, 2, cur_func_idx)?;
+                // SAFETY: `check_write` proved `[a..a+2)` lies in a mapped writable region.
+                unsafe { (linear_ptr.add(a) as *mut u16).write_unaligned(val.to_le()) };
                 arena.mark_dirty_range(a, 2);
-            }
-            Op::I64Store32(off) => {
-                let val = pop!() as u32;
-                let base_addr = pop!() as u32;
-                let a = check_store(
-                    current_linear_len,
-                    log_buf_off,
-                    log_buf_end,
-                    rodata_end,
-                    base_addr,
-                    off,
-                    4,
-                    cur_func_idx,
-                )?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
-                mem[a..a + 4].copy_from_slice(&val.to_le_bytes());
-                arena.mark_dirty_range(a, 4);
             }
 
             Op::MemorySize => push!(arena.current_memory_pages as u64),
@@ -1040,91 +770,19 @@ fn run_vm_loop(
                 let len = pop!() as u32 as usize;
                 let src = pop!() as u32;
                 let dst = pop!() as u32;
-                let s = check_load(
-                    current_linear_len,
-                    log_buf_off,
-                    ro_tail_end,
-                    src,
-                    0,
-                    len,
-                    cur_func_idx,
-                )?;
-                let d = check_store(
-                    current_linear_len,
-                    log_buf_off,
-                    log_buf_end,
-                    rodata_end,
-                    dst,
-                    0,
-                    len,
-                    cur_func_idx,
-                )?;
-                if len > 0 {
-                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
-                    mem.copy_within(s..s + len, d);
-                    arena.mark_dirty_range(d, len);
-                }
+                arena.memory_copy(dst, src, len, cur_func_idx)?;
             }
             Op::MemoryFill => {
                 let len = pop!() as u32 as usize;
                 let val = pop!() as u8;
                 let dst = pop!() as u32;
-                let d = check_store(
-                    current_linear_len,
-                    log_buf_off,
-                    log_buf_end,
-                    rodata_end,
-                    dst,
-                    0,
-                    len,
-                    cur_func_idx,
-                )?;
-                if len > 0 {
-                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
-                    mem[d..d + len].fill(val);
-                    arena.mark_dirty_range(d, len);
-                }
+                arena.memory_fill(dst, val, len, cur_func_idx)?;
             }
             Op::MemoryInit(seg_idx) => {
                 let len = pop!() as u32 as usize;
                 let src = pop!() as u32 as usize;
                 let dst = pop!() as u32;
-                let seg_bytes: &[u8] = arena
-                    .passive_data
-                    .get(seg_idx as usize)
-                    .and_then(|s| s.as_deref())
-                    .unwrap_or(&[]);
-                let src_end = src
-                    .checked_add(len)
-                    .ok_or(ContainerTrap::OutOfBoundsMemory {
-                        addr: src as u64,
-                        width: len as u32,
-                        mem_len: seg_bytes.len() as u32,
-                        func_idx: cur_func_idx,
-                    })?;
-                if src_end > seg_bytes.len() {
-                    return Err(ContainerTrap::OutOfBoundsMemory {
-                        addr: src as u64,
-                        width: len as u32,
-                        mem_len: seg_bytes.len() as u32,
-                        func_idx: cur_func_idx,
-                    });
-                }
-                let d = check_store(
-                    current_linear_len,
-                    log_buf_off,
-                    log_buf_end,
-                    rodata_end,
-                    dst,
-                    0,
-                    len,
-                    cur_func_idx,
-                )?;
-                if len > 0 {
-                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, log_buf_end) };
-                    mem[d..d + len].copy_from_slice(&seg_bytes[src..src_end]);
-                    arena.mark_dirty_range(d, len);
-                }
+                arena.memory_init(seg_idx, dst, src, len, cur_func_idx)?;
             }
             Op::DataDrop(seg_idx) => {
                 if let Some(slot) = arena.passive_data.get_mut(seg_idx as usize) {

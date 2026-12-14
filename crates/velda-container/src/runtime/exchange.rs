@@ -80,13 +80,12 @@ pub(crate) fn prepare_request_arena(
 
     let mut hdr_overflow = false;
     {
-        let mem = inst.arena.linear_mem_mut();
         if inst.prev_log_len > 0 && log_buf_cap > 0 {
             let clear_len = inst.prev_log_len.min(log_buf_cap);
-            mem[log_buf_off..log_buf_off + clear_len].fill(0);
+            inst.arena.log_buf_mut()[..clear_len].fill(0);
             inst.prev_log_len = 0;
         }
-        let arena_slice = &mut mem[arena_ptr..arena_ptr + arena_len];
+        let arena_slice = inst.arena.active_linear_range_mut(arena_ptr, arena_len);
 
         let mut m_cur = CTX_HEADER_LEN;
         let m_limit = CTX_HEADER_LEN + META_SCRATCH_LEN;

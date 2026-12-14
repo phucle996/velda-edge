@@ -1,27 +1,14 @@
-use std::sync::OnceLock;
-
-use velda_core::memory::{
-    ArenaRegion, FLAG_DEMAND_ZERO, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated,
-    register_global_owner,
-};
-
-fn container_owner_id() -> OwnerId {
-    static OWNER: OnceLock<OwnerId> = OnceLock::new();
-    *OWNER.get_or_init(|| register_global_owner("velda_container"))
-}
-
-fn fiber_owner_id() -> OwnerId {
-    static OWNER: OnceLock<OwnerId> = OnceLock::new();
-    *OWNER.get_or_init(|| register_global_owner("velda_container_fiber"))
-}
+use velda_core::memory::PAGE_SIZE;
 
 use crate::abi::env::wipe_bytes;
 use crate::error::{ContainerError, ContainerTrap};
-use crate::limits::{ContainerLimits, MAX_CALL_DEPTH, VALUE_STACK_SLOTS, WASM_PAGE_SIZE};
+use crate::limits::{ContainerLimits, WASM_PAGE_SIZE};
+use crate::sandbox::{ArenaLayout, GuardedArenaMap, GuardedFiberStack};
 use crate::wasm::decode::{DataSegment, GlobalDef};
 
 pub struct ContainerArena {
-    region: ArenaRegion,
+    map: GuardedArenaMap,
+    pub layout: ArenaLayout,
     pub initial_memory_pages: u32,
     pub max_memory_pages: u32,
     pub current_memory_pages: u32,
@@ -41,7 +28,7 @@ pub struct ContainerArena {
     pub rodata_end: u32,
     pub value_stack_off: usize,
     pub value_stack_slots: usize,
-    fiber_stack: Option<ArenaRegion>,
+    fiber_stack: Option<GuardedFiberStack>,
     dirty_bitmap: Box<[u64]>,
     ever_dirty_bitmap: Box<[u64]>,
     init_dirty_bitmap: Box<[u64]>,
@@ -51,9 +38,6 @@ pub struct ContainerArena {
     pub passive_data: Box<[Option<Box<[u8]>>]>,
     initial_passive_data: Box<[Option<Box<[u8]>>]>,
 }
-
-// SAFETY: `ContainerArena` owns its backing `ArenaRegion` uniquely.
-unsafe impl Send for ContainerArena {}
 
 impl ContainerArena {
     #[allow(clippy::too_many_arguments)]
@@ -67,67 +51,22 @@ impl ContainerArena {
         baked_env: &[u8],
         baked_etp: &[u8],
     ) -> Result<Self, ContainerError> {
-        let effective_max_pages = max_pages.max(initial_pages);
-        let module_linear_len = (initial_pages as usize)
-            .checked_mul(WASM_PAGE_SIZE)
-            .ok_or_else(|| ContainerError::Memory("linear memory byte size overflow".into()))?;
-        if rodata_end as usize > module_linear_len {
-            return Err(ContainerError::Validation(format!(
-                "rodata_end {rodata_end} exceeds initial linear memory {module_linear_len}"
-            )));
-        }
-        let max_linear_len = (effective_max_pages as usize)
-            .checked_mul(WASM_PAGE_SIZE)
-            .ok_or_else(|| ContainerError::Memory("max linear memory byte size overflow".into()))?;
-        let log_buf_cap = limits.max_log_bytes as usize;
-        let log_buf_off = max_linear_len;
-        let log_buf_end = log_buf_off
-            .checked_add(log_buf_cap)
-            .ok_or_else(|| ContainerError::Memory("log buffer byte size overflow".into()))?;
-        let env_buf_off = log_buf_end;
-        let env_buf_len = baked_env.len();
-        let etp_buf_off = env_buf_off
-            .checked_add(env_buf_len.next_multiple_of(4))
-            .ok_or_else(|| ContainerError::Memory("etp buffer offset overflow".into()))?;
-        let etp_buf_len = baked_etp.len();
-        let ro_tail_end = if etp_buf_len > 0 {
-            etp_buf_off
-                .checked_add(etp_buf_len)
-                .ok_or_else(|| ContainerError::Memory("etp buffer end overflow".into()))?
-        } else if env_buf_len > 0 {
-            env_buf_off
-                .checked_add(env_buf_len)
-                .ok_or_else(|| ContainerError::Memory("env buffer end overflow".into()))?
-        } else {
-            log_buf_end
-        };
-        let ro_tail_used = ro_tail_end - log_buf_end;
-        let ro_tail_cap = if ro_tail_used > 0 {
-            ro_tail_used.next_multiple_of(PAGE_SIZE)
-        } else {
-            0
-        };
-        let linear_len = log_buf_end
-            .checked_add(ro_tail_cap)
-            .ok_or_else(|| ContainerError::Memory("ro tail byte size overflow".into()))?;
-        let value_stack_slots = VALUE_STACK_SLOTS;
-        let value_stack_bytes = (value_stack_slots * 8).next_multiple_of(PAGE_SIZE);
-        let total_bytes = linear_len
-            .checked_add(value_stack_bytes)
-            .ok_or_else(|| ContainerError::Memory("container arena byte size overflow".into()))?;
-        let total_pages = total_bytes.div_ceil(PAGE_SIZE).max(1);
+        let layout = ArenaLayout::compute(
+            initial_pages,
+            max_pages,
+            rodata_end,
+            limits,
+            baked_env.len(),
+            baked_etp.len(),
+        )?;
+        let mut map = GuardedArenaMap::allocate(layout)?;
 
-        let mut region = acquire_or_dedicated(
-            container_owner_id(),
-            total_pages,
-            FLAG_LOCAL | FLAG_DEMAND_ZERO,
-        );
-        if env_buf_len > 0 {
-            region.as_mut_slice()[env_buf_off..env_buf_off + env_buf_len]
+        if !baked_env.is_empty() {
+            map.slice_rw_mut(layout.env_buf_off, layout.env_buf_len)
                 .copy_from_slice(baked_env);
         }
-        if etp_buf_len > 0 {
-            region.as_mut_slice()[etp_buf_off..etp_buf_off + etp_buf_len]
+        if !baked_etp.is_empty() {
+            map.slice_rw_mut(layout.etp_buf_off, layout.etp_buf_len)
                 .copy_from_slice(baked_etp);
         }
 
@@ -135,20 +74,21 @@ impl ContainerArena {
         let mut passive_data = Vec::with_capacity(data_segments.len());
 
         {
-            let mem = &mut region.as_mut_slice()[..module_linear_len];
+            let mem = map.slice_rw_mut(0, layout.module_linear_len);
             for seg in data_segments {
                 if let Some(off) = seg.active_offset {
                     let start = off as usize;
                     let end = start.checked_add(seg.bytes.len()).ok_or_else(|| {
                         ContainerError::Validation("active data segment offset overflow".into())
                     })?;
-                    if end > module_linear_len {
+                    if end > layout.module_linear_len {
                         return Err(ContainerError::Validation(format!(
-                            "active data segment [{start}..{end}) exceeds linear memory {module_linear_len}"
+                            "active data segment [{start}..{end}) exceeds linear memory {}",
+                            layout.module_linear_len
                         )));
                     }
                     mem[start..end].copy_from_slice(&seg.bytes);
-                    if end > rodata_end as usize {
+                    if end > layout.rodata_end as usize {
                         mutable_segments.push((off, seg.bytes.clone()));
                     }
                     passive_data.push(None);
@@ -158,36 +98,37 @@ impl ContainerArena {
             }
         }
 
+        map.lock_readonly_regions()?;
+
         let initial_globals: Box<[u64]> = globals.iter().map(|g| g.init.to_u64()).collect();
         let live_globals = initial_globals.clone();
-        let writable_os_pages = log_buf_end.div_ceil(PAGE_SIZE);
-        let bitmap_words = writable_os_pages.div_ceil(64).max(1);
 
         Ok(Self {
-            region,
-            initial_memory_pages: initial_pages,
-            max_memory_pages: effective_max_pages,
-            current_memory_pages: initial_pages,
-            module_linear_len,
-            current_linear_len: module_linear_len,
-            max_linear_len,
-            log_buf_off,
-            log_buf_cap,
-            log_buf_end,
-            env_buf_off,
-            env_buf_len,
-            etp_buf_off,
-            etp_buf_len,
-            ro_tail_end,
-            ro_tail_cap,
-            linear_len,
-            rodata_end,
-            value_stack_off: linear_len,
-            value_stack_slots,
+            map,
+            layout,
+            initial_memory_pages: layout.initial_memory_pages,
+            max_memory_pages: layout.max_memory_pages,
+            current_memory_pages: layout.initial_memory_pages,
+            module_linear_len: layout.module_linear_len,
+            current_linear_len: layout.module_linear_len,
+            max_linear_len: layout.max_linear_len,
+            log_buf_off: layout.log_buf_off,
+            log_buf_cap: layout.log_buf_cap,
+            log_buf_end: layout.log_buf_end,
+            env_buf_off: layout.env_buf_off,
+            env_buf_len: layout.env_buf_len,
+            etp_buf_off: layout.etp_buf_off,
+            etp_buf_len: layout.etp_buf_len,
+            ro_tail_end: layout.ro_tail_end,
+            ro_tail_cap: layout.ro_tail_cap,
+            linear_len: layout.linear_len,
+            rodata_end: layout.rodata_end,
+            value_stack_off: layout.value_stack_off,
+            value_stack_slots: layout.value_stack_slots,
             fiber_stack: None,
-            dirty_bitmap: vec![0u64; bitmap_words].into_boxed_slice(),
-            ever_dirty_bitmap: vec![0u64; bitmap_words].into_boxed_slice(),
-            init_dirty_bitmap: vec![0u64; bitmap_words].into_boxed_slice(),
+            dirty_bitmap: vec![0u64; layout.bitmap_words].into_boxed_slice(),
+            ever_dirty_bitmap: vec![0u64; layout.bitmap_words].into_boxed_slice(),
+            init_dirty_bitmap: vec![0u64; layout.bitmap_words].into_boxed_slice(),
             globals: live_globals,
             initial_globals,
             mutable_segments: mutable_segments.into_boxed_slice(),
@@ -199,36 +140,165 @@ impl ContainerArena {
     #[inline]
     pub fn grow_memory_pages(&mut self, delta: u32, func_idx: u32) -> Result<u32, ContainerTrap> {
         let old_pages = self.current_memory_pages;
-        if delta == 0 {
+        let new_pages = self.layout.check_grow(old_pages, delta, func_idx)?;
+        if new_pages == old_pages {
             return Ok(old_pages);
         }
-        let new_pages = (old_pages as u64) + (delta as u64);
-        if new_pages > self.max_memory_pages as u64 {
+        let old_bytes = self.current_linear_len;
+        let new_bytes = (new_pages as usize) * WASM_PAGE_SIZE;
+        if self.map.unlock_growth_range(old_bytes, new_bytes).is_err() {
             return Err(ContainerTrap::OutOfMemory {
-                current_bytes: self.current_linear_len as u32,
-                requested_bytes: new_pages.saturating_mul(WASM_PAGE_SIZE as u64),
+                current_bytes: old_bytes as u32,
+                requested_bytes: new_bytes as u64,
                 limit_bytes: self.max_linear_len as u32,
                 func_idx,
             });
         }
-        self.current_memory_pages = new_pages as u32;
-        self.current_linear_len = (new_pages as usize) * WASM_PAGE_SIZE;
+        self.current_memory_pages = new_pages;
+        self.current_linear_len = new_bytes;
         Ok(old_pages)
     }
 
     #[inline(always)]
     pub fn linear_mem(&self) -> &[u8] {
-        &self.region.as_slice()[..self.linear_len]
+        self.map.active_linear(self.current_linear_len)
     }
 
     #[inline(always)]
-    pub fn linear_mem_mut(&mut self) -> &mut [u8] {
-        &mut self.region.as_mut_slice()[..self.linear_len]
+    pub fn active_linear_range(&self, start: usize, len: usize) -> &[u8] {
+        assert!(start.saturating_add(len) <= self.current_linear_len);
+        self.map.slice_ro(start, len)
+    }
+
+    #[inline(always)]
+    pub fn active_linear_range_mut(&mut self, start: usize, len: usize) -> &mut [u8] {
+        assert!(start >= self.layout.rodata_page_end);
+        assert!(start.saturating_add(len) <= self.current_linear_len);
+        self.map.slice_rw_mut(start, len)
+    }
+
+    #[inline(always)]
+    pub fn log_buf(&self) -> &[u8] {
+        self.map.slice_ro(self.log_buf_off, self.log_buf_cap)
+    }
+
+    #[inline(always)]
+    pub fn log_buf_mut(&mut self) -> &mut [u8] {
+        self.map.slice_rw_mut(self.log_buf_off, self.log_buf_cap)
+    }
+
+    #[inline(always)]
+    pub fn read_host_slice(&self, ptr: u32, len: u32) -> Option<&[u8]> {
+        let range = self
+            .layout
+            .check_host_read(self.current_linear_len, ptr, len)?;
+        Some(self.map.slice_ro(range.start, range.len()))
+    }
+
+    #[inline(always)]
+    pub fn write_host_slice_mut(
+        &mut self,
+        ptr: u32,
+        len: usize,
+    ) -> Result<Option<&mut [u8]>, ContainerTrap> {
+        let Some(range) = self
+            .layout
+            .check_host_write(self.current_linear_len, ptr, len)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(self.map.slice_rw_mut(range.start, range.len())))
+    }
+
+    #[inline]
+    pub fn memory_copy(
+        &mut self,
+        dst: u32,
+        src: u32,
+        len: usize,
+        func_idx: u32,
+    ) -> Result<(), ContainerTrap> {
+        let s = self
+            .layout
+            .check_read(self.current_linear_len, src, 0, len, func_idx)?;
+        let d = self
+            .layout
+            .check_write(self.current_linear_len, dst, 0, len, func_idx)?;
+        if len > 0 {
+            let base = self.map.base_ptr_mut();
+            // SAFETY: `[s..s+len)` is verified readable and `[d..d+len)` is verified writable; `ptr::copy` handles overlap.
+            unsafe {
+                std::ptr::copy(base.add(s), base.add(d), len);
+            }
+            self.mark_dirty_range(d, len);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub fn memory_fill(
+        &mut self,
+        dst: u32,
+        val: u8,
+        len: usize,
+        func_idx: u32,
+    ) -> Result<(), ContainerTrap> {
+        let d = self
+            .layout
+            .check_write(self.current_linear_len, dst, 0, len, func_idx)?;
+        if len > 0 {
+            self.map.slice_rw_mut(d, len).fill(val);
+            self.mark_dirty_range(d, len);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub fn memory_init(
+        &mut self,
+        seg_idx: u32,
+        dst: u32,
+        src: usize,
+        len: usize,
+        func_idx: u32,
+    ) -> Result<(), ContainerTrap> {
+        let seg_len = self
+            .passive_data
+            .get(seg_idx as usize)
+            .and_then(|s| s.as_deref())
+            .map_or(0, <[u8]>::len);
+        let src_end = src
+            .checked_add(len)
+            .ok_or(ContainerTrap::OutOfBoundsMemory {
+                addr: src as u64,
+                width: len as u32,
+                mem_len: seg_len as u32,
+                func_idx,
+            })?;
+        if src_end > seg_len {
+            return Err(ContainerTrap::OutOfBoundsMemory {
+                addr: src as u64,
+                width: len as u32,
+                mem_len: seg_len as u32,
+                func_idx,
+            });
+        }
+        let d = self
+            .layout
+            .check_write(self.current_linear_len, dst, 0, len, func_idx)?;
+        if len > 0 {
+            let seg = self.passive_data[seg_idx as usize].as_deref().unwrap();
+            self.map
+                .slice_rw_mut(d, len)
+                .copy_from_slice(&seg[src..src_end]);
+            self.mark_dirty_range(d, len);
+        }
+        Ok(())
     }
 
     #[inline(always)]
     pub fn linear_ptr_mut(&mut self) -> *mut u8 {
-        self.region.as_mut_ptr()
+        self.map.base_ptr_mut()
     }
 
     #[inline(always)]
@@ -238,26 +308,15 @@ impl ContainerArena {
 
     #[inline(always)]
     pub fn value_stack_mut(&mut self) -> &mut [u64] {
-        // SAFETY: `value_stack_off` is 4096-byte aligned (multiple of 8) and spans `value_stack_slots * 8` bytes.
-        unsafe {
-            let ptr = self.region.as_mut_ptr().add(self.value_stack_off) as *mut u64;
-            std::slice::from_raw_parts_mut(ptr, self.value_stack_slots)
-        }
+        self.map.value_stack_mut()
     }
 
     pub fn ensure_fiber_stack_top(&mut self) -> usize {
-        const MAX_FIBER_FRAME_BYTES: usize = (MAX_CALL_DEPTH as usize + 2) * 16;
-        const FIBER_STACK_BYTES: usize = 16 * 1024;
-        const _: () = assert!(MAX_FIBER_FRAME_BYTES <= FIBER_STACK_BYTES);
-        let region = self.fiber_stack.get_or_insert_with(|| {
-            acquire_or_dedicated(
-                fiber_owner_id(),
-                FIBER_STACK_BYTES / PAGE_SIZE,
-                FLAG_LOCAL | FLAG_DEMAND_ZERO,
-            )
-        });
-        let base = region.as_mut_ptr() as usize;
-        (base + FIBER_STACK_BYTES) & !15
+        if self.fiber_stack.is_none() {
+            self.fiber_stack =
+                Some(GuardedFiberStack::allocate().expect("allocate guarded fiber stack"));
+        }
+        self.fiber_stack.as_ref().unwrap().top()
     }
 
     #[inline(always)]
@@ -278,23 +337,12 @@ impl ContainerArena {
         self.dirty_bitmap.iter().map(|w| w.count_ones()).sum()
     }
 
-    pub fn reset_after_trap(&mut self) {
-        self.current_memory_pages = self.initial_memory_pages;
-        self.current_linear_len = self.module_linear_len;
-        self.globals.copy_from_slice(&self.initial_globals);
-        for (dst, src) in self
-            .passive_data
-            .iter_mut()
-            .zip(self.initial_passive_data.iter())
-        {
-            if dst.is_none() && src.is_some() {
-                *dst = src.clone();
-            }
-        }
-
+    fn wipe_dirty_pages(&mut self, volatile: bool) {
         let ro_end = self.rodata_end as usize;
-        let log_buf_end = self.log_buf_end;
-        let mem = &mut self.region.as_mut_slice()[..log_buf_end];
+        let cur_len = self.current_linear_len;
+        let log_off = self.log_buf_off;
+        let log_end = self.log_buf_end;
+
         for (word_idx, ((word, ever_word), init_word)) in self
             .dirty_bitmap
             .iter_mut()
@@ -308,19 +356,55 @@ impl ContainerArena {
             while bits != 0 {
                 let tz = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                let page = (word_idx << 6) + tz;
-                let start = (page * PAGE_SIZE).max(ro_end);
-                let end = ((page + 1) * PAGE_SIZE).min(log_buf_end);
+                let page_start = ((word_idx << 6) + tz) * PAGE_SIZE;
+                let page_end = page_start + PAGE_SIZE;
+                let (start, end) = if page_start < log_off {
+                    (page_start.max(ro_end), page_end.min(cur_len))
+                } else {
+                    (page_start.max(log_off), page_end.min(log_end))
+                };
                 if start < end {
-                    mem[start..end].fill(0);
+                    let dst = self.map.slice_rw_mut(start, end - start);
+                    if volatile {
+                        wipe_bytes(dst);
+                    } else {
+                        dst.fill(0);
+                    }
                 }
             }
         }
+    }
+
+    pub fn reset_after_trap(&mut self) {
+        self.wipe_dirty_pages(false);
+        self.map.relock_growth_gap(self.current_linear_len);
+        self.current_memory_pages = self.initial_memory_pages;
+        self.current_linear_len = self.module_linear_len;
+        self.globals.copy_from_slice(&self.initial_globals);
+        for (dst, src) in self
+            .passive_data
+            .iter_mut()
+            .zip(self.initial_passive_data.iter())
+        {
+            if dst.is_none() && src.is_some() {
+                *dst = src.clone();
+            }
+        }
+        let ro_page_end = self.layout.rodata_page_end;
+        let mod_len = self.module_linear_len;
         for (off, bytes) in &self.mutable_segments {
             let start = *off as usize;
             let end = start + bytes.len();
-            if end <= self.module_linear_len {
-                mem[start..end].copy_from_slice(bytes);
+            if end <= mod_len && start >= ro_page_end {
+                self.map
+                    .slice_rw_mut(start, bytes.len())
+                    .copy_from_slice(bytes);
+            } else if end <= mod_len && end > self.rodata_end as usize {
+                let wr_start = self.rodata_end as usize;
+                let skip = wr_start - start;
+                self.map
+                    .slice_rw_mut(wr_start, end - wr_start)
+                    .copy_from_slice(&bytes[skip..]);
             }
         }
     }
@@ -346,42 +430,17 @@ impl ContainerArena {
 
 impl Drop for ContainerArena {
     fn drop(&mut self) {
-        let ro_end = self.rodata_end as usize;
-        let log_buf_end = self.log_buf_end;
-        let mem = self.region.as_mut_slice();
-        for (word_idx, ((word, ever_word), init_word)) in self
-            .dirty_bitmap
-            .iter_mut()
-            .zip(self.ever_dirty_bitmap.iter_mut())
-            .zip(self.init_dirty_bitmap.iter())
-            .enumerate()
-        {
-            let mut bits = *word | *ever_word | *init_word;
-            *word = 0;
-            *ever_word = 0;
-            while bits != 0 {
-                let tz = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let page = (word_idx << 6) + tz;
-                let start = (page * PAGE_SIZE).max(ro_end);
-                let end = ((page + 1) * PAGE_SIZE).min(log_buf_end);
-                if start < end {
-                    wipe_bytes(&mut mem[start..end]);
-                }
+        self.wipe_dirty_pages(true);
+        if self.ro_tail_cap > 0 {
+            self.map.unlock_ro_tail_for_wipe();
+            if self.env_buf_len > 0 {
+                wipe_bytes(self.map.slice_rw_mut(self.env_buf_off, self.env_buf_len));
+            }
+            if self.etp_buf_len > 0 {
+                wipe_bytes(self.map.slice_rw_mut(self.etp_buf_off, self.etp_buf_len));
             }
         }
-        if self.env_buf_len > 0 {
-            let end = self.env_buf_off + self.env_buf_len;
-            wipe_bytes(&mut mem[self.env_buf_off..end]);
-        }
-        if self.etp_buf_len > 0 {
-            let end = self.etp_buf_off + self.etp_buf_len;
-            wipe_bytes(&mut mem[self.etp_buf_off..end]);
-        }
-        let vstack_end = self.value_stack_off + self.value_stack_slots * 8;
-        if vstack_end <= mem.len() {
-            wipe_bytes(&mut mem[self.value_stack_off..vstack_end]);
-        }
+        wipe_bytes(self.map.value_stack_bytes_mut());
         for g in &mut self.globals {
             // SAFETY: volatile write prevents dead-store elimination of guest global state on drop.
             unsafe { std::ptr::write_volatile(g as *mut u64, 0) };

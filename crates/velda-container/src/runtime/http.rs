@@ -402,16 +402,13 @@ impl ContainerInstance {
                 if bytes.len() > out_cap as usize {
                     ETP_ERR_OUTPUT_TOO_SMALL
                 } else {
-                    let start = out_ptr as usize;
-                    let end = start.saturating_add(bytes.len());
-                    if start >= self.arena.rodata_end as usize
-                        && end <= self.arena.current_linear_len
-                    {
-                        self.arena.linear_mem_mut()[start..end].copy_from_slice(bytes);
-                        self.arena.mark_dirty_range(start, bytes.len());
-                        bytes.len() as i32
-                    } else {
-                        ETP_ERR_INTERNAL
+                    match self.arena.write_host_slice_mut(out_ptr, bytes.len()) {
+                        Ok(Some(dst)) => {
+                            dst.copy_from_slice(bytes);
+                            self.arena.mark_dirty_range(out_ptr as usize, bytes.len());
+                            bytes.len() as i32
+                        }
+                        _ => ETP_ERR_INTERNAL,
                     }
                 }
             }
@@ -490,12 +487,10 @@ impl ContainerInstance {
         let dirty_pages = self.arena.dirty_page_count();
         let arena_ptr = self.arena_ptr;
         let arena_len = self.arena_len;
-        let log_buf_off = self.arena.log_buf_off;
         let log_buf_cap = self.arena.log_buf_cap;
 
         let (written_log, log_truncated) = if log_buf_cap > 0 {
-            let mem = self.arena.linear_mem();
-            let arena_slice = &mem[arena_ptr..arena_ptr + arena_len];
+            let arena_slice = self.arena.active_linear_range(arena_ptr, arena_len);
             let written = (get_u32(arena_slice, 72) as usize).min(log_buf_cap);
             let truncated = (get_u32(arena_slice, 76) & 1) != 0;
             self.prev_log_len = written;
@@ -511,7 +506,7 @@ impl ContainerInstance {
         };
 
         let logs = if written_log > 0 {
-            let raw_log = &self.arena.linear_mem()[log_buf_off..log_buf_off + written_log];
+            let raw_log = &self.arena.log_buf()[..written_log];
             flush_container_logs(
                 raw_log,
                 start_ns,
@@ -554,7 +549,7 @@ impl ContainerInstance {
             }
         };
 
-        let arena_slice = &self.arena.linear_mem()[arena_ptr..arena_ptr + arena_len];
+        let arena_slice = self.arena.active_linear_range(arena_ptr, arena_len);
         let mut_len = (get_u32(arena_slice, 60) as usize).min(self.mut_log_cap);
         self.prev_mut_len = mut_len;
 

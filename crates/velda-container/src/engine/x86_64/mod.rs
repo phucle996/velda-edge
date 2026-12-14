@@ -5,7 +5,7 @@ pub use codegen::compile_x86_64;
 
 use std::mem::offset_of;
 
-use crate::abi::host::{ContainerHostCtx, HostDispatch, HostMemBounds};
+use crate::abi::host::{ContainerHostCtx, HostDispatch};
 use crate::engine::vm::{
     wasm_f32_max, wasm_f32_min, wasm_f64_max, wasm_f64_min, wasm_i32_trunc_f32_s,
     wasm_i32_trunc_f32_u, wasm_i32_trunc_f64_s, wasm_i32_trunc_f64_u, wasm_i64_trunc_f32_s,
@@ -13,6 +13,7 @@ use crate::engine::vm::{
 };
 use crate::error::ContainerTrap;
 use crate::runtime::arena::ContainerArena;
+use crate::sandbox::GuardedCodeMap;
 use crate::wasm::decode::HostFuncId;
 use crate::wasm::validate::ValidatedModule;
 
@@ -274,20 +275,13 @@ extern "C" fn native_host_trampoline(
         }
         ctx.vsp = base;
     }
-    // SAFETY: `ctx.host_ctx` and `ctx.mem_base..mem_len` are valid for the duration of this call.
+    // SAFETY: `ctx.host_ctx` and `ctx.arena_ptr` are valid for the duration of this call.
     let host = unsafe { &mut *ctx.host_ctx };
-    let mem = unsafe { std::slice::from_raw_parts_mut(ctx.mem_base, ctx.mem_len as usize) };
-    let bounds = HostMemBounds {
-        rodata_end: ctx.rodata_end as u32,
-        current_linear_len: ctx.current_linear_len as usize,
-        log_buf_off: ctx.log_buf_off as usize,
-        ro_tail_end: ctx.ro_tail_end as usize,
-    };
-    match host.dispatch(host_id, mem, bounds, args) {
+    let arena = unsafe { &mut *ctx.arena_ptr };
+    match host.dispatch(host_id, arena, args) {
         Ok(HostDispatch::Return(Some(rv))) => {
             if host_id == HostFuncId::HeaderGet && rv > 0 {
-                // SAFETY: `ctx.arena_ptr` points to the active `ContainerArena` for this call.
-                unsafe { &mut *ctx.arena_ptr }.mark_dirty_range(args[2] as usize, rv as usize);
+                arena.mark_dirty_range(args[2] as usize, rv as usize);
             }
             // SAFETY: Caller has space for 1 return value on the value stack.
             unsafe {
@@ -493,131 +487,27 @@ extern "C" fn native_slow_trampoline(
             }
             80 => {
                 let len = pop(&mut vsp) as u32 as usize;
-                let src = pop(&mut vsp) as u32 as u64;
-                let dst = pop(&mut vsp) as u32 as u64;
-                let cur_len = ctx.current_linear_len;
-                let ro_end = ctx.rodata_end;
-                let src_end = src + (len as u64);
-                let src_ok =
-                    src_end <= cur_len || (src >= ctx.log_buf_off && src_end <= ctx.ro_tail_end);
-                if !src_ok {
-                    return Err(ContainerTrap::OutOfBoundsMemory {
-                        addr: src,
-                        width: len as u32,
-                        mem_len: cur_len as u32,
-                        func_idx,
-                    });
-                }
-                if dst < ro_end {
-                    return Err(ContainerTrap::ReadOnlyMemoryWrite {
-                        addr: dst as u32,
-                        rodata_end: ro_end as u32,
-                        func_idx,
-                    });
-                }
-                let dst_end = dst + (len as u64);
-                let dst_ok =
-                    dst_end <= cur_len || (dst >= ctx.log_buf_off && dst_end <= ctx.log_buf_end);
-                if !dst_ok {
-                    return Err(ContainerTrap::OutOfBoundsMemory {
-                        addr: dst,
-                        width: len as u32,
-                        mem_len: cur_len as u32,
-                        func_idx,
-                    });
-                }
-                if len > 0 {
-                    // SAFETY: Bounds checked above; `arena_ptr` owns `mem_base..mem_len`.
-                    let arena = unsafe { &mut *ctx.arena_ptr };
-                    arena
-                        .linear_mem_mut()
-                        .copy_within(src as usize..(src as usize) + len, dst as usize);
-                    arena.mark_dirty_range(dst as usize, len);
-                }
+                let src = pop(&mut vsp) as u32;
+                let dst = pop(&mut vsp) as u32;
+                // SAFETY: `ctx.arena_ptr` uniquely borrows the active `ContainerArena` for this call.
+                let arena = unsafe { &mut *ctx.arena_ptr };
+                arena.memory_copy(dst, src, len, func_idx)?;
             }
             81 => {
                 let len = pop(&mut vsp) as u32 as usize;
                 let val = pop(&mut vsp) as u8;
-                let dst = pop(&mut vsp) as u32 as u64;
-                let cur_len = ctx.current_linear_len;
-                let ro_end = ctx.rodata_end;
-                if dst < ro_end {
-                    return Err(ContainerTrap::ReadOnlyMemoryWrite {
-                        addr: dst as u32,
-                        rodata_end: ro_end as u32,
-                        func_idx,
-                    });
-                }
-                let dst_end = dst + (len as u64);
-                let dst_ok =
-                    dst_end <= cur_len || (dst >= ctx.log_buf_off && dst_end <= ctx.log_buf_end);
-                if !dst_ok {
-                    return Err(ContainerTrap::OutOfBoundsMemory {
-                        addr: dst,
-                        width: len as u32,
-                        mem_len: cur_len as u32,
-                        func_idx,
-                    });
-                }
-                if len > 0 {
-                    let arena = unsafe { &mut *ctx.arena_ptr };
-                    arena.linear_mem_mut()[dst as usize..(dst as usize) + len].fill(val);
-                    arena.mark_dirty_range(dst as usize, len);
-                }
+                let dst = pop(&mut vsp) as u32;
+                // SAFETY: `ctx.arena_ptr` uniquely borrows the active `ContainerArena` for this call.
+                let arena = unsafe { &mut *ctx.arena_ptr };
+                arena.memory_fill(dst, val, len, func_idx)?;
             }
             82 => {
                 let len = pop(&mut vsp) as u32 as usize;
                 let src = pop(&mut vsp) as u32 as usize;
-                let dst = pop(&mut vsp) as u32 as u64;
-                let cur_len = ctx.current_linear_len;
-                let ro_end = ctx.rodata_end;
+                let dst = pop(&mut vsp) as u32;
+                // SAFETY: `ctx.arena_ptr` uniquely borrows the active `ContainerArena` for this call.
                 let arena = unsafe { &mut *ctx.arena_ptr };
-                let seg_len = arena
-                    .passive_data
-                    .get(imm as usize)
-                    .and_then(|s| s.as_deref())
-                    .map_or(0, <[u8]>::len);
-                let src_end = src
-                    .checked_add(len)
-                    .ok_or(ContainerTrap::OutOfBoundsMemory {
-                        addr: src as u64,
-                        width: len as u32,
-                        mem_len: seg_len as u32,
-                        func_idx,
-                    })?;
-                if src_end > seg_len {
-                    return Err(ContainerTrap::OutOfBoundsMemory {
-                        addr: src as u64,
-                        width: len as u32,
-                        mem_len: seg_len as u32,
-                        func_idx,
-                    });
-                }
-                if dst < ro_end {
-                    return Err(ContainerTrap::ReadOnlyMemoryWrite {
-                        addr: dst as u32,
-                        rodata_end: ro_end as u32,
-                        func_idx,
-                    });
-                }
-                let dst_end = dst + (len as u64);
-                let dst_ok =
-                    dst_end <= cur_len || (dst >= ctx.log_buf_off && dst_end <= ctx.log_buf_end);
-                if !dst_ok {
-                    return Err(ContainerTrap::OutOfBoundsMemory {
-                        addr: dst,
-                        width: len as u32,
-                        mem_len: cur_len as u32,
-                        func_idx,
-                    });
-                }
-                if len > 0 {
-                    let copied =
-                        arena.passive_data[imm as usize].as_deref().unwrap()[src..src_end].to_vec();
-                    arena.linear_mem_mut()[dst as usize..(dst as usize) + len]
-                        .copy_from_slice(&copied);
-                    arena.mark_dirty_range(dst as usize, len);
-                }
+                arena.memory_init(imm, dst, src, len, func_idx)?;
             }
             83 => {
                 let arena = unsafe { &mut *ctx.arena_ptr };
@@ -677,8 +567,7 @@ impl NativeSliceState {
 }
 
 pub struct NativeModule {
-    pub(super) code_ptr: *mut u8,
-    pub(super) code_len: usize,
+    pub(super) code_map: GuardedCodeMap,
     pub(super) entry_trampoline_off: usize,
     pub(super) fiber_entry_trampoline_off: usize,
     pub(super) fiber_resume_trampoline_off: usize,
@@ -687,26 +576,10 @@ pub struct NativeModule {
     pub(super) table_canon_types: Box<[u32]>,
 }
 
-// SAFETY: `NativeModule` owns an immutable `PROT_READ | PROT_EXEC` mapping shared safely across threads.
-unsafe impl Send for NativeModule {}
-// SAFETY: Executable code bytes are strictly read-only after `mprotect(PROT_READ | PROT_EXEC)`.
-unsafe impl Sync for NativeModule {}
-
-impl Drop for NativeModule {
-    fn drop(&mut self) {
-        if !self.code_ptr.is_null() && self.code_len > 0 {
-            // SAFETY: `code_ptr` and `code_len` were allocated via `libc::mmap` in `compile_x86_64`.
-            unsafe {
-                libc::munmap(self.code_ptr as *mut libc::c_void, self.code_len);
-            }
-        }
-    }
-}
-
 impl NativeModule {
     #[inline]
     pub fn code_bytes_len(&self) -> usize {
-        self.code_len
+        self.code_map.byte_len()
     }
 
     pub fn execute(
@@ -789,11 +662,15 @@ impl NativeModule {
             trap_arg1: 0,
         };
 
-        // SAFETY: `code_ptr` is `PROT_READ | PROT_EXEC`; `entry_trampoline_off` and `func_offsets[entry_func]`
+        // SAFETY: `code_map` is `PROT_READ | PROT_EXEC`; `entry_trampoline_off` and `func_offsets[entry_func]`
         // were generated by `compile_x86_64` from a validated module matching System V AMD64 ABI.
         let trampoline: extern "C" fn(*mut NativeExecCtx, *const u8) -> u32 =
-            unsafe { std::mem::transmute(self.code_ptr.add(self.entry_trampoline_off)) };
-        let target_fn = unsafe { self.code_ptr.add(self.func_offsets[entry_func as usize]) };
+            unsafe { std::mem::transmute(self.code_map.as_ptr().add(self.entry_trampoline_off)) };
+        let target_fn = unsafe {
+            self.code_map
+                .as_ptr()
+                .add(self.func_offsets[entry_func as usize])
+        };
 
         let status = trampoline(&mut ctx as *mut NativeExecCtx, target_fn);
         *fuel = ctx.fuel;
@@ -901,11 +778,16 @@ impl NativeModule {
             slice_fuel: slice,
         };
 
-        // SAFETY: `fiber_entry_trampoline_off` switches onto `guest_rsp` (64 KiB ArenaRegion fiber stack)
+        // SAFETY: `fiber_entry_trampoline_off` switches onto `guest_rsp` (hardware-guarded fiber stack)
         // and invokes `target_fn` under System V AMD64 ABI.
-        let trampoline: extern "C" fn(*mut NativeExecCtx, *const u8) -> u32 =
-            unsafe { std::mem::transmute(self.code_ptr.add(self.fiber_entry_trampoline_off)) };
-        let target_fn = unsafe { self.code_ptr.add(self.func_offsets[entry_func as usize]) };
+        let trampoline: extern "C" fn(*mut NativeExecCtx, *const u8) -> u32 = unsafe {
+            std::mem::transmute(self.code_map.as_ptr().add(self.fiber_entry_trampoline_off))
+        };
+        let target_fn = unsafe {
+            self.code_map
+                .as_ptr()
+                .add(self.func_offsets[entry_func as usize])
+        };
 
         let status = trampoline(&mut state.ctx as *mut NativeExecCtx, target_fn);
         // Clear host pointer immediately before returning so no borrow escapes across yield points.
@@ -944,8 +826,9 @@ impl NativeModule {
         state.ctx.current_linear_len = arena.current_linear_len as u64;
 
         // SAFETY: `state.ctx.guest_rsp` points to the live suspended frame on `arena.fiber_stack`.
-        let resume: extern "C" fn(*mut NativeExecCtx) -> u32 =
-            unsafe { std::mem::transmute(self.code_ptr.add(self.fiber_resume_trampoline_off)) };
+        let resume: extern "C" fn(*mut NativeExecCtx) -> u32 = unsafe {
+            std::mem::transmute(self.code_map.as_ptr().add(self.fiber_resume_trampoline_off))
+        };
         let status = resume(&mut state.ctx as *mut NativeExecCtx);
         state.ctx.host_ctx = std::ptr::null_mut();
 
