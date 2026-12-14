@@ -12,6 +12,7 @@ path = "src/main.rs"
 velda-core = { path = "../velda-core" }
 velda-seal = { path = "../velda-seal" }
 velda-container = { path = "../velda-container" }
+velda-ai = { path = "../velda-ai" }
 velda-etp = { path = "../velda-etp" }
 velda-plugin = { path = "../velda-plugin" }
 velda-tls = { path = "../velda-tls" }

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use velda_sync::domain::ai::{self, AiGatewaySyncConfig};
 use velda_sync::domain::container::{self, ContainerSyncConfig};
 use velda_sync::domain::etp::{self, EtpSyncConfig};
 use velda_sync::domain::listener::{self, ListenerConfig};
@@ -114,4 +115,14 @@ pub(crate) fn load_containers(runtime_dir: &Path) -> Result<Vec<ContainerSyncCon
     let bytes = std::fs::read(&path)?;
     let (_header, containers) = container::unpack_containers_from_binary(&bytes)?;
     Ok(containers)
+}
+
+pub(crate) fn load_ai(runtime_dir: &Path) -> Result<AiGatewaySyncConfig, EdgeError> {
+    let path = runtime_dir.join("ai.bin");
+    if !path.exists() {
+        return Ok(AiGatewaySyncConfig::default());
+    }
+    let bytes = std::fs::read(&path)?;
+    let (_header, ai) = ai::unpack_ai_from_binary(&bytes)?;
+    Ok(ai)
 }

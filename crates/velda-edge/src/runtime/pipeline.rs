@@ -32,6 +32,7 @@ pub enum TcpProtocol {
     Grpc,
     Raw,
     Etp,
+    Ai,
 }
 
 impl TcpProtocol {
@@ -44,6 +45,7 @@ impl TcpProtocol {
             Self::Grpc => "grpc",
             Self::Raw => "raw",
             Self::Etp => "etp",
+            Self::Ai => "ai",
         }
     }
 
@@ -54,6 +56,7 @@ impl TcpProtocol {
             Self::Grpc => ProtocolFamily::Grpc,
             Self::Raw => ProtocolFamily::Raw,
             Self::Etp => ProtocolFamily::Etp,
+            Self::Ai => ProtocolFamily::Ai,
         }
     }
 }
@@ -122,6 +125,11 @@ pub enum TcpPipeline {
         tls_enabled: bool,
         config: L4TcpConfig,
     },
+    Ai {
+        tls_enabled: bool,
+        max_body_bytes: usize,
+        idle_timeout: std::time::Duration,
+    },
 }
 
 impl TcpPipeline {
@@ -134,6 +142,7 @@ impl TcpPipeline {
             Self::Grpc { .. } => TcpProtocol::Grpc,
             Self::Raw { .. } => TcpProtocol::Raw,
             Self::Etp { .. } => TcpProtocol::Etp,
+            Self::Ai { .. } => TcpProtocol::Ai,
         }
     }
 
@@ -151,6 +160,7 @@ impl TcpPipeline {
             Self::Grpc { tls_enabled, .. } => *tls_enabled,
             Self::Raw { .. } => false,
             Self::Etp { tls_enabled, .. } => *tls_enabled,
+            Self::Ai { tls_enabled, .. } => *tls_enabled,
         }
     }
 }
@@ -226,6 +236,32 @@ impl PipelineTable {
             let is_tls = listener.tls.enabled;
             let streaming = listener.application.streaming;
             let transport = listener.transport.protocol.to_ascii_lowercase();
+
+            if app == "ai" {
+                let max_body_bytes = listener
+                    .ai
+                    .as_ref()
+                    .and_then(|a| a.max_body_bytes)
+                    .unwrap_or(velda_ai::DEFAULT_MAX_BODY_BYTES)
+                    .clamp(1024, velda_ai::MAX_BODY_BYTES_CAP);
+                let idle_timeout = std::time::Duration::from_millis(
+                    listener
+                        .ai
+                        .as_ref()
+                        .and_then(|a| a.idle_timeout_ms)
+                        .unwrap_or(60_000)
+                        .max(1_000),
+                );
+                tcp.insert(
+                    lid,
+                    TcpPipeline::Ai {
+                        tls_enabled: is_tls,
+                        max_body_bytes,
+                        idle_timeout,
+                    },
+                );
+                continue;
+            }
 
             if app == "raw" || app == "etp" {
                 if app == "raw" && transport == "udp" {
@@ -616,6 +652,7 @@ mod tests {
             grpc: None,
             http3: None,
             raw: None,
+            ai: None,
             telemetry_sampling: (app != "raw").then_some(
                 velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),

@@ -40,6 +40,21 @@ pub const fn is_allowed_quota_etp_kind(kind: EtpKind) -> bool {
     )
 }
 
+#[inline]
+pub fn is_allowed_quota_etp_kind_str(kind: &str) -> bool {
+    matches!(
+        kind,
+        "valkey"
+            | "redis"
+            | "dragonfly"
+            | "aws_elasticache"
+            | "gcp_memorystore"
+            | "upstash"
+            | "postgres"
+            | "mysql"
+    )
+}
+
 const _: () = {
     assert!(auth::TokenLimit::from_raw(0).is_unlimited());
     assert!(!auth::TokenLimit::from_raw(1).is_unlimited());

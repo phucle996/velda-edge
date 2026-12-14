@@ -38,6 +38,7 @@ fn make_listeners(count: usize) -> Vec<ListenerConfig> {
                 grpc: None,
                 http3: None,
                 raw: None,
+                ai: None,
                 telemetry_sampling: (app != "raw")
                     .then_some(ListenerTelemetrySamplingConfig { rate: 0.01 }),
             }

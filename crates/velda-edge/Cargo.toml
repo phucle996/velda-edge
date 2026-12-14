@@ -15,6 +15,7 @@ path = "src/main.rs"
 velda-core = { path = "../velda-core" }
 velda-seal = { path = "../velda-seal" }
 velda-container = { path = "../velda-container" }
+velda-ai = { path = "../velda-ai" }
 velda-etp = { path = "../velda-etp" }
 velda-ingress = { path = "../velda-ingress" }
 velda-sock = { path = "../velda-sock" }
@@ -46,6 +47,7 @@ rustc-hash = "2.1"
 libc = "0.2"
 socket2 = "0.6"
 parking_lot = "0.13"
+itoa = "1.0"
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 tikv-jemallocator = { version = "0.7", optional = true }

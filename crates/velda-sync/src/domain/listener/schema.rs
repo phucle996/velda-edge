@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub use super::super::DomainHeader;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 3;
+pub const CURRENT_COMPILER_VERSION: u32 = 4;
 pub(super) const TAG_LISTENERS: [u8; 8] = *b"LISTENER";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,6 +143,23 @@ pub struct RawListenerConfig {
     pub idle_timeout_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiModelMappingConfig {
+    pub model: String,
+    pub llm_upstream_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AiListenerConfig {
+    pub quota_etp_id: String,
+    #[serde(default)]
+    pub model_mappings: Vec<AiModelMappingConfig>,
+    #[serde(default)]
+    pub max_body_bytes: Option<usize>,
+    #[serde(default)]
+    pub idle_timeout_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListenerTelemetrySamplingConfig {
@@ -166,6 +183,8 @@ pub struct ListenerConfig {
     pub http3: Option<Http3ListenerConfig>,
     #[serde(default)]
     pub raw: Option<RawListenerConfig>,
+    #[serde(default)]
+    pub ai: Option<AiListenerConfig>,
     #[serde(default)]
     pub telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
 }

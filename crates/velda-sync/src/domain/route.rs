@@ -402,6 +402,15 @@ pub fn validate_routes_with_listeners(
                 ),
             });
         }
+        if listener_proto == "ai" {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' cannot attach to AI listener '{}' (AI listeners dispatch directly via model_mappings)",
+                    route.id, route.listener
+                ),
+            });
+        }
         if listener_proto == "etp" && route.etp.is_empty() {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
@@ -741,6 +750,7 @@ mod tests {
             http3: None,
             grpc: None,
             raw: None,
+            ai: None,
             telemetry_sampling: None,
         };
         let mk_plugin = |id: &str, kind: &str| crate::domain::plugin::PluginConfig {

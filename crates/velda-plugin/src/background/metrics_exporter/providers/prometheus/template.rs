@@ -238,6 +238,87 @@ const PREFIX_CONTAINER_DUR_10MS: &[u8] = b"velda_container_duration_seconds_buck
 const PREFIX_CONTAINER_DUR_INF: &[u8] = b"velda_container_duration_seconds_bucket{le=\"+Inf\"} ";
 const PREFIX_CONTAINER_DUR_COUNT: &[u8] = b"velda_container_duration_seconds_count ";
 
+const SKELETON_AI_REQUESTS: &[u8] = b"\n\
+# HELP velda_ai_requests_total Cumulative AI Gateway requests.\n\
+# TYPE velda_ai_requests_total counter\n\
+velda_ai_requests_total ";
+
+const HELP_TYPE_AI_STATUS: &[u8] = b"\n\
+# HELP velda_ai_responses_total Cumulative AI Gateway responses by status class.\n\
+# TYPE velda_ai_responses_total counter\n";
+const PREFIX_AI_STATUS_OK: &[u8] = b"velda_ai_responses_total{class=\"2xx\"} ";
+const PREFIX_AI_STATUS_4XX: &[u8] = b"velda_ai_responses_total{class=\"4xx\"} ";
+const PREFIX_AI_STATUS_5XX: &[u8] = b"velda_ai_responses_total{class=\"5xx\"} ";
+
+const SKELETON_AI_QUOTA_REJECTED: &[u8] = b"\n\
+# HELP velda_ai_quota_rejected_total Cumulative AI requests rejected by token or inflight quota.\n\
+# TYPE velda_ai_quota_rejected_total counter\n\
+velda_ai_quota_rejected_total ";
+
+const SKELETON_AI_QUOTA_FAIL_CLOSED: &[u8] = b"\n\
+# HELP velda_ai_quota_store_fail_closed_total Cumulative AI requests fail-closed due to ETP quota store unavailability.\n\
+# TYPE velda_ai_quota_store_fail_closed_total counter\n\
+velda_ai_quota_store_fail_closed_total ";
+
+const SKELETON_AI_MODEL_UNAVAILABLE: &[u8] = b"\n\
+# HELP velda_ai_model_unavailable_total Cumulative AI requests returning 503 model_unavailable.\n\
+# TYPE velda_ai_model_unavailable_total counter\n\
+velda_ai_model_unavailable_total ";
+
+const SKELETON_AI_MISSING_USAGE: &[u8] = b"\n\
+# HELP velda_ai_missing_usage_total Cumulative upstream LLM responses missing OpenAI token usage.\n\
+# TYPE velda_ai_missing_usage_total counter\n\
+velda_ai_missing_usage_total ";
+
+const HELP_TYPE_AI_TOKENS: &[u8] = b"\n\
+# HELP velda_ai_tokens_total Cumulative LLM tokens metered by direction.\n\
+# TYPE velda_ai_tokens_total counter\n";
+const PREFIX_AI_TOKENS_IN: &[u8] = b"velda_ai_tokens_total{direction=\"input\"} ";
+const PREFIX_AI_TOKENS_OUT: &[u8] = b"velda_ai_tokens_total{direction=\"output\"} ";
+
+const SKELETON_AI_ACTIVE_INFLIGHT: &[u8] = b"\n\
+# HELP velda_ai_active_inflight Current in-flight AI Gateway streams.\n\
+# TYPE velda_ai_active_inflight gauge\n\
+velda_ai_active_inflight ";
+
+const HELP_TYPE_AI_TTFT: &[u8] = b"\n\
+# HELP velda_ai_ttft_ms AI Gateway Time-To-First-Token histogram in milliseconds.\n\
+# TYPE velda_ai_ttft_ms histogram\n";
+const PREFIX_AI_TTFT_BUCKETS: [&[u8]; 12] = [
+    b"velda_ai_ttft_ms_bucket{le=\"50\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"100\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"200\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"350\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"500\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"750\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"1000\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"2000\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"5000\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"10000\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"30000\"} ",
+    b"velda_ai_ttft_ms_bucket{le=\"+Inf\"} ",
+];
+const PREFIX_AI_TTFT_SUM: &[u8] = b"velda_ai_ttft_ms_sum ";
+const PREFIX_AI_TTFT_COUNT: &[u8] = b"velda_ai_ttft_ms_count ";
+
+const HELP_TYPE_AI_TPOT: &[u8] = b"\n\
+# HELP velda_ai_tpot_ms AI Gateway Time-Per-Output-Token histogram in milliseconds.\n\
+# TYPE velda_ai_tpot_ms histogram\n";
+const PREFIX_AI_TPOT_BUCKETS: [&[u8]; 10] = [
+    b"velda_ai_tpot_ms_bucket{le=\"5\"} ",
+    b"velda_ai_tpot_ms_bucket{le=\"10\"} ",
+    b"velda_ai_tpot_ms_bucket{le=\"20\"} ",
+    b"velda_ai_tpot_ms_bucket{le=\"35\"} ",
+    b"velda_ai_tpot_ms_bucket{le=\"50\"} ",
+    b"velda_ai_tpot_ms_bucket{le=\"75\"} ",
+    b"velda_ai_tpot_ms_bucket{le=\"100\"} ",
+    b"velda_ai_tpot_ms_bucket{le=\"200\"} ",
+    b"velda_ai_tpot_ms_bucket{le=\"500\"} ",
+    b"velda_ai_tpot_ms_bucket{le=\"+Inf\"} ",
+];
+const PREFIX_AI_TPOT_SUM: &[u8] = b"velda_ai_tpot_ms_sum ";
+const PREFIX_AI_TPOT_COUNT: &[u8] = b"velda_ai_tpot_ms_count ";
+
 struct PipelineSlotPrefixes {
     status_requests: Box<[Box<[u8]>]>,
     active_streams: Box<[u8]>,
@@ -655,6 +736,80 @@ impl PrometheusTemplate {
             buf.push(b'\n');
         }
 
+        let ai = velda_ai::metrics::global_ai_metrics().snapshot();
+        buf.extend_from_slice(SKELETON_AI_REQUESTS);
+        fast_write_u64(buf, ai.requests_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(HELP_TYPE_AI_STATUS);
+        buf.extend_from_slice(PREFIX_AI_STATUS_OK);
+        fast_write_u64(buf, ai.requests_ok);
+        buf.push(b'\n');
+        buf.extend_from_slice(PREFIX_AI_STATUS_4XX);
+        fast_write_u64(buf, ai.requests_4xx);
+        buf.push(b'\n');
+        buf.extend_from_slice(PREFIX_AI_STATUS_5XX);
+        fast_write_u64(buf, ai.requests_5xx);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(SKELETON_AI_QUOTA_REJECTED);
+        fast_write_u64(buf, ai.quota_rejected_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(SKELETON_AI_QUOTA_FAIL_CLOSED);
+        fast_write_u64(buf, ai.quota_store_fail_closed_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(SKELETON_AI_MODEL_UNAVAILABLE);
+        fast_write_u64(buf, ai.model_unavailable_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(SKELETON_AI_MISSING_USAGE);
+        fast_write_u64(buf, ai.missing_usage_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(HELP_TYPE_AI_TOKENS);
+        buf.extend_from_slice(PREFIX_AI_TOKENS_IN);
+        fast_write_u64(buf, ai.input_tokens_total);
+        buf.push(b'\n');
+        buf.extend_from_slice(PREFIX_AI_TOKENS_OUT);
+        fast_write_u64(buf, ai.output_tokens_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(SKELETON_AI_ACTIVE_INFLIGHT);
+        fast_write_i64(buf, ai.active_inflight);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(HELP_TYPE_AI_TTFT);
+        let mut ttft_cum = 0u64;
+        for (i, prefix) in PREFIX_AI_TTFT_BUCKETS.iter().enumerate() {
+            ttft_cum = ttft_cum.saturating_add(ai.ttft_buckets[i]);
+            buf.extend_from_slice(prefix);
+            fast_write_u64(buf, ttft_cum);
+            buf.push(b'\n');
+        }
+        buf.extend_from_slice(PREFIX_AI_TTFT_SUM);
+        fast_write_u64(buf, ai.ttft_sum_ms);
+        buf.push(b'\n');
+        buf.extend_from_slice(PREFIX_AI_TTFT_COUNT);
+        fast_write_u64(buf, ai.ttft_count);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(HELP_TYPE_AI_TPOT);
+        let mut tpot_cum = 0u64;
+        for (i, prefix) in PREFIX_AI_TPOT_BUCKETS.iter().enumerate() {
+            tpot_cum = tpot_cum.saturating_add(ai.tpot_buckets[i]);
+            buf.extend_from_slice(prefix);
+            fast_write_u64(buf, tpot_cum);
+            buf.push(b'\n');
+        }
+        buf.extend_from_slice(PREFIX_AI_TPOT_SUM);
+        fast_write_u64(buf, ai.tpot_sum_ms);
+        buf.push(b'\n');
+        buf.extend_from_slice(PREFIX_AI_TPOT_COUNT);
+        fast_write_u64(buf, ai.tpot_count);
+        buf.push(b'\n');
+
         if buf.len() > max_buffer_size_bytes {
             return Err(PluginError::BufferOverflow(max_buffer_size_bytes / 1024));
         }
@@ -703,6 +858,9 @@ mod tests {
         assert!(text.contains(r#"velda_container_traps_total{reason="out_of_memory"} 0"#));
         assert!(text.contains("velda_container_fuel_used_total 0"));
         assert!(text.contains("velda_container_duration_seconds_bucket{le=\"+Inf\"} 0"));
+        assert!(text.contains("velda_ai_requests_total 0"));
+        assert!(text.contains("velda_ai_missing_usage_total 0"));
+        assert!(text.contains("velda_ai_ttft_ms_bucket{le=\"+Inf\"} 0"));
 
         let err = template
             .format_snapshot_into(&snapshot, &mut buf, 100)

@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod container;
 pub mod etp_router;
 mod ingress;
@@ -23,6 +24,7 @@ use velda_core::hardware::OverloadTracker;
 use velda_ingress::IngressBinding;
 use velda_router::Router;
 use velda_sock::{TcpListenerConfig, UdpSocketConfig};
+use velda_sync::domain::ai::AiGatewaySyncConfig;
 use velda_sync::domain::container::ContainerSyncConfig;
 use velda_sync::domain::etp::EtpSyncConfig;
 use velda_sync::domain::listener::ListenerConfig;
@@ -40,6 +42,7 @@ pub struct RuntimeConfig {
     pub routes: Vec<RouteConfig>,
     pub upstreams: Vec<UpstreamConfig>,
     pub containers: Vec<ContainerSyncConfig>,
+    pub ai: AiGatewaySyncConfig,
     pub plugins: Vec<PluginConfig>,
     pub tls: Vec<TlsConfig>,
     pub etps: Vec<EtpSyncConfig>,
@@ -76,6 +79,7 @@ pub struct Runtime {
     pub io_owner: velda_core::memory::OwnerId,
     pub etp_table: Arc<velda_etp::EtpRegistry>,
     pub etp_router: Arc<etp_router::EtpRouter>,
+    pub ai: Arc<ai::AiGatewayRuntime>,
 }
 
 impl Default for Runtime {
@@ -98,6 +102,7 @@ impl Default for Runtime {
             io_owner,
             etp_table: Arc::default(),
             etp_router: Arc::default(),
+            ai: Arc::default(),
         }
     }
 }

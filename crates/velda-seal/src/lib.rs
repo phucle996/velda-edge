@@ -105,6 +105,11 @@ pub fn aad_container(id: &str) -> String {
     format!("velda:v1:container:{id}")
 }
 
+#[inline]
+pub fn aad_llm_upstream(id: &str) -> String {
+    format!("velda:v1:llm_upstream:{id}")
+}
+
 pub fn wipe_bytes(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         // SAFETY: b points to valid, aligned, exclusively-owned memory within buf.

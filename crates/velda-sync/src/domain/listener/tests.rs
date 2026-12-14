@@ -17,6 +17,7 @@ fn cfg(id: &str, addr: &str, transport_proto: &str, app_proto: &str) -> Listener
         grpc: None,
         http3: None,
         raw: None,
+        ai: None,
         telemetry_sampling: (app_proto != "raw")
             .then_some(ListenerTelemetrySamplingConfig { rate: 1.0 }),
     }

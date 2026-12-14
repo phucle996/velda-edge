@@ -95,6 +95,7 @@ impl SyncComposition {
             "routes",
             "upstreams",
             "containers",
+            "ai",
             "plugins",
             "tls",
         ] {
@@ -111,6 +112,7 @@ impl SyncComposition {
                     "routes" => domain::route::CURRENT_COMPILER_VERSION,
                     "upstreams" => domain::upstream::CURRENT_COMPILER_VERSION,
                     "containers" => domain::container::CURRENT_COMPILER_VERSION,
+                    "ai" => domain::ai::CURRENT_COMPILER_VERSION,
                     "plugins" => domain::plugin::CURRENT_COMPILER_VERSION,
                     "tls" => domain::tls::CURRENT_COMPILER_VERSION,
                     _ => header.compiler_version,
@@ -278,6 +280,14 @@ impl SyncComposition {
             post_sync::load_lkg_containers(&self.storage_dir)
         };
 
+        let eff_ai = if let Some((_, _, bytes)) = changed_raw.get("ai") {
+            let mut parsed = domain::ai::parse_ai(bytes)?;
+            domain::ai::validate_ai(&mut parsed)?;
+            parsed
+        } else {
+            post_sync::load_lkg_ai(&self.storage_dir)
+        };
+
         let eff_tls = if let Some((_, _, bytes)) = changed_raw.get("tls") {
             let mut parsed = domain::tls::parse_tls(bytes)?;
             domain::tls::validate_tls(&mut parsed)?;
@@ -297,6 +307,12 @@ impl SyncComposition {
 
         if changed_raw.contains_key("containers") || changed_raw.contains_key("etp") {
             domain::container::validate_containers_with_etps(&eff_containers, &eff_etps)?;
+        }
+        if changed_raw.contains_key("ai")
+            || changed_raw.contains_key("listeners")
+            || changed_raw.contains_key("etp")
+        {
+            domain::ai::validate_ai_listeners(&eff_listeners, &eff_etps, &eff_ai)?;
         }
 
         let eff_plugins = if let Some((_, _, bytes)) = changed_raw.get("plugins") {
@@ -361,6 +377,7 @@ impl SyncComposition {
                     domain_rev,
                     checksum,
                 )?,
+                "ai" => domain::ai::compile_ai_to_binary(&eff_ai, domain_rev, checksum)?,
                 "tls" => domain::tls::compile_tls_to_binary(
                     eff_tls.as_ref().unwrap(),
                     domain_rev,
@@ -535,7 +552,7 @@ impl SyncComposition {
 fn domain_load_rank(name: &str) -> u8 {
     match name {
         "listeners" => 0,
-        "upstreams" | "containers" => 1,
+        "upstreams" | "containers" | "ai" => 1,
         "tls" => 2,
         "etp" => 3,
         "routes" => 4,

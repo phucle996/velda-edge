@@ -184,6 +184,7 @@ mod tests {
             grpc: None,
             http3: None,
             raw: None,
+            ai: None,
             telemetry_sampling: None,
         }];
         let bin = compile_listeners_to_binary(&listeners, 77, [0u8; 32]).unwrap();

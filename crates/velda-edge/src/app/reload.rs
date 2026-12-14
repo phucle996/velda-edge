@@ -5,7 +5,8 @@ use velda_ingress::IngressHandle;
 use velda_sync::post_sync::ipc::SyncNotification;
 
 use crate::app::config::{
-    load_containers, load_etps, load_listeners, load_plugins, load_routes, load_tls, load_upstreams,
+    load_ai, load_containers, load_etps, load_listeners, load_plugins, load_routes, load_tls,
+    load_upstreams,
 };
 use crate::app::profile::RuntimeProfile;
 use crate::error::EdgeError;
@@ -46,6 +47,7 @@ pub fn load_initial_runtime(
         || runtime_dir.join("routes.bin").exists()
         || runtime_dir.join("upstreams.bin").exists()
         || runtime_dir.join("containers.bin").exists()
+        || runtime_dir.join("ai.bin").exists()
         || runtime_dir.join("plugins.bin").exists()
         || runtime_dir.join("tls.bin").exists()
         || runtime_dir.join("etp.bin").exists();
@@ -62,6 +64,7 @@ pub fn load_initial_runtime(
     let routes = load_routes(runtime_dir)?;
     let upstreams = load_upstreams(runtime_dir)?;
     let containers = load_containers(runtime_dir)?;
+    let ai = load_ai(runtime_dir)?;
 
     velda_sync::sync::validate_streaming_policy(&listeners, &routes, &upstreams).map_err(|e| {
         EdgeError::InvalidConfig {
@@ -127,12 +130,16 @@ pub fn load_initial_runtime(
         &etp_table,
         &keyring,
     )?);
+    let ai_runtime = Arc::new(crate::runtime::ai::AiGatewayRuntime::build(
+        &listeners, &ai, &etp_table, &keyring,
+    )?);
 
     let runtime_config = RuntimeConfig {
         listeners,
         routes,
         upstreams,
         containers,
+        ai,
         plugins: load_plugins(runtime_dir)?,
         tls,
         etps,
@@ -182,6 +189,7 @@ pub fn load_initial_runtime(
         io_owner,
         etp_table,
         etp_router,
+        ai: ai_runtime,
     })
 }
 
@@ -215,6 +223,7 @@ pub async fn apply_reload(
         routes_changed,
         upstreams_changed,
         containers_changed,
+        ai_changed,
         plugins_changed,
         tls_changed,
         etps_changed,
@@ -227,6 +236,7 @@ pub async fn apply_reload(
         let mut routes_changed = false;
         let mut upstreams_changed = false;
         let mut containers_changed = false;
+        let mut ai_changed = false;
         let mut plugins_changed = false;
         let mut tls_changed = false;
         let mut etps_changed = false;
@@ -251,6 +261,10 @@ pub async fn apply_reload(
                 "containers" => {
                     config.containers = load_containers(&rdir_stage1)?;
                     containers_changed = true;
+                }
+                "ai" => {
+                    config.ai = load_ai(&rdir_stage1)?;
+                    ai_changed = true;
                 }
                 "plugins" => {
                     config.plugins = load_plugins(&rdir_stage1)?;
@@ -327,6 +341,7 @@ pub async fn apply_reload(
             routes_changed,
             upstreams_changed,
             containers_changed,
+            ai_changed,
             plugins_changed,
             tls_changed,
             etps_changed,
@@ -373,6 +388,7 @@ pub async fn apply_reload(
     let rebuild_plugins =
         plugins_changed || routes_changed || upstreams_changed || listeners_changed || etps_changed;
     let rebuild_containers = containers_changed || etps_changed;
+    let rebuild_ai = ai_changed || listeners_changed || etps_changed;
     let keyring_stage3 = Arc::clone(&keyring);
     let (candidate, bindings, route_catalog, upstream_catalog) =
         tokio::task::spawn_blocking(move || {
@@ -403,6 +419,17 @@ pub async fn apply_reload(
                 cur_stage3.plugins.clone()
             };
 
+            let ai = if rebuild_ai {
+                Arc::new(crate::runtime::ai::AiGatewayRuntime::build(
+                    &config.listeners,
+                    &config.ai,
+                    &etp_table,
+                    &keyring_stage3,
+                )?)
+            } else {
+                cur_stage3.ai.clone()
+            };
+
             let overload = cur_stage3.overload.clone();
             let memory_arena = cur_stage3.memory_arena.clone();
             let io_owner = cur_stage3.io_owner;
@@ -429,6 +456,7 @@ pub async fn apply_reload(
                 io_owner,
                 etp_table,
                 etp_router,
+                ai,
             };
 
             let tcp_cfg = profile.to_tcp_listener_config();
@@ -537,6 +565,7 @@ mod tests {
             grpc: None,
             http3: None,
             raw: None,
+            ai: None,
             telemetry_sampling: Some(
                 velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),

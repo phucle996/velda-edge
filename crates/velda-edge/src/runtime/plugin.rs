@@ -325,6 +325,7 @@ mod tests {
             http3: None,
             grpc: None,
             raw: None,
+            ai: None,
             telemetry_sampling: None,
         }];
         let plugins = vec![

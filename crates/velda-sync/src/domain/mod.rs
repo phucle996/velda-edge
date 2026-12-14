@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 
 use crate::SyncError;
 
+pub mod ai;
 pub mod container;
 pub mod etp;
 pub mod listener;
@@ -15,6 +16,7 @@ pub const VALID_DOMAINS: &[&str] = &[
     "listeners",
     "upstreams",
     "containers",
+    "ai",
     "tls",
     "etp",
     "routes",

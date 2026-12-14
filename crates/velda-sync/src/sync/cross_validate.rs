@@ -100,6 +100,7 @@ mod tests {
             grpc: None,
             http3: None,
             raw: None,
+            ai: None,
             telemetry_sampling: None,
         }
     }

@@ -170,8 +170,8 @@ fn validate_telemetry_sampling(
     app_protocol: &str,
     telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
 ) -> Result<(), SyncError> {
-    if app_protocol == "raw" || app_protocol == "etp" {
-        if telemetry_sampling.is_some() {
+    if app_protocol == "raw" || app_protocol == "etp" || app_protocol == "ai" {
+        if app_protocol != "ai" && telemetry_sampling.is_some() {
             return Err(SyncError::Validation {
                 domain: "listeners".into(),
                 reason: format!(
@@ -419,6 +419,7 @@ pub fn validate_listeners_with_lkg(
                     || listener.http2.is_some()
                     || listener.grpc.is_some()
                     || listener.http3.is_some()
+                    || listener.ai.is_some()
                 {
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
@@ -432,11 +433,91 @@ pub fn validate_listeners_with_lkg(
                     validate_raw(&listener.id, raw)?;
                 }
             }
+            "ai" => {
+                if listener.transport.protocol != "tcp" {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "Listener '{}' has protocol 'ai' which requires transport 'tcp'",
+                            listener.id
+                        ),
+                    });
+                }
+                if listener.http1.is_some()
+                    || listener.http2.is_some()
+                    || listener.grpc.is_some()
+                    || listener.http3.is_some()
+                    || listener.raw.is_some()
+                {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "Listener '{}' has protocol 'ai' but configures conflicting protocol blocks",
+                            listener.id
+                        ),
+                    });
+                }
+                let Some(ref mut ai_cfg) = listener.ai else {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "Listener '{}' has protocol 'ai' and requires an 'ai' configuration block with mandatory 'quota_etp_id'",
+                            listener.id
+                        ),
+                    });
+                };
+                ai_cfg.quota_etp_id = ai_cfg.quota_etp_id.trim().to_string();
+                if ai_cfg.quota_etp_id.is_empty() {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "AI listener '{}' requires a non-empty 'quota_etp_id' (local-only mode is forbidden)",
+                            listener.id
+                        ),
+                    });
+                }
+                if let Some(max_body) = ai_cfg.max_body_bytes
+                    && (max_body == 0 || max_body > velda_ai::MAX_BODY_BYTES_CAP)
+                {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "AI listener '{}' max_body_bytes must be between 1 and {} bytes",
+                            listener.id,
+                            velda_ai::MAX_BODY_BYTES_CAP
+                        ),
+                    });
+                }
+                let mut seen_models =
+                    std::collections::HashSet::with_capacity(ai_cfg.model_mappings.len());
+                for m in &mut ai_cfg.model_mappings {
+                    m.model = m.model.trim().to_string();
+                    m.llm_upstream_id = m.llm_upstream_id.trim().to_string();
+                    if m.model.is_empty() || m.llm_upstream_id.is_empty() {
+                        return Err(SyncError::Validation {
+                            domain: "listeners".into(),
+                            reason: format!(
+                                "AI listener '{}' model_mappings entries require non-empty 'model' and 'llm_upstream_id'",
+                                listener.id
+                            ),
+                        });
+                    }
+                    if !seen_models.insert(m.model.clone()) {
+                        return Err(SyncError::Validation {
+                            domain: "listeners".into(),
+                            reason: format!(
+                                "AI listener '{}' declares duplicate model mapping '{}'",
+                                listener.id, m.model
+                            ),
+                        });
+                    }
+                }
+            }
             other => {
                 return Err(SyncError::Validation {
                     domain: "listeners".into(),
                     reason: format!(
-                        "Listener '{}' has unsupported application protocol '{other}'; must be 'raw', 'etp', 'http', 'http1', 'http2', 'http3', or 'grpc'",
+                        "Listener '{}' has unsupported application protocol '{other}'; must be 'raw', 'etp', 'ai', 'http', 'http1', 'http2', 'http3', or 'grpc'",
                         listener.id
                     ),
                 });

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 velda-container = { path = "../velda-container" }
+velda-ai = { path = "../velda-ai" }
 velda-core = { path = "../velda-core" }
 velda-seal = { path = "../velda-seal" }
 velda-discovery = { path = "../velda-discovery" }
