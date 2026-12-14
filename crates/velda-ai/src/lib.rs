@@ -119,6 +119,13 @@ mod tests {
             out,
             br#"{"model":"qwen-72b","stream":true,"stream_options":{"include_usage":true}}"#
         );
+
+        let turn1 = br#"{"model":"smollm2:135m","stream":true,"messages":[{"role":"system","content":"shared sys"},{"role":"user","content":"q1"}]}"#;
+        let turn2 = br#"{"model":"smollm2:135m","stream":true,"messages":[{"role":"system","content":"shared sys"},{"role":"user","content":"different q2"}]}"#;
+        assert_eq!(
+            scan_openai_request(turn1).unwrap().prefix_hash,
+            scan_openai_request(turn2).unwrap().prefix_hash
+        );
     }
 
     #[test]

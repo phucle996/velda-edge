@@ -302,8 +302,18 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
             b"messages" | b"input" | b"prompt" => {
                 let end = skip_json_value(body, i).ok_or(OpenAiErrorKind::InvalidJson)?;
                 if prefix_slice.is_empty() {
-                    let cap = end.min(val_start + PREFIX_HASH_LIMIT);
-                    prefix_slice = &body[val_start..cap];
+                    let (p_start, p_end) = if body[val_start] == b'[' {
+                        let elem_start = skip_ws(body, val_start + 1);
+                        if elem_start < end && body[elem_start] != b']' {
+                            let elem_end = skip_json_value(body, elem_start).unwrap_or(end);
+                            (elem_start, elem_end.min(elem_start + PREFIX_HASH_LIMIT))
+                        } else {
+                            (val_start, end.min(val_start + PREFIX_HASH_LIMIT))
+                        }
+                    } else {
+                        (val_start, end.min(val_start + 256))
+                    };
+                    prefix_slice = &body[p_start..p_end];
                 }
                 i = end;
             }
