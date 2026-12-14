@@ -89,7 +89,7 @@ pub(super) fn spawn_shadow_worker(
                         .await;
                     if !*shutdown.borrow() {
                         upstreams.prewarm_lane(worker_id, traffic_handle.as_ref()).await;
-                        rt_snap.ai.prewarm_lane(worker_id).await;
+                        rt_snap.ai.prewarm_lane(worker_id, traffic_handle.as_ref()).await;
                         if is_etp_lane_leader {
                             rt_snap.etp_table.prewarm_lane(etp_lane).await;
                         }
@@ -136,7 +136,7 @@ pub(super) fn spawn_shadow_worker(
                             upstreams.check_active_health(worker_id, seed, heal_sock.as_ref()).await;
                             if !*shutdown.borrow() {
                                 upstreams.prewarm_lane(worker_id, traffic_handle.as_ref()).await;
-                                rt_snap.ai.prewarm_lane(worker_id).await;
+                                rt_snap.ai.prewarm_lane(worker_id, traffic_handle.as_ref()).await;
                                 if is_etp_lane_leader {
                                     rt_snap.etp_table.prewarm_lane(etp_lane).await;
                                 }
@@ -156,7 +156,7 @@ pub(super) fn spawn_shadow_worker(
                                 upstreams.check_active_health(worker_id, seed, heal_sock.as_ref()).await;
                                 if !*shutdown.borrow() {
                                     upstreams.prewarm_lane(worker_id, traffic_handle.as_ref()).await;
-                                    current_rt.ai.prewarm_lane(worker_id).await;
+                                    current_rt.ai.prewarm_lane(worker_id, traffic_handle.as_ref()).await;
                                     if is_etp_lane_leader {
                                         current_rt.etp_table.prewarm_lane(etp_lane).await;
                                     }

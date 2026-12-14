@@ -1,0 +1,799 @@
+use std::io::IoSlice;
+use std::sync::Arc;
+use std::time::Instant;
+
+use bytes::Bytes;
+use http::header::AUTHORIZATION;
+use http::{StatusCode, Version};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use velda_ai::auth::extract_bearer;
+use velda_ai::error::OpenAiErrorKind;
+use velda_ai::metrics::global_ai_metrics;
+use velda_ai::quota::AiQuotaLedger;
+use velda_ai::scanner::{
+    AiEndpointKind, SseUsageScanner, ensure_include_usage, match_openai_path, scan_openai_request,
+    scan_usage,
+};
+use velda_core::{Body, L7Request, L7Response};
+use velda_http2::proto::frame::H2ErrorCode;
+use velda_sock::{Datagram, UdpSocket};
+
+use super::{
+    KeyInflightGuard, MAX_EMBEDDING_RESP_BYTES, MAX_HEADER_BYTES, StreamChunkDecoder,
+    UpstreamForwardErr, build_h2_upstream_request, build_json_headers, build_models_list_json,
+    build_sse_headers, header_has_chunked, header_has_close, parse_content_length,
+    parse_status_code, write_vectored_all,
+};
+use crate::pipeline::http3::{
+    Http3Responder, Http3WorkerPool, get_or_init_h3_workers, send_outgoing_packets,
+};
+use crate::runtime::SharedRuntime;
+use crate::upstream::ai::AiUpstream;
+
+async fn send_h3_openai_error(responder: Http3Responder, err: OpenAiErrorKind) {
+    let status = err.status_code();
+    global_ai_metrics().record_request(status);
+    let sc = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let resp = L7Response::new(
+        sc,
+        Version::HTTP_3,
+        build_json_headers(),
+        Body::Bytes(Bytes::from_static(err.body_json())),
+    );
+    let _ = responder.send_response(resp).await;
+}
+
+pub(crate) async fn handle_ai_http3_udp(
+    listener_id: Arc<str>,
+    socket: Arc<UdpSocket>,
+    datagram: Datagram,
+    fallback_max_body: usize,
+    runtime: &SharedRuntime,
+    precomputed_workers: Option<&Http3WorkerPool>,
+) {
+    let worker = if let Some(pool) = precomputed_workers {
+        pool.get_worker_for_socket(&socket)
+    } else {
+        let Some(pool) = get_or_init_h3_workers(&listener_id, runtime) else {
+            return;
+        };
+        pool.get_worker_for_socket(&socket)
+    };
+
+    worker.register_socket(&socket);
+
+    let now = Instant::now();
+    let (outgoing, requests) = {
+        let mut engine = worker.engine.lock();
+        engine.handle_datagram(
+            now,
+            datagram.peer_ip,
+            datagram.peer_port_be,
+            Some((datagram.local_ip, datagram.local_port_be)),
+            datagram.data(),
+        )
+    };
+    worker.notify.notify_one();
+
+    send_outgoing_packets(&socket, outgoing).await;
+
+    if requests.is_empty() {
+        return;
+    }
+
+    let listener_hash = velda_core::fnv1a_hash_32(listener_id.as_ref());
+    for req_event in requests {
+        let worker = worker.clone();
+        let runtime = runtime.clone();
+        tokio::spawn(async move {
+            let responder = Http3Responder::new(
+                req_event.handle,
+                req_event.stream_id,
+                worker.response_tx.clone(),
+            );
+            if req_event.is_early_data && !req_event.request.method.is_safe() {
+                global_ai_metrics().record_request(425);
+                let resp = L7Response::new(
+                    StatusCode::TOO_EARLY,
+                    Version::HTTP_3,
+                    build_json_headers(),
+                    Body::Bytes(Bytes::from_static(
+                        br#"{"error":{"message":"0-RTT early data rejected for non-idempotent AI request","type":"invalid_request_error","param":null,"code":"too_early"}}"#,
+                    )),
+                );
+                let _ = responder.send_response(resp).await;
+                return;
+            }
+            handle_ai_h3_request(
+                req_event.request,
+                responder,
+                listener_hash,
+                fallback_max_body,
+                runtime,
+            )
+            .await;
+        });
+    }
+}
+
+async fn handle_ai_h3_request(
+    req: L7Request,
+    responder: Http3Responder,
+    listener_hash: u32,
+    fallback_max_body: usize,
+    runtime: SharedRuntime,
+) {
+    let rt = runtime.load();
+    let ai_rt = rt.ai.clone();
+    let Some(listener) = ai_rt.listener(listener_hash).cloned() else {
+        return;
+    };
+    drop(rt);
+
+    let max_body_bytes = if listener.max_body_bytes == 0 {
+        fallback_max_body
+    } else {
+        listener.max_body_bytes
+    };
+    let now_unix = velda_core::clock::coarse_sec();
+    let method_bytes = req.method.as_str().as_bytes();
+    let raw_path = req
+        .uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or(req.uri.path());
+
+    let endpoint_kind = match match_openai_path(method_bytes, raw_path.as_bytes()) {
+        Ok(k) => k,
+        Err(err) => {
+            send_h3_openai_error(responder, err).await;
+            return;
+        }
+    };
+
+    let auth_tok = req
+        .headers
+        .get(&AUTHORIZATION)
+        .and_then(|v| extract_bearer(v.as_bytes()));
+    let key_idx = match auth_tok {
+        Some(tok) => match ai_rt.keys.authenticate(tok, now_unix) {
+            Ok(idx) => idx,
+            Err(err) => {
+                send_h3_openai_error(responder, err).await;
+                return;
+            }
+        },
+        None => {
+            send_h3_openai_error(responder, OpenAiErrorKind::Unauthorized).await;
+            return;
+        }
+    };
+
+    if endpoint_kind == AiEndpointKind::ListModels {
+        let mut body_buf = Vec::with_capacity(256);
+        build_models_list_json(&ai_rt, &listener, key_idx, &mut body_buf);
+        global_ai_metrics().record_request(200);
+        let resp = L7Response::new(
+            StatusCode::OK,
+            Version::HTTP_3,
+            build_json_headers(),
+            Body::Bytes(Bytes::from(body_buf)),
+        );
+        let _ = responder.send_response(resp).await;
+        return;
+    }
+
+    let body_bytes = req.body.to_bytes();
+    if body_bytes.len() > max_body_bytes {
+        send_h3_openai_error(responder, OpenAiErrorKind::PayloadTooLarge).await;
+        return;
+    }
+
+    let scan = match scan_openai_request(&body_bytes) {
+        Ok(s) => s,
+        Err(err) => {
+            send_h3_openai_error(responder, err).await;
+            return;
+        }
+    };
+    if scan.model.is_empty() {
+        send_h3_openai_error(responder, OpenAiErrorKind::MissingModel).await;
+        return;
+    }
+    if endpoint_kind.requires_streaming() && scan.stream != Some(true) {
+        send_h3_openai_error(responder, OpenAiErrorKind::StreamingRequired).await;
+        return;
+    }
+    if !ai_rt.keys.is_model_allowed(key_idx, scan.model) {
+        send_h3_openai_error(responder, OpenAiErrorKind::ModelNotAllowed).await;
+        return;
+    }
+
+    let upstream_idx = match listener.models.resolve_model(scan.model) {
+        Ok(u) => u,
+        Err(err) => {
+            send_h3_openai_error(responder, err).await;
+            return;
+        }
+    };
+    let Some(upstream) = listener.upstreams.get(upstream_idx as usize) else {
+        send_h3_openai_error(responder, OpenAiErrorKind::ModelUnavailable).await;
+        return;
+    };
+
+    let core_lane = velda_core::worker::current_core_lane();
+    if let Err(err) = listener.ledger.try_acquire_inflight(key_idx) {
+        global_ai_metrics().inc_quota_rejected();
+        send_h3_openai_error(responder, err).await;
+        return;
+    }
+    global_ai_metrics().inc_inflight();
+    let _key_guard = KeyInflightGuard {
+        ledger: &listener.ledger,
+        key_idx,
+    };
+
+    if let Err(err) = listener.ledger.check_quota(core_lane, key_idx, now_unix) {
+        if matches!(err, OpenAiErrorKind::QuotaStoreUnavailable) {
+            global_ai_metrics().inc_quota_store_fail_closed();
+        } else {
+            global_ai_metrics().inc_quota_rejected();
+        }
+        send_h3_openai_error(responder, err).await;
+        return;
+    }
+
+    let mut inject_buf = Vec::new();
+    let forward_body: &[u8] = if endpoint_kind.needs_stream_options_usage()
+        && ensure_include_usage(&body_bytes, &scan, &mut inject_buf)
+    {
+        &inject_buf
+    } else {
+        &body_bytes
+    };
+
+    let err_responder = responder.clone();
+    let res = if upstream.is_http2() {
+        forward_h3_to_h2(
+            responder,
+            upstream,
+            scan.prefix_hash,
+            raw_path.as_bytes(),
+            forward_body,
+            endpoint_kind,
+            &listener.ledger,
+            core_lane,
+            key_idx,
+            now_unix,
+        )
+        .await
+    } else {
+        forward_h3_to_h1(
+            responder,
+            upstream,
+            scan.prefix_hash,
+            raw_path.as_bytes(),
+            forward_body,
+            endpoint_kind,
+            &listener.ledger,
+            core_lane,
+            key_idx,
+            now_unix,
+        )
+        .await
+    };
+
+    if let Err(UpstreamForwardErr::BeforeHeaders(err)) = res {
+        if matches!(err, OpenAiErrorKind::ModelUnavailable) {
+            global_ai_metrics().inc_model_unavailable();
+        }
+        send_h3_openai_error(err_responder, err).await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_h3_to_h2(
+    responder: Http3Responder,
+    upstream: &AiUpstream,
+    prefix_hash: u64,
+    req_path: &[u8],
+    body: &[u8],
+    endpoint_kind: AiEndpointKind,
+    ledger: &AiQuotaLedger,
+    core_lane: usize,
+    key_idx: u32,
+    now_unix: u64,
+) -> Result<(), UpstreamForwardErr> {
+    let mut lease = upstream
+        .acquire_http2(prefix_hash)
+        .await
+        .map_err(UpstreamForwardErr::BeforeHeaders)?;
+
+    let start = Instant::now();
+    let (mut response, mut send_stream) = loop {
+        let (uri, headers) = build_h2_upstream_request(upstream, req_path, endpoint_kind)
+            .map_err(UpstreamForwardErr::BeforeHeaders)?;
+        let sent = lease
+            .client
+            .send_request(velda_core::HttpMethod::Post, uri, headers, body.is_empty())
+            .await;
+        let (resp_fut, mut send_stream) = match sent {
+            Ok(pair) => pair,
+            Err(_) if lease.is_reused => {
+                lease
+                    .reconnect_fresh()
+                    .await
+                    .map_err(UpstreamForwardErr::BeforeHeaders)?;
+                continue;
+            }
+            Err(_) => {
+                lease.mark_endpoint_unhealthy();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamBadGateway,
+                ));
+            }
+        };
+        if !body.is_empty()
+            && send_stream
+                .send_data(Bytes::copy_from_slice(body), true)
+                .is_err()
+        {
+            if lease.is_reused {
+                lease
+                    .reconnect_fresh()
+                    .await
+                    .map_err(UpstreamForwardErr::BeforeHeaders)?;
+                continue;
+            }
+            lease.mark_endpoint_unhealthy();
+            return Err(UpstreamForwardErr::BeforeHeaders(
+                OpenAiErrorKind::UpstreamBadGateway,
+            ));
+        }
+
+        match tokio::time::timeout(upstream.ttft_timeout, resp_fut).await {
+            Ok(Ok(resp)) => break (resp, send_stream),
+            Ok(Err(_)) if lease.is_reused => {
+                lease
+                    .reconnect_fresh()
+                    .await
+                    .map_err(UpstreamForwardErr::BeforeHeaders)?;
+                continue;
+            }
+            Ok(Err(_)) => {
+                lease.mark_endpoint_unhealthy();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamBadGateway,
+                ));
+            }
+            Err(_) => {
+                send_stream.send_reset(H2ErrorCode::CANCEL);
+                lease.mark_endpoint_unhealthy();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamTimeout,
+                ));
+            }
+        }
+    };
+
+    let ttft_ms = start.elapsed().as_millis() as u64;
+    let status = response.status.as_u16();
+    let sc = response.status;
+
+    if endpoint_kind == AiEndpointKind::Embeddings {
+        let mut plain_buf = Vec::with_capacity(4096);
+        while let Some(chunk) = response.body.recv_chunk().await.map_err(|_| {
+            lease.mark_goaway();
+            UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway)
+        })? {
+            if plain_buf.len().saturating_add(chunk.len()) > MAX_EMBEDDING_RESP_BYTES {
+                send_stream.send_reset(H2ErrorCode::CANCEL);
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamBadGateway,
+                ));
+            }
+            plain_buf.extend_from_slice(&chunk);
+        }
+
+        if status == 200 {
+            let Some(usage) = scan_usage(&plain_buf) else {
+                global_ai_metrics().inc_missing_usage();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamMissingUsage,
+                ));
+            };
+            global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
+            global_ai_metrics().observe_ttft_ms(ttft_ms);
+            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+        }
+
+        global_ai_metrics().record_request(status);
+        let resp = L7Response::new(
+            sc,
+            Version::HTTP_3,
+            build_json_headers(),
+            Body::Bytes(Bytes::from(plain_buf)),
+        );
+        responder
+            .send_response(resp)
+            .await
+            .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+        return Ok(());
+    }
+
+    global_ai_metrics().record_request(status);
+    if status == 200 {
+        global_ai_metrics().observe_ttft_ms(ttft_ms);
+    }
+
+    let mut sender = responder
+        .send_stream_response(sc, build_sse_headers(status))
+        .await
+        .map_err(|_| {
+            send_stream.send_reset(H2ErrorCode::CANCEL);
+            UpstreamForwardErr::MidStreamIo
+        })?;
+
+    let mut scanner = SseUsageScanner::new();
+    while let Some(chunk) = response.body.recv_chunk().await.map_err(|_| {
+        send_stream.send_reset(H2ErrorCode::CANCEL);
+        UpstreamForwardErr::MidStreamIo
+    })? {
+        scanner.feed(&chunk);
+        if sender.send_chunk(chunk).await.is_err() {
+            send_stream.send_reset(H2ErrorCode::CANCEL);
+            return Err(UpstreamForwardErr::MidStreamIo);
+        }
+    }
+    sender
+        .finish()
+        .await
+        .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+
+    if status == 200 {
+        if let Some(usage) = scanner.finish() {
+            global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
+            let total_ms = start.elapsed().as_millis() as u64;
+            if let Some(tpot) = total_ms
+                .saturating_sub(ttft_ms)
+                .checked_div(usage.output_tokens)
+            {
+                global_ai_metrics().observe_tpot_ms(tpot);
+            }
+            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+        } else {
+            global_ai_metrics().inc_missing_usage();
+            tracing::warn!(
+                upstream = %upstream.id,
+                "Upstream LLM H2 SSE stream completed without OpenAI usage object"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_h3_to_h1(
+    responder: Http3Responder,
+    upstream: &AiUpstream,
+    prefix_hash: u64,
+    req_path: &[u8],
+    body: &[u8],
+    endpoint_kind: AiEndpointKind,
+    ledger: &AiQuotaLedger,
+    core_lane: usize,
+    key_idx: u32,
+    now_unix: u64,
+) -> Result<(), UpstreamForwardErr> {
+    let mut lease = upstream
+        .acquire(prefix_hash)
+        .await
+        .map_err(UpstreamForwardErr::BeforeHeaders)?;
+
+    let start = Instant::now();
+    let mut hdr_buf = Vec::with_capacity(512);
+    hdr_buf.extend_from_slice(b"POST ");
+    if !upstream.base_path.is_empty() {
+        hdr_buf.extend_from_slice(upstream.base_path.as_bytes());
+    }
+    hdr_buf.extend_from_slice(req_path);
+    hdr_buf.extend_from_slice(b" HTTP/1.1\r\nHost: ");
+    hdr_buf.extend_from_slice(upstream.host_header.as_bytes());
+    hdr_buf.extend_from_slice(b"\r\nContent-Type: application/json\r\nAccept: ");
+    if endpoint_kind.requires_streaming() {
+        hdr_buf.extend_from_slice(b"text/event-stream");
+    } else {
+        hdr_buf.extend_from_slice(b"application/json");
+    }
+    if let Some(key) = upstream.provider_api_key() {
+        hdr_buf.extend_from_slice(b"\r\nAuthorization: Bearer ");
+        hdr_buf.extend_from_slice(key);
+    }
+    let mut ibuf = itoa::Buffer::new();
+    hdr_buf.extend_from_slice(b"\r\nContent-Length: ");
+    hdr_buf.extend_from_slice(ibuf.format(body.len()).as_bytes());
+    hdr_buf.extend_from_slice(b"\r\nConnection: keep-alive\r\n\r\n");
+
+    let mut resp_buf = Vec::with_capacity(8192);
+    let mut tmp = [0u8; 16384];
+    let header_end = loop {
+        resp_buf.clear();
+        let write_ok = {
+            let mut slices = [IoSlice::new(&hdr_buf), IoSlice::new(body)];
+            write_vectored_all(&mut *lease, &mut slices).await.is_ok()
+                && lease.flush().await.is_ok()
+        };
+        if !write_ok {
+            if lease.is_reused {
+                lease
+                    .reconnect_fresh()
+                    .await
+                    .map_err(UpstreamForwardErr::BeforeHeaders)?;
+                continue;
+            }
+            lease.mark_endpoint_unhealthy();
+            return Err(UpstreamForwardErr::BeforeHeaders(
+                OpenAiErrorKind::UpstreamBadGateway,
+            ));
+        }
+
+        let mut stale_eof = false;
+        let found_end = loop {
+            if let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break Some(pos + 4);
+            }
+            if resp_buf.len() > MAX_HEADER_BYTES {
+                lease.mark_closed();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamBadGateway,
+                ));
+            }
+            match tokio::time::timeout(upstream.ttft_timeout, lease.read(&mut tmp)).await {
+                Ok(Ok(0)) => {
+                    if lease.is_reused && resp_buf.is_empty() {
+                        stale_eof = true;
+                        break None;
+                    }
+                    lease.mark_endpoint_unhealthy();
+                    return Err(UpstreamForwardErr::BeforeHeaders(
+                        OpenAiErrorKind::UpstreamBadGateway,
+                    ));
+                }
+                Ok(Ok(n)) => resp_buf.extend_from_slice(&tmp[..n]),
+                Ok(Err(_)) => {
+                    if lease.is_reused && resp_buf.is_empty() {
+                        stale_eof = true;
+                        break None;
+                    }
+                    lease.mark_endpoint_unhealthy();
+                    return Err(UpstreamForwardErr::BeforeHeaders(
+                        OpenAiErrorKind::UpstreamBadGateway,
+                    ));
+                }
+                Err(_) => {
+                    lease.mark_endpoint_unhealthy();
+                    return Err(UpstreamForwardErr::BeforeHeaders(
+                        OpenAiErrorKind::UpstreamTimeout,
+                    ));
+                }
+            }
+        };
+        if stale_eof {
+            lease
+                .reconnect_fresh()
+                .await
+                .map_err(UpstreamForwardErr::BeforeHeaders)?;
+            continue;
+        }
+        break found_end.expect("header_end must be set");
+    };
+
+    let ttft_ms = start.elapsed().as_millis() as u64;
+    let head = &resp_buf[..header_end];
+    let status = parse_status_code(head).unwrap_or(502);
+    let sc = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let is_chunked = header_has_chunked(head);
+    let upstream_close = header_has_close(head);
+    let content_length = parse_content_length(head);
+    if upstream_close || (!is_chunked && content_length.is_none()) {
+        lease.mark_closed();
+    }
+
+    if endpoint_kind == AiEndpointKind::Embeddings {
+        let mut plain_buf = Vec::with_capacity(4096);
+        let initial = &resp_buf[header_end..];
+        if is_chunked {
+            let mut decoder = StreamChunkDecoder::new();
+            decoder.push(initial, &mut plain_buf);
+            while !decoder.done {
+                let n = lease.read(&mut tmp).await.map_err(|_| {
+                    lease.mark_closed();
+                    UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway)
+                })?;
+                if n == 0 {
+                    lease.mark_closed();
+                    break;
+                }
+                if plain_buf.len() + n > MAX_EMBEDDING_RESP_BYTES {
+                    lease.mark_closed();
+                    return Err(UpstreamForwardErr::BeforeHeaders(
+                        OpenAiErrorKind::UpstreamBadGateway,
+                    ));
+                }
+                decoder.push(&tmp[..n], &mut plain_buf);
+            }
+        } else {
+            plain_buf.extend_from_slice(initial);
+            let target = content_length.unwrap_or(MAX_EMBEDDING_RESP_BYTES);
+            while plain_buf.len() < target {
+                let n = lease.read(&mut tmp).await.map_err(|_| {
+                    lease.mark_closed();
+                    UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway)
+                })?;
+                if n == 0 {
+                    lease.mark_closed();
+                    break;
+                }
+                if plain_buf.len() + n > MAX_EMBEDDING_RESP_BYTES {
+                    lease.mark_closed();
+                    return Err(UpstreamForwardErr::BeforeHeaders(
+                        OpenAiErrorKind::UpstreamBadGateway,
+                    ));
+                }
+                plain_buf.extend_from_slice(&tmp[..n]);
+            }
+        }
+
+        if status == 200 {
+            let Some(usage) = scan_usage(&plain_buf) else {
+                global_ai_metrics().inc_missing_usage();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamMissingUsage,
+                ));
+            };
+            global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
+            global_ai_metrics().observe_ttft_ms(ttft_ms);
+            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+        }
+
+        global_ai_metrics().record_request(status);
+        let resp = L7Response::new(
+            sc,
+            Version::HTTP_3,
+            build_json_headers(),
+            Body::Bytes(Bytes::from(plain_buf)),
+        );
+        responder
+            .send_response(resp)
+            .await
+            .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+        return Ok(());
+    }
+
+    global_ai_metrics().record_request(status);
+    if status == 200 {
+        global_ai_metrics().observe_ttft_ms(ttft_ms);
+    }
+
+    let mut sender = responder
+        .send_stream_response(sc, build_sse_headers(status))
+        .await
+        .map_err(|_| {
+            lease.mark_closed();
+            UpstreamForwardErr::MidStreamIo
+        })?;
+
+    let mut scanner = SseUsageScanner::new();
+    let initial = &resp_buf[header_end..];
+    let mut plain_buf = Vec::with_capacity(4096);
+
+    if is_chunked {
+        let mut decoder = StreamChunkDecoder::new();
+        decoder.push(initial, &mut plain_buf);
+        if !plain_buf.is_empty() {
+            scanner.feed(&plain_buf);
+            if sender
+                .send_chunk(Bytes::copy_from_slice(&plain_buf))
+                .await
+                .is_err()
+            {
+                lease.mark_closed();
+                return Err(UpstreamForwardErr::MidStreamIo);
+            }
+            plain_buf.clear();
+        }
+        while !decoder.done {
+            let n = match lease.read(&mut tmp).await {
+                Ok(0) => {
+                    lease.mark_closed();
+                    break;
+                }
+                Ok(n) => n,
+                Err(_) => {
+                    lease.mark_closed();
+                    return Err(UpstreamForwardErr::MidStreamIo);
+                }
+            };
+            decoder.push(&tmp[..n], &mut plain_buf);
+            if !plain_buf.is_empty() {
+                scanner.feed(&plain_buf);
+                if sender
+                    .send_chunk(Bytes::copy_from_slice(&plain_buf))
+                    .await
+                    .is_err()
+                {
+                    lease.mark_closed();
+                    return Err(UpstreamForwardErr::MidStreamIo);
+                }
+                plain_buf.clear();
+            }
+        }
+    } else {
+        let mut rem = content_length.unwrap_or(usize::MAX);
+        if !initial.is_empty() {
+            let take = initial.len().min(rem);
+            scanner.feed(&initial[..take]);
+            rem = rem.saturating_sub(take);
+            if sender
+                .send_chunk(Bytes::copy_from_slice(&initial[..take]))
+                .await
+                .is_err()
+            {
+                lease.mark_closed();
+                return Err(UpstreamForwardErr::MidStreamIo);
+            }
+        }
+        while rem > 0 {
+            let to_read = tmp.len().min(rem);
+            let n = match lease.read(&mut tmp[..to_read]).await {
+                Ok(0) => {
+                    lease.mark_closed();
+                    break;
+                }
+                Ok(n) => n,
+                Err(_) => {
+                    lease.mark_closed();
+                    return Err(UpstreamForwardErr::MidStreamIo);
+                }
+            };
+            scanner.feed(&tmp[..n]);
+            rem = rem.saturating_sub(n);
+            if sender
+                .send_chunk(Bytes::copy_from_slice(&tmp[..n]))
+                .await
+                .is_err()
+            {
+                lease.mark_closed();
+                return Err(UpstreamForwardErr::MidStreamIo);
+            }
+        }
+    }
+
+    sender
+        .finish()
+        .await
+        .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+
+    if status == 200 {
+        if let Some(usage) = scanner.finish() {
+            global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
+            let total_ms = start.elapsed().as_millis() as u64;
+            if let Some(tpot) = total_ms
+                .saturating_sub(ttft_ms)
+                .checked_div(usage.output_tokens)
+            {
+                global_ai_metrics().observe_tpot_ms(tpot);
+            }
+            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+        } else {
+            global_ai_metrics().inc_missing_usage();
+            tracing::warn!(
+                upstream = %upstream.id,
+                "Upstream LLM SSE stream completed without OpenAI usage object"
+            );
+        }
+    }
+
+    Ok(())
+}

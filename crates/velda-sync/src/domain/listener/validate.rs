@@ -434,11 +434,20 @@ pub fn validate_listeners_with_lkg(
                 }
             }
             "ai" => {
-                if listener.transport.protocol != "tcp" {
+                if !matches!(listener.transport.protocol.as_str(), "tcp" | "udp") {
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
                         reason: format!(
-                            "Listener '{}' has protocol 'ai' which requires transport 'tcp'",
+                            "Listener '{}' has protocol 'ai' which requires transport 'tcp' or 'udp'",
+                            listener.id
+                        ),
+                    });
+                }
+                if listener.transport.protocol == "udp" && !listener.tls.enabled {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "Listener '{}' has udp/ai (HTTP/3 QUIC) which requires tls.enabled = true",
                             listener.id
                         ),
                     });

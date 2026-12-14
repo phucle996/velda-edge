@@ -1,7 +1,7 @@
 use std::io::IoSlice;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use velda_ai::auth::extract_bearer;
 use velda_ai::error::OpenAiErrorKind;
@@ -11,205 +11,17 @@ use velda_ai::scanner::{
     AiEndpointKind, SseUsageScanner, ensure_include_usage, match_openai_path, scan_openai_request,
     scan_usage,
 };
-use velda_sock::Connection;
+use velda_http2::proto::frame::H2ErrorCode;
 
+use super::{
+    KeyInflightGuard, MAX_EMBEDDING_RESP_BYTES, MAX_HEADER_BYTES, SCRATCH_IDLE_CAP,
+    SCRATCH_SHRINK_THRESHOLD, StreamChunkDecoder, UpstreamForwardErr, build_h2_upstream_request,
+    build_models_list_json, header_has_chunked, header_has_close, parse_content_length,
+    parse_status_code, reason_phrase, shrink_scratch, write_vectored_all,
+};
 use crate::runtime::SharedRuntime;
 use crate::runtime::ai::{AiGatewayRuntime, AiListenerRuntime};
 use crate::upstream::ai::AiUpstream;
-
-const MAX_HEADER_BYTES: usize = 64 * 1024;
-const MAX_EMBEDDING_RESP_BYTES: usize = 16 * 1024 * 1024;
-const SCRATCH_SHRINK_THRESHOLD: usize = 64 * 1024;
-const SCRATCH_IDLE_CAP: usize = 8 * 1024;
-
-struct KeyInflightGuard<'a> {
-    ledger: &'a AiQuotaLedger,
-    key_idx: u32,
-}
-
-impl Drop for KeyInflightGuard<'_> {
-    fn drop(&mut self) {
-        self.ledger.release_inflight(self.key_idx);
-        global_ai_metrics().dec_inflight();
-    }
-}
-
-#[inline(always)]
-fn shrink_scratch(buf: &mut Vec<u8>) {
-    buf.clear();
-    if buf.capacity() > SCRATCH_SHRINK_THRESHOLD {
-        buf.shrink_to(SCRATCH_IDLE_CAP);
-    }
-}
-
-async fn write_vectored_all<W: AsyncWrite + Unpin>(
-    writer: &mut W,
-    mut bufs: &mut [IoSlice<'_>],
-) -> std::io::Result<()> {
-    while !bufs.is_empty() {
-        while !bufs.is_empty() && bufs[0].is_empty() {
-            bufs = &mut bufs[1..];
-        }
-        if bufs.is_empty() {
-            break;
-        }
-        let n = writer.write_vectored(bufs).await?;
-        if n == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WriteZero,
-                "write_vectored returned 0",
-            ));
-        }
-        let mut advance = n;
-        while !bufs.is_empty() && advance > 0 {
-            let len = bufs[0].len();
-            if advance >= len {
-                advance -= len;
-                bufs = &mut bufs[1..];
-            } else {
-                bufs[0].advance(advance);
-                advance = 0;
-            }
-        }
-    }
-    Ok(())
-}
-
-pub async fn handle_ai_tcp(
-    connection: Connection,
-    listener_id: Arc<str>,
-    tls_enabled: bool,
-    max_body_bytes: usize,
-    idle_timeout: Duration,
-    shared_runtime: SharedRuntime,
-) {
-    let listener_hash = velda_core::fnv1a_hash_32(listener_id.as_ref());
-
-    if tls_enabled {
-        let rt = shared_runtime.load();
-        let Some(tls_server) = rt.tls_server.as_ref() else {
-            tracing::error!(
-                listener = %listener_id,
-                "TLS enabled on AI listener, but no TLS server engine is compiled"
-            );
-            return;
-        };
-        let accepted = match tls_server.accept(connection).await {
-            Ok(a) => a,
-            Err(e) => {
-                tracing::debug!(listener = %listener_id, error = %e, "AI listener TLS handshake failed");
-                return;
-            }
-        };
-        drop(rt);
-        serve_ai_http1(
-            accepted.stream,
-            listener_hash,
-            max_body_bytes,
-            idle_timeout,
-            shared_runtime,
-        )
-        .await;
-    } else {
-        serve_ai_http1(
-            connection.stream,
-            listener_hash,
-            max_body_bytes,
-            idle_timeout,
-            shared_runtime,
-        )
-        .await;
-    }
-}
-
-async fn write_openai_error<S: AsyncWrite + Unpin>(
-    stream: &mut S,
-    hdr_buf: &mut Vec<u8>,
-    err: OpenAiErrorKind,
-    keep_alive: bool,
-) -> std::io::Result<()> {
-    let status = err.status_code();
-    global_ai_metrics().record_request(status);
-    let body = err.body_json();
-    let conn = if keep_alive { "keep-alive" } else { "close" };
-    hdr_buf.clear();
-    let mut ibuf = itoa::Buffer::new();
-    hdr_buf.extend_from_slice(b"HTTP/1.1 ");
-    hdr_buf.extend_from_slice(ibuf.format(status).as_bytes());
-    hdr_buf.extend_from_slice(b" ");
-    hdr_buf.extend_from_slice(reason_phrase(status));
-    hdr_buf.extend_from_slice(b"\r\nContent-Type: application/json\r\nContent-Length: ");
-    hdr_buf.extend_from_slice(ibuf.format(body.len()).as_bytes());
-    hdr_buf.extend_from_slice(b"\r\nConnection: ");
-    hdr_buf.extend_from_slice(conn.as_bytes());
-    hdr_buf.extend_from_slice(b"\r\n\r\n");
-    let mut slices = [IoSlice::new(hdr_buf), IoSlice::new(body)];
-    write_vectored_all(stream, &mut slices).await?;
-    stream.flush().await
-}
-
-#[inline(always)]
-const fn reason_phrase(status: u16) -> &'static [u8] {
-    match status {
-        200 => b"OK",
-        400 => b"Bad Request",
-        401 => b"Unauthorized",
-        403 => b"Forbidden",
-        404 => b"Not Found",
-        405 => b"Method Not Allowed",
-        413 => b"Payload Too Large",
-        429 => b"Too Many Requests",
-        502 => b"Bad Gateway",
-        503 => b"Service Unavailable",
-        504 => b"Gateway Timeout",
-        _ => b"Error",
-    }
-}
-
-async fn write_models_list<S: AsyncWrite + Unpin>(
-    stream: &mut S,
-    hdr_buf: &mut Vec<u8>,
-    body_buf: &mut Vec<u8>,
-    ai_rt: &AiGatewayRuntime,
-    listener: &AiListenerRuntime,
-    key_idx: u32,
-    keep_alive: bool,
-) -> std::io::Result<()> {
-    body_buf.clear();
-    body_buf.extend_from_slice(b"{\"object\":\"list\",\"data\":[");
-    let mut first = true;
-    for (model_bytes, _) in listener.models.mappings() {
-        if !ai_rt.keys.is_model_allowed(key_idx, model_bytes) {
-            continue;
-        }
-        if !first {
-            body_buf.push(b',');
-        }
-        first = false;
-        body_buf.extend_from_slice(b"{\"id\":\"");
-        body_buf.extend_from_slice(model_bytes);
-        body_buf.extend_from_slice(
-            b"\",\"object\":\"model\",\"created\":0,\"owned_by\":\"velda-edge\"}",
-        );
-    }
-    body_buf.extend_from_slice(b"]}");
-
-    global_ai_metrics().record_request(200);
-    hdr_buf.clear();
-    let mut ibuf = itoa::Buffer::new();
-    hdr_buf.extend_from_slice(
-        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ",
-    );
-    hdr_buf.extend_from_slice(ibuf.format(body_buf.len()).as_bytes());
-    hdr_buf.extend_from_slice(if keep_alive {
-        b"\r\nConnection: keep-alive\r\n\r\n"
-    } else {
-        b"\r\nConnection: close\r\n\r\n"
-    });
-    let mut slices = [IoSlice::new(hdr_buf), IoSlice::new(body_buf)];
-    write_vectored_all(stream, &mut slices).await?;
-    stream.flush().await
-}
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -240,6 +52,59 @@ const _: () = {
     assert!(std::mem::size_of::<Span>() == 8);
     assert!(std::mem::size_of::<ParsedHttpHead>() <= 64);
 };
+
+async fn write_openai_error<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    hdr_buf: &mut Vec<u8>,
+    err: OpenAiErrorKind,
+    keep_alive: bool,
+) -> std::io::Result<()> {
+    let status = err.status_code();
+    global_ai_metrics().record_request(status);
+    let body = err.body_json();
+    let conn = if keep_alive { "keep-alive" } else { "close" };
+    hdr_buf.clear();
+    let mut ibuf = itoa::Buffer::new();
+    hdr_buf.extend_from_slice(b"HTTP/1.1 ");
+    hdr_buf.extend_from_slice(ibuf.format(status).as_bytes());
+    hdr_buf.extend_from_slice(b" ");
+    hdr_buf.extend_from_slice(reason_phrase(status));
+    hdr_buf.extend_from_slice(b"\r\nContent-Type: application/json\r\nContent-Length: ");
+    hdr_buf.extend_from_slice(ibuf.format(body.len()).as_bytes());
+    hdr_buf.extend_from_slice(b"\r\nConnection: ");
+    hdr_buf.extend_from_slice(conn.as_bytes());
+    hdr_buf.extend_from_slice(b"\r\n\r\n");
+    let mut slices = [IoSlice::new(hdr_buf), IoSlice::new(body)];
+    write_vectored_all(stream, &mut slices).await?;
+    stream.flush().await
+}
+
+async fn write_models_list<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    hdr_buf: &mut Vec<u8>,
+    body_buf: &mut Vec<u8>,
+    ai_rt: &AiGatewayRuntime,
+    listener: &AiListenerRuntime,
+    key_idx: u32,
+    keep_alive: bool,
+) -> std::io::Result<()> {
+    build_models_list_json(ai_rt, listener, key_idx, body_buf);
+    global_ai_metrics().record_request(200);
+    hdr_buf.clear();
+    let mut ibuf = itoa::Buffer::new();
+    hdr_buf.extend_from_slice(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ",
+    );
+    hdr_buf.extend_from_slice(ibuf.format(body_buf.len()).as_bytes());
+    hdr_buf.extend_from_slice(if keep_alive {
+        b"\r\nConnection: keep-alive\r\n\r\n"
+    } else {
+        b"\r\nConnection: close\r\n\r\n"
+    });
+    let mut slices = [IoSlice::new(hdr_buf), IoSlice::new(body_buf)];
+    write_vectored_all(stream, &mut slices).await?;
+    stream.flush().await
+}
 
 async fn read_http_head<S: AsyncRead + Unpin>(
     stream: &mut S,
@@ -351,13 +216,13 @@ async fn read_http_head<S: AsyncRead + Unpin>(
     }
 
     Ok(Some(ParsedHttpHead {
+        content_length,
+        header_end,
+        auth,
         method,
         path,
-        auth,
-        content_length,
         chunked,
         keep_alive,
-        header_end,
     }))
 }
 
@@ -371,9 +236,9 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
 ) -> Result<(), OpenAiErrorKind> {
     out.clear();
     if chunked {
-        let mut tmp = [0u8; 4096];
+        let mut tmp = [0u8; 8192];
         loop {
-            let line_end = loop {
+            let nl = loop {
                 if let Some(pos) = read_buf.windows(2).position(|w| w == b"\r\n") {
                     break pos;
                 }
@@ -385,17 +250,19 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
                     return Err(OpenAiErrorKind::InvalidJson);
                 }
                 read_buf.extend_from_slice(&tmp[..n]);
+                if read_buf.len() > MAX_HEADER_BYTES {
+                    return Err(OpenAiErrorKind::PayloadTooLarge);
+                }
             };
-            let size_hex = std::str::from_utf8(&read_buf[..line_end])
+            let line = std::str::from_utf8(&read_buf[..nl])
                 .map_err(|_| OpenAiErrorKind::InvalidJson)?
                 .split(';')
                 .next()
                 .unwrap_or("")
                 .trim();
-            let chunk_len =
-                usize::from_str_radix(size_hex, 16).map_err(|_| OpenAiErrorKind::InvalidJson)?;
-            read_buf.drain(..line_end + 2);
-            if chunk_len == 0 {
+            let size = usize::from_str_radix(line, 16).map_err(|_| OpenAiErrorKind::InvalidJson)?;
+            read_buf.drain(..nl + 2);
+            if size == 0 {
                 while read_buf.len() < 2 {
                     let n = stream
                         .read(&mut tmp)
@@ -406,16 +273,15 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
                     }
                     read_buf.extend_from_slice(&tmp[..n]);
                 }
-                if read_buf.len() >= 2 {
+                if read_buf.starts_with(b"\r\n") {
                     read_buf.drain(..2);
                 }
                 return Ok(());
             }
-            if out.len().saturating_add(chunk_len) > max_body_bytes {
+            if out.len().saturating_add(size) > max_body_bytes {
                 return Err(OpenAiErrorKind::PayloadTooLarge);
             }
-            let need = chunk_len + 2;
-            while read_buf.len() < need {
+            while read_buf.len() < size + 2 {
                 let n = stream
                     .read(&mut tmp)
                     .await
@@ -425,8 +291,8 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
                 }
                 read_buf.extend_from_slice(&tmp[..n]);
             }
-            out.extend_from_slice(&read_buf[..chunk_len]);
-            read_buf.drain(..need);
+            out.extend_from_slice(&read_buf[..size]);
+            read_buf.drain(..size + 2);
         }
     }
 
@@ -437,11 +303,11 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
     if cl == 0 {
         return Ok(());
     }
-    let take_now = cl.min(read_buf.len());
     out.reserve(cl);
-    if take_now > 0 {
-        out.extend_from_slice(&read_buf[..take_now]);
-        read_buf.drain(..take_now);
+    let take_from_buf = read_buf.len().min(cl);
+    if take_from_buf > 0 {
+        out.extend_from_slice(&read_buf[..take_from_buf]);
+        read_buf.drain(..take_from_buf);
     }
     while out.len() < cl {
         let rem = (cl - out.len()) as u64;
@@ -457,43 +323,41 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
     Ok(())
 }
 
-async fn serve_ai_http1<S>(
+pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     listener_hash: u32,
-    default_max_body: usize,
-    default_idle: Duration,
+    fallback_max_body: usize,
+    fallback_idle_timeout: Duration,
     shared_runtime: SharedRuntime,
-) where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let mut read_buf = Vec::with_capacity(SCRATCH_IDLE_CAP);
+) {
+    let mut read_buf = Vec::with_capacity(8192);
     let mut body_buf = Vec::with_capacity(4096);
     let mut inject_buf = Vec::with_capacity(4096);
-    let mut hdr_buf = Vec::with_capacity(512);
-    let mut resp_buf = Vec::with_capacity(4096);
+    let mut hdr_buf = Vec::with_capacity(1024);
+    let mut resp_buf = Vec::with_capacity(8192);
     let mut plain_buf = Vec::with_capacity(8192);
-    let mut path_buf = [0u8; 256];
 
     loop {
         let rt = shared_runtime.load();
-        let ai_rt = Arc::clone(&rt.ai);
+        let ai_rt = rt.ai.clone();
         let Some(listener) = ai_rt.listener(listener_hash).cloned() else {
-            let _ = write_openai_error(
-                &mut stream,
-                &mut hdr_buf,
-                OpenAiErrorKind::ModelUnavailable,
-                false,
-            )
-            .await;
             return;
         };
         drop(rt);
 
-        let idle_timeout = listener.idle_timeout.max(default_idle);
-        let max_body = listener.max_body_bytes.min(default_max_body).max(1024);
+        let idle_timeout = if listener.idle_timeout.is_zero() {
+            fallback_idle_timeout
+        } else {
+            listener.idle_timeout
+        };
+        let max_body = if listener.max_body_bytes == 0 {
+            fallback_max_body
+        } else {
+            listener.max_body_bytes
+        };
 
         let req = match read_http_head(&mut stream, &mut read_buf, idle_timeout).await {
-            Ok(Some(v)) => v,
+            Ok(Some(r)) => r,
             Ok(None) => return,
             Err(err) => {
                 let _ = write_openai_error(&mut stream, &mut hdr_buf, err, false).await;
@@ -502,36 +366,25 @@ async fn serve_ai_http1<S>(
         };
 
         let keep_alive = req.keep_alive;
-        let path_slice = req.path.slice(&read_buf);
-        let path_len = path_slice.len().min(path_buf.len());
-        path_buf[..path_len].copy_from_slice(&path_slice[..path_len]);
-
-        let endpoint_kind_res = match_openai_path(req.method.slice(&read_buf), path_slice);
         let now_unix = velda_core::clock::coarse_sec();
+
+        let endpoint_res =
+            match_openai_path(req.method.slice(&read_buf), req.path.slice(&read_buf));
         let auth_res = match req.auth.and_then(|s| extract_bearer(s.slice(&read_buf))) {
-            Some(token) => ai_rt.keys.authenticate(token, now_unix),
+            Some(tok) => ai_rt.keys.authenticate(tok, now_unix),
             None => Err(OpenAiErrorKind::Unauthorized),
         };
+        let path_slice = req.path.slice(&read_buf);
+        let path_len = path_slice.len().min(256);
+        let mut path_buf = [0u8; 256];
+        path_buf[..path_len].copy_from_slice(&path_slice[..path_len]);
         read_buf.drain(..req.header_end);
 
-        let endpoint_kind = match endpoint_kind_res {
+        let endpoint_kind = match endpoint_res {
             Ok(k) => k,
             Err(err) => {
-                let _ = read_bounded_body(
-                    &mut stream,
-                    &mut read_buf,
-                    req.chunked,
-                    req.content_length,
-                    max_body,
-                    &mut body_buf,
-                )
-                .await;
-                let _ = write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive).await;
-                if !keep_alive {
-                    return;
-                }
-                shrink_scratch(&mut body_buf);
-                continue;
+                let _ = write_openai_error(&mut stream, &mut hdr_buf, err, false).await;
+                return;
             }
         };
 
@@ -713,24 +566,44 @@ async fn serve_ai_http1<S>(
             &body_buf
         };
 
-        let upstream_res = forward_to_llm(
-            &mut stream,
-            &mut read_buf,
-            upstream,
-            scan.prefix_hash,
-            &path_buf[..path_len],
-            forward_body,
-            endpoint_kind,
-            keep_alive,
-            &listener.ledger,
-            core_lane,
-            key_idx,
-            now_unix,
-            &mut hdr_buf,
-            &mut resp_buf,
-            &mut plain_buf,
-        )
-        .await;
+        let upstream_res = if upstream.is_http2() {
+            forward_to_llm_h2(
+                &mut stream,
+                &mut read_buf,
+                upstream,
+                scan.prefix_hash,
+                &path_buf[..path_len],
+                forward_body,
+                endpoint_kind,
+                keep_alive,
+                &listener.ledger,
+                core_lane,
+                key_idx,
+                now_unix,
+                &mut hdr_buf,
+                &mut plain_buf,
+            )
+            .await
+        } else {
+            forward_to_llm_h1(
+                &mut stream,
+                &mut read_buf,
+                upstream,
+                scan.prefix_hash,
+                &path_buf[..path_len],
+                forward_body,
+                endpoint_kind,
+                keep_alive,
+                &listener.ledger,
+                core_lane,
+                key_idx,
+                now_unix,
+                &mut hdr_buf,
+                &mut resp_buf,
+                &mut plain_buf,
+            )
+            .await
+        };
 
         shrink_scratch(&mut body_buf);
         shrink_scratch(&mut inject_buf);
@@ -763,11 +636,6 @@ async fn serve_ai_http1<S>(
     }
 }
 
-enum UpstreamForwardErr {
-    BeforeHeaders(OpenAiErrorKind),
-    MidStreamIo,
-}
-
 async fn wait_downstream_eof<D: AsyncRead + Unpin>(downstream: &mut D, read_buf: &mut Vec<u8>) {
     let mut peek = [0u8; 64];
     loop {
@@ -783,7 +651,253 @@ async fn wait_downstream_eof<D: AsyncRead + Unpin>(downstream: &mut D, read_buf:
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn forward_to_llm<S: AsyncRead + AsyncWrite + Unpin>(
+async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
+    downstream: &mut S,
+    downstream_read_buf: &mut Vec<u8>,
+    upstream: &AiUpstream,
+    prefix_hash: u64,
+    req_path: &[u8],
+    body: &[u8],
+    endpoint_kind: AiEndpointKind,
+    keep_alive: bool,
+    ledger: &AiQuotaLedger,
+    core_lane: usize,
+    key_idx: u32,
+    now_unix: u64,
+    hdr_buf: &mut Vec<u8>,
+    plain_buf: &mut Vec<u8>,
+) -> Result<bool, UpstreamForwardErr> {
+    let mut lease = upstream
+        .acquire_http2(prefix_hash)
+        .await
+        .map_err(UpstreamForwardErr::BeforeHeaders)?;
+
+    let start = Instant::now();
+    let (mut response, mut send_stream) = loop {
+        let (uri, headers) = build_h2_upstream_request(upstream, req_path, endpoint_kind)
+            .map_err(UpstreamForwardErr::BeforeHeaders)?;
+        let sent = lease
+            .client
+            .send_request(velda_core::HttpMethod::Post, uri, headers, body.is_empty())
+            .await;
+        let (resp_fut, mut send_stream) = match sent {
+            Ok(pair) => pair,
+            Err(_) if lease.is_reused => {
+                lease
+                    .reconnect_fresh()
+                    .await
+                    .map_err(UpstreamForwardErr::BeforeHeaders)?;
+                continue;
+            }
+            Err(_) => {
+                lease.mark_endpoint_unhealthy();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamBadGateway,
+                ));
+            }
+        };
+        if !body.is_empty()
+            && send_stream
+                .send_data(Bytes::copy_from_slice(body), true)
+                .is_err()
+        {
+            if lease.is_reused {
+                lease
+                    .reconnect_fresh()
+                    .await
+                    .map_err(UpstreamForwardErr::BeforeHeaders)?;
+                continue;
+            }
+            lease.mark_endpoint_unhealthy();
+            return Err(UpstreamForwardErr::BeforeHeaders(
+                OpenAiErrorKind::UpstreamBadGateway,
+            ));
+        }
+
+        let wait_res = tokio::select! {
+            biased;
+            res = tokio::time::timeout(upstream.ttft_timeout, resp_fut) => res,
+            _ = wait_downstream_eof(downstream, downstream_read_buf) => {
+                send_stream.send_reset(H2ErrorCode::CANCEL);
+                return Err(UpstreamForwardErr::MidStreamIo);
+            }
+        };
+        match wait_res {
+            Ok(Ok(resp)) => break (resp, send_stream),
+            Ok(Err(_)) if lease.is_reused => {
+                lease
+                    .reconnect_fresh()
+                    .await
+                    .map_err(UpstreamForwardErr::BeforeHeaders)?;
+                continue;
+            }
+            Ok(Err(_)) => {
+                lease.mark_endpoint_unhealthy();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamBadGateway,
+                ));
+            }
+            Err(_) => {
+                send_stream.send_reset(H2ErrorCode::CANCEL);
+                lease.mark_endpoint_unhealthy();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamTimeout,
+                ));
+            }
+        }
+    };
+
+    let ttft_ms = start.elapsed().as_millis() as u64;
+    let status = response.status.as_u16();
+    let mut ibuf = itoa::Buffer::new();
+
+    if endpoint_kind == AiEndpointKind::Embeddings {
+        plain_buf.clear();
+        while let Some(chunk) = response.body.recv_chunk().await.map_err(|_| {
+            lease.mark_goaway();
+            UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway)
+        })? {
+            if plain_buf.len().saturating_add(chunk.len()) > MAX_EMBEDDING_RESP_BYTES {
+                send_stream.send_reset(H2ErrorCode::CANCEL);
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamBadGateway,
+                ));
+            }
+            plain_buf.extend_from_slice(&chunk);
+        }
+
+        if status == 200 {
+            let Some(usage) = scan_usage(plain_buf) else {
+                global_ai_metrics().inc_missing_usage();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamMissingUsage,
+                ));
+            };
+            global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
+            global_ai_metrics().observe_ttft_ms(ttft_ms);
+            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+        }
+
+        global_ai_metrics().record_request(status);
+        hdr_buf.clear();
+        hdr_buf.extend_from_slice(b"HTTP/1.1 ");
+        hdr_buf.extend_from_slice(ibuf.format(status).as_bytes());
+        hdr_buf.extend_from_slice(b" ");
+        hdr_buf.extend_from_slice(reason_phrase(status));
+        hdr_buf.extend_from_slice(b"\r\nContent-Type: application/json\r\nContent-Length: ");
+        hdr_buf.extend_from_slice(ibuf.format(plain_buf.len()).as_bytes());
+        hdr_buf.extend_from_slice(if keep_alive {
+            b"\r\nConnection: keep-alive\r\n\r\n"
+        } else {
+            b"\r\nConnection: close\r\n\r\n"
+        });
+        let mut slices = [IoSlice::new(hdr_buf), IoSlice::new(plain_buf)];
+        write_vectored_all(downstream, &mut slices)
+            .await
+            .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+        downstream
+            .flush()
+            .await
+            .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+        return Ok(keep_alive);
+    }
+
+    global_ai_metrics().record_request(status);
+    if status == 200 {
+        global_ai_metrics().observe_ttft_ms(ttft_ms);
+    }
+
+    hdr_buf.clear();
+    hdr_buf.extend_from_slice(b"HTTP/1.1 ");
+    hdr_buf.extend_from_slice(ibuf.format(status).as_bytes());
+    hdr_buf.extend_from_slice(b" ");
+    hdr_buf.extend_from_slice(reason_phrase(status));
+    if status == 200 {
+        hdr_buf.extend_from_slice(
+            b"\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: ",
+        );
+    } else {
+        hdr_buf.extend_from_slice(
+            b"\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: ",
+        );
+    }
+    hdr_buf.extend_from_slice(if keep_alive {
+        b"keep-alive\r\n\r\n"
+    } else {
+        b"close\r\n\r\n"
+    });
+
+    let mut scanner = SseUsageScanner::new();
+    let mut head_sent = false;
+    loop {
+        let next = tokio::select! {
+            biased;
+            res = response.body.recv_chunk() => res,
+            _ = wait_downstream_eof(downstream, downstream_read_buf) => {
+                send_stream.send_reset(H2ErrorCode::CANCEL);
+                return Err(UpstreamForwardErr::MidStreamIo);
+            }
+        };
+        match next {
+            Ok(Some(chunk)) => {
+                scanner.feed(&chunk);
+                let pref = if !head_sent {
+                    head_sent = true;
+                    Some(hdr_buf.as_slice())
+                } else {
+                    None
+                };
+                if write_http_chunk_ex(downstream, pref, &chunk, false)
+                    .await
+                    .is_err()
+                {
+                    send_stream.send_reset(H2ErrorCode::CANCEL);
+                    return Err(UpstreamForwardErr::MidStreamIo);
+                }
+            }
+            Ok(None) => {
+                let pref = if !head_sent {
+                    Some(hdr_buf.as_slice())
+                } else {
+                    None
+                };
+                write_http_chunk_ex(downstream, pref, b"", true)
+                    .await
+                    .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+                break;
+            }
+            Err(_) => {
+                send_stream.send_reset(H2ErrorCode::CANCEL);
+                return Err(UpstreamForwardErr::MidStreamIo);
+            }
+        }
+    }
+
+    if status == 200 {
+        if let Some(usage) = scanner.finish() {
+            global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
+            let total_ms = start.elapsed().as_millis() as u64;
+            if let Some(tpot) = total_ms
+                .saturating_sub(ttft_ms)
+                .checked_div(usage.output_tokens)
+            {
+                global_ai_metrics().observe_tpot_ms(tpot);
+            }
+            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+        } else {
+            global_ai_metrics().inc_missing_usage();
+            tracing::warn!(
+                upstream = %upstream.id,
+                "Upstream LLM H2 SSE stream completed without OpenAI usage object"
+            );
+        }
+    }
+
+    Ok(keep_alive)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
     downstream: &mut S,
     downstream_read_buf: &mut Vec<u8>,
     upstream: &AiUpstream,
@@ -1053,6 +1167,7 @@ async fn forward_to_llm<S: AsyncRead + AsyncWrite + Unpin>(
             lease.mark_closed();
             return Err(UpstreamForwardErr::MidStreamIo);
         }
+
         while !decoder.done {
             let n = tokio::select! {
                 biased;
@@ -1212,148 +1327,4 @@ async fn write_http_chunk_ex<D: AsyncWrite + Unpin>(
     ];
     write_vectored_all(downstream, &mut slices).await?;
     downstream.flush().await
-}
-
-fn parse_status_code(head: &[u8]) -> Option<u16> {
-    let line = head.split(|&b| b == b'\n').next()?;
-    let mut parts = line.split(|&b| b == b' ');
-    let _ver = parts.next()?;
-    let code = parts.next()?;
-    std::str::from_utf8(code).ok()?.trim().parse::<u16>().ok()
-}
-
-fn header_has_chunked(head: &[u8]) -> bool {
-    for raw in head.split(|&b| b == b'\n').skip(1) {
-        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
-        let Some(colon) = line.iter().position(|&b| b == b':') else {
-            continue;
-        };
-        if line[..colon].eq_ignore_ascii_case(b"transfer-encoding")
-            && line[colon + 1..]
-                .windows(7)
-                .any(|w| w.eq_ignore_ascii_case(b"chunked"))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn header_has_close(head: &[u8]) -> bool {
-    for raw in head.split(|&b| b == b'\n').skip(1) {
-        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
-        let Some(colon) = line.iter().position(|&b| b == b':') else {
-            continue;
-        };
-        if line[..colon].eq_ignore_ascii_case(b"connection")
-            && line[colon + 1..]
-                .windows(5)
-                .any(|w| w.eq_ignore_ascii_case(b"close"))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn parse_content_length(head: &[u8]) -> Option<usize> {
-    for raw in head.split(|&b| b == b'\n').skip(1) {
-        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
-        let Some(colon) = line.iter().position(|&b| b == b':') else {
-            continue;
-        };
-        if line[..colon].eq_ignore_ascii_case(b"content-length") {
-            return std::str::from_utf8(&line[colon + 1..])
-                .ok()?
-                .trim()
-                .parse::<usize>()
-                .ok();
-        }
-    }
-    None
-}
-
-enum ChunkState {
-    SizeLine,
-    Data(usize),
-    DataCrLf(usize),
-    Trailer,
-}
-
-struct StreamChunkDecoder {
-    state: ChunkState,
-    line_buf: Vec<u8>,
-    done: bool,
-}
-
-impl StreamChunkDecoder {
-    fn new() -> Self {
-        Self {
-            state: ChunkState::SizeLine,
-            line_buf: Vec::with_capacity(32),
-            done: false,
-        }
-    }
-
-    fn push(&mut self, mut src: &[u8], out: &mut Vec<u8>) {
-        while !src.is_empty() && !self.done {
-            match self.state {
-                ChunkState::SizeLine => {
-                    if let Some(pos) = src.iter().position(|&b| b == b'\n') {
-                        self.line_buf.extend_from_slice(&src[..pos]);
-                        src = &src[pos + 1..];
-                        let trimmed = self.line_buf.strip_suffix(b"\r").unwrap_or(&self.line_buf);
-                        let size = std::str::from_utf8(trimmed)
-                            .ok()
-                            .and_then(|s| s.split(';').next())
-                            .and_then(|s| usize::from_str_radix(s.trim(), 16).ok())
-                            .unwrap_or(0);
-                        self.line_buf.clear();
-                        if size == 0 {
-                            self.state = ChunkState::Trailer;
-                        } else {
-                            self.state = ChunkState::Data(size);
-                        }
-                    } else {
-                        self.line_buf.extend_from_slice(src);
-                        src = &[];
-                    }
-                }
-                ChunkState::Data(rem) => {
-                    let take = rem.min(src.len());
-                    out.extend_from_slice(&src[..take]);
-                    src = &src[take..];
-                    if take == rem {
-                        self.state = ChunkState::DataCrLf(2);
-                    } else {
-                        self.state = ChunkState::Data(rem - take);
-                    }
-                }
-                ChunkState::DataCrLf(rem) => {
-                    let take = rem.min(src.len());
-                    src = &src[take..];
-                    if take == rem {
-                        self.state = ChunkState::SizeLine;
-                    } else {
-                        self.state = ChunkState::DataCrLf(rem - take);
-                    }
-                }
-                ChunkState::Trailer => {
-                    if let Some(pos) = src.iter().position(|&b| b == b'\n') {
-                        let before = &src[..pos];
-                        let empty =
-                            self.line_buf.is_empty() && (before.is_empty() || before == b"\r");
-                        self.line_buf.clear();
-                        src = &src[pos + 1..];
-                        if empty {
-                            self.done = true;
-                        }
-                    } else {
-                        self.line_buf.extend_from_slice(src);
-                        src = &[];
-                    }
-                }
-            }
-        }
-    }
 }

@@ -48,6 +48,7 @@ pub(crate) enum ServerCmd {
         headers: HeaderWorkspace,
         queued_send_bytes: Arc<AtomicUsize>,
         send_notify: Arc<Notify>,
+        stream_closed: Arc<std::sync::atomic::AtomicBool>,
     },
     SendData {
         stream_id: u32,
@@ -73,6 +74,7 @@ struct ActiveServerStream {
     body_tx: mpsc::UnboundedSender<Result<ServerBodyEvent, Http2Outcome>>,
     queued_send_bytes: Option<Arc<AtomicUsize>>,
     send_notify: Option<Arc<Notify>>,
+    stream_closed: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 pub struct Http2ServerConnection {
@@ -331,6 +333,7 @@ fn dispatch_server_events(
                             body_tx,
                             queued_send_bytes: None,
                             send_notify: None,
+                            stream_closed: None,
                         },
                     );
                 }
@@ -388,6 +391,9 @@ fn dispatch_server_events(
             } => {
                 if let Some(st) = streams.remove(&stream_id) {
                     let _ = st.body_tx.send(Err(Http2Outcome::StreamReset(error_code)));
+                    if let Some(closed) = st.stream_closed {
+                        closed.store(true, Ordering::Release);
+                    }
                     if let Some(notify) = st.send_notify {
                         notify.notify_waiters();
                     }
@@ -453,11 +459,21 @@ fn handle_server_cmd(
             headers,
             queued_send_bytes,
             send_notify,
+            stream_closed,
         } => {
-            let _ = conn.send_response(stream_id, status, &headers, false);
+            if conn
+                .send_response(stream_id, status, &headers, false)
+                .is_err()
+            {
+                stream_closed.store(true, Ordering::Release);
+                send_notify.notify_waiters();
+                streams.remove(&stream_id);
+                return;
+            }
             if let Some(st) = streams.get_mut(&stream_id) {
                 st.queued_send_bytes = Some(queued_send_bytes);
                 st.send_notify = Some(send_notify);
+                st.stream_closed = Some(stream_closed);
             } else {
                 let (dead_tx, _) = mpsc::unbounded_channel();
                 streams.insert(
@@ -466,6 +482,7 @@ fn handle_server_cmd(
                         body_tx: dead_tx,
                         queued_send_bytes: Some(queued_send_bytes),
                         send_notify: Some(send_notify),
+                        stream_closed: Some(stream_closed),
                     },
                 );
             }
@@ -501,10 +518,13 @@ fn handle_server_cmd(
         }
         ServerCmd::ResetStream { stream_id, code } => {
             conn.send_reset(stream_id, code);
-            if let Some(st) = streams.remove(&stream_id)
-                && let Some(n) = st.send_notify
-            {
-                n.notify_waiters();
+            if let Some(st) = streams.remove(&stream_id) {
+                if let Some(closed) = st.stream_closed {
+                    closed.store(true, Ordering::Release);
+                }
+                if let Some(n) = st.send_notify {
+                    n.notify_waiters();
+                }
             }
         }
         ServerCmd::GracefulShutdown => {
@@ -522,6 +542,9 @@ fn fail_all_server_streams(streams: &mut HashMap<u32, ActiveServerStream>, err: 
             _ => Http2Outcome::Parse(msg.clone()),
         };
         let _ = st.body_tx.send(Err(cloned));
+        if let Some(closed) = st.stream_closed {
+            closed.store(true, Ordering::Release);
+        }
         if let Some(n) = st.send_notify {
             n.notify_waiters();
         }

@@ -140,6 +140,7 @@ impl Http2Responder {
 
         let queued_send_bytes = Arc::new(AtomicUsize::new(0));
         let send_notify = Arc::new(Notify::new());
+        let stream_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.cmd_tx
             .send(ServerCmd::StartStreamResponse {
                 stream_id: self.stream_id,
@@ -147,6 +148,7 @@ impl Http2Responder {
                 headers: ws,
                 queued_send_bytes: Arc::clone(&queued_send_bytes),
                 send_notify: Arc::clone(&send_notify),
+                stream_closed: Arc::clone(&stream_closed),
             })
             .map_err(|_| Http2Outcome::ConnectionClosed)?;
 
@@ -155,6 +157,7 @@ impl Http2Responder {
             cmd_tx: self.cmd_tx.clone(),
             queued_send_bytes,
             send_notify,
+            stream_closed,
             max_send_buffer_size: self.max_send_buffer_size,
             bytes_sent: 0,
             finished: false,
@@ -168,21 +171,43 @@ pub struct Http2StreamSender {
     cmd_tx: mpsc::UnboundedSender<ServerCmd>,
     queued_send_bytes: Arc<AtomicUsize>,
     send_notify: Arc<Notify>,
+    stream_closed: Arc<std::sync::atomic::AtomicBool>,
     max_send_buffer_size: usize,
     pub bytes_sent: u64,
     finished: bool,
 }
 
 impl Http2StreamSender {
+    #[inline]
+    pub fn is_closed(&self) -> bool {
+        self.stream_closed.load(Ordering::Acquire) || self.cmd_tx.is_closed()
+    }
+
+    pub async fn cancelled(&self) {
+        loop {
+            let notified = self.send_notify.notified();
+            if self.is_closed() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     pub async fn send_chunk(&mut self, chunk: Bytes) -> Result<(), Http2Outcome> {
         if chunk.is_empty() || self.finished {
             return Ok(());
         }
+        if self.is_closed() {
+            return Err(Http2Outcome::ConnectionClosed);
+        }
         while self.queued_send_bytes.load(Ordering::Acquire) >= self.max_send_buffer_size {
-            if self.cmd_tx.is_closed() {
+            if self.is_closed() {
                 return Err(Http2Outcome::ConnectionClosed);
             }
             self.send_notify.notified().await;
+        }
+        if self.is_closed() {
+            return Err(Http2Outcome::ConnectionClosed);
         }
         let len = chunk.len();
         self.queued_send_bytes.fetch_add(len, Ordering::Release);

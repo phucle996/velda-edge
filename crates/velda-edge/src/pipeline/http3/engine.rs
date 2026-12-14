@@ -21,7 +21,7 @@ const TIMER_MAX_SLEEP: Duration = Duration::from_millis(50);
 const TIMER_IDLE_FALLBACK: Duration = Duration::from_millis(10);
 
 #[allow(clippy::large_enum_variant)]
-pub(super) enum Http3ResponseMsg {
+pub(crate) enum Http3ResponseMsg {
     Full {
         handle: ConnectionHandle,
         stream_id: StreamId,
@@ -43,7 +43,7 @@ pub(super) enum Http3ResponseMsg {
 }
 
 #[derive(Clone)]
-pub(super) struct Http3Responder {
+pub(crate) struct Http3Responder {
     handle: ConnectionHandle,
     stream_id: StreamId,
     response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
@@ -52,7 +52,7 @@ pub(super) struct Http3Responder {
 
 impl Http3Responder {
     #[inline]
-    pub(super) fn new(
+    pub(crate) fn new(
         handle: ConnectionHandle,
         stream_id: StreamId,
         response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
@@ -72,7 +72,7 @@ impl Http3Responder {
     }
 
     #[inline]
-    pub(super) async fn send_response(self, mut response: L7Response) -> Result<(), EdgeError> {
+    pub(crate) async fn send_response(self, mut response: L7Response) -> Result<(), EdgeError> {
         if let Some(ref req_id) = self.request_id {
             response
                 .headers
@@ -89,7 +89,7 @@ impl Http3Responder {
     }
 
     #[inline]
-    pub(super) async fn send_stream_response(
+    pub(crate) async fn send_stream_response(
         self,
         status: http::StatusCode,
         mut headers: velda_core::HeaderWorkspace,
@@ -119,7 +119,7 @@ impl Http3Responder {
     }
 }
 
-pub(super) struct Http3StreamSender {
+pub(crate) struct Http3StreamSender {
     handle: ConnectionHandle,
     stream_id: StreamId,
     response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
@@ -129,7 +129,7 @@ pub(super) struct Http3StreamSender {
 
 impl Http3StreamSender {
     #[inline]
-    pub(super) async fn send_chunk(&mut self, chunk: bytes::Bytes) -> Result<(), EdgeError> {
+    pub(crate) async fn send_chunk(&mut self, chunk: bytes::Bytes) -> Result<(), EdgeError> {
         let chunk_len = chunk.len() as u64;
         let permit = self
             .semaphore
@@ -154,7 +154,7 @@ impl Http3StreamSender {
     }
 
     #[inline]
-    pub(super) async fn finish(self) -> Result<(), EdgeError> {
+    pub(crate) async fn finish(self) -> Result<(), EdgeError> {
         self.response_tx
             .send(Http3ResponseMsg::Chunk {
                 handle: self.handle,
@@ -168,13 +168,13 @@ impl Http3StreamSender {
     }
 }
 
-pub(super) struct Http3Worker {
-    pub(super) engine: Mutex<Http3Engine>,
-    pub(super) response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
+pub(crate) struct Http3Worker {
+    pub(crate) engine: Mutex<Http3Engine>,
+    pub(crate) response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<Http3ResponseMsg>>>,
     socket: ArcSwapOption<UdpSocket>,
     ticker_started: std::sync::atomic::AtomicBool,
-    pub(super) notify: tokio::sync::Notify,
+    pub(crate) notify: tokio::sync::Notify,
 }
 
 impl Http3Worker {
@@ -195,7 +195,7 @@ impl Http3Worker {
     }
 
     #[inline]
-    pub(super) fn register_socket(self: &Arc<Self>, socket: &Arc<UdpSocket>) {
+    pub(crate) fn register_socket(self: &Arc<Self>, socket: &Arc<UdpSocket>) {
         let cur = self.socket.load();
         if cur.as_ref().is_none_or(|s| !Arc::ptr_eq(s, socket)) {
             self.socket.store(Some(socket.clone()));
@@ -421,7 +421,7 @@ impl Http3WorkerPool {
     }
 
     #[inline]
-    pub(super) fn get_worker_for_socket(&self, socket: &UdpSocket) -> Arc<Http3Worker> {
+    pub(crate) fn get_worker_for_socket(&self, socket: &UdpSocket) -> Arc<Http3Worker> {
         let idx = socket.worker_id % self.workers.len();
         self.workers[idx].clone()
     }

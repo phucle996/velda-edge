@@ -26,7 +26,7 @@ static H3_TOTAL_DECODED: CacheAlignedAtomicU64 =
 pub(super) static H3_TOTAL_RESP_SENT: CacheAlignedAtomicU64 =
     CacheAlignedAtomicU64(std::sync::atomic::AtomicU64::new(0));
 
-pub(super) async fn send_outgoing_packets(socket: &UdpSocket, packets: Vec<OutgoingDatagram>) {
+pub(crate) async fn send_outgoing_packets(socket: &UdpSocket, packets: Vec<OutgoingDatagram>) {
     if packets.is_empty() {
         return;
     }

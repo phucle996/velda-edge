@@ -356,15 +356,17 @@ export function ListenerSetupPage() {
                         const nextTransport = e.target.value as 'tcp' | 'udp';
                         const needsQuicTls =
                           nextTransport === 'udp' &&
-                          (form.appProto === 'http' || form.appProto === 'grpc');
+                          (form.appProto === 'http' ||
+                            form.appProto === 'grpc' ||
+                            form.appProto === 'ai');
                         updateForm({
                           transport: nextTransport,
                           ...(needsQuicTls ? { tlsEnabled: true } : {}),
                         });
                       }}
                     >
-                      <option value="tcp">TCP (HTTP/1.1, HTTP/2, gRPC)</option>
-                      <option value="udp">UDP (HTTP/3 QUIC, gRPC/QUIC, Raw)</option>
+                      <option value="tcp">TCP (HTTP/1.1, HTTP/2, gRPC, AI)</option>
+                      <option value="udp">UDP (HTTP/3 QUIC, gRPC/QUIC, AI/H3, Raw)</option>
                     </Select>
                   </Field>
                   <Field label="Protocol Family" required>
@@ -374,10 +376,11 @@ export function ListenerSetupPage() {
                       onChange={(e) => {
                         const next = e.target.value as AppProto;
                         const needsQuicTls =
-                          form.transport === 'udp' && (next === 'http' || next === 'grpc');
+                          form.transport === 'udp' &&
+                          (next === 'http' || next === 'grpc' || next === 'ai');
                         updateForm({
                           appProto: next,
-                          ...(next === 'etp' || next === 'ai' ? { transport: 'tcp' } : {}),
+                          ...(next === 'etp' ? { transport: 'tcp' } : {}),
                           ...(needsQuicTls ? { tlsEnabled: true } : {}),
                         });
                       }}

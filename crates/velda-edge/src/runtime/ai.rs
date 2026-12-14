@@ -16,7 +16,7 @@ use velda_sync::domain::listener::ListenerConfig;
 use velda_tls::{ClientTlsConfig, TlsClientEngine};
 
 use crate::error::EdgeError;
-use crate::upstream::ai::{AiUpstream, AiUpstreamConfig};
+use crate::upstream::ai::{AiTransportKind, AiUpstream, AiUpstreamConfig};
 
 const QUOTA_COALESCE_MS: u64 = 5;
 const QUOTA_RECONCILE_MS: u64 = 1_000;
@@ -250,11 +250,24 @@ impl AiGatewayRuntime {
                         } else {
                             first_addr.to_string()
                         };
+                        let transport = if u.transport.eq_ignore_ascii_case("http2") {
+                            AiTransportKind::Http2
+                        } else if u.transport.eq_ignore_ascii_case("rdma") {
+                            AiTransportKind::Rdma
+                        } else {
+                            AiTransportKind::Http1
+                        };
                         let tls = if u.tls_enabled {
+                            let alpn = match transport {
+                                AiTransportKind::Http2 => vec!["h2".into()],
+                                AiTransportKind::Http1 | AiTransportKind::Rdma => {
+                                    vec!["http/1.1".into()]
+                                }
+                            };
                             let engine = TlsClientEngine::new(&[ClientTlsConfig {
                                 sni: vec![sni.clone()],
-                                versions: vec!["1.3".into(), "1.2".into()],
-                                alpn: vec!["http/1.1".into()],
+                                versions: vec!["tls1.3".into(), "tls1.2".into()],
+                                alpn,
                                 ca_pem: None,
                                 client_cert_pem: None,
                                 client_key_pem: None,
@@ -265,7 +278,7 @@ impl AiGatewayRuntime {
                         } else {
                             None
                         };
-                        let rdma = if u.transport.eq_ignore_ascii_case("rdma") {
+                        let rdma = if transport == AiTransportKind::Rdma {
                             Some(RdmaConfig::default())
                         } else {
                             None
@@ -279,6 +292,7 @@ impl AiGatewayRuntime {
                                 max_inflight_per_endpoint: u.max_inflight_per_endpoint,
                                 ttft_timeout_ms: u.ttft_timeout_ms,
                             },
+                            transport,
                             tls,
                             rdma,
                             host_header: host_header.into_boxed_str(),
@@ -362,9 +376,9 @@ impl AiGatewayRuntime {
         self.listeners.get(&listener_hash)
     }
 
-    pub async fn prewarm_lane(&self, lane: usize) {
+    pub async fn prewarm_lane(&self, lane: usize, driver_runtime: Option<&tokio::runtime::Handle>) {
         for up in self.all_upstreams.iter() {
-            up.prewarm_lane(lane).await;
+            up.prewarm_lane(lane, driver_runtime).await;
         }
     }
 

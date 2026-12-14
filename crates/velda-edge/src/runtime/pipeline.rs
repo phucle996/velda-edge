@@ -66,6 +66,7 @@ pub enum UdpProtocol {
     Http3,
     Grpc,
     Raw,
+    Ai,
 }
 
 impl UdpProtocol {
@@ -75,6 +76,7 @@ impl UdpProtocol {
             Self::Http3 => "http3",
             Self::Grpc => "grpc",
             Self::Raw => "raw",
+            Self::Ai => "ai",
         }
     }
 
@@ -84,6 +86,7 @@ impl UdpProtocol {
             Self::Http3 => ProtocolFamily::Http,
             Self::Grpc => ProtocolFamily::Grpc,
             Self::Raw => ProtocolFamily::Raw,
+            Self::Ai => ProtocolFamily::Ai,
         }
     }
 }
@@ -129,6 +132,7 @@ pub enum TcpPipeline {
         tls_enabled: bool,
         max_body_bytes: usize,
         idle_timeout: std::time::Duration,
+        http2_config: Http2Config,
     },
 }
 
@@ -182,6 +186,10 @@ pub enum UdpPipeline {
     Raw {
         config: L4UdpConfig,
     },
+    Ai {
+        tls_enabled: bool,
+        max_body_bytes: usize,
+    },
 }
 
 impl UdpPipeline {
@@ -191,6 +199,7 @@ impl UdpPipeline {
             Self::Http3 { .. } => UdpProtocol::Http3,
             Self::Grpc { .. } => UdpProtocol::Grpc,
             Self::Raw { .. } => UdpProtocol::Raw,
+            Self::Ai { .. } => UdpProtocol::Ai,
         }
     }
 
@@ -205,6 +214,7 @@ impl UdpPipeline {
             Self::Http3 { tls_enabled, .. } => *tls_enabled,
             Self::Grpc { tls_enabled, .. } => *tls_enabled,
             Self::Raw { .. } => false,
+            Self::Ai { tls_enabled, .. } => *tls_enabled,
         }
     }
 }
@@ -252,14 +262,28 @@ impl PipelineTable {
                         .unwrap_or(60_000)
                         .max(1_000),
                 );
-                tcp.insert(
-                    lid,
-                    TcpPipeline::Ai {
-                        tls_enabled: is_tls,
-                        max_body_bytes,
-                        idle_timeout,
-                    },
-                );
+                if transport == "udp" {
+                    udp.insert(
+                        lid,
+                        UdpPipeline::Ai {
+                            tls_enabled: is_tls,
+                            max_body_bytes,
+                        },
+                    );
+                } else {
+                    let mut http2_config = resolve_http2_config(listener, cores, ram_bytes);
+                    http2_config.max_body_size = max_body_bytes;
+                    http2_config.idle_timeout_ms = idle_timeout.as_millis() as u64;
+                    tcp.insert(
+                        lid,
+                        TcpPipeline::Ai {
+                            tls_enabled: is_tls,
+                            max_body_bytes,
+                            idle_timeout,
+                            http2_config,
+                        },
+                    );
+                }
                 continue;
             }
 

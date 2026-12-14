@@ -91,6 +91,7 @@ pub fn load_initial_runtime(
             if listener.transport.protocol.eq_ignore_ascii_case("udp") {
                 if listener.application.protocol.eq_ignore_ascii_case("http3")
                     || listener.application.protocol.eq_ignore_ascii_case("http")
+                    || listener.application.protocol.eq_ignore_ascii_case("ai")
                 {
                     let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
                 } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
@@ -498,6 +499,7 @@ pub async fn apply_reload(
             if listener.transport.protocol.eq_ignore_ascii_case("udp") {
                 if listener.application.protocol.eq_ignore_ascii_case("http3")
                     || listener.application.protocol.eq_ignore_ascii_case("http")
+                    || listener.application.protocol.eq_ignore_ascii_case("ai")
                 {
                     active_h3.push(listener.id.as_str());
                     if let Some(tls) = candidate_arc.tls_server.as_ref() {

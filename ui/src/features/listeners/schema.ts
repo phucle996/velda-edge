@@ -406,7 +406,7 @@ export function listenerProtoLabel(transport: 'tcp' | 'udp', appProto: AppProto)
   if (appProto === 'http') return transport === 'udp' ? 'HTTP/3' : 'HTTP';
   if (appProto === 'grpc') return transport === 'udp' ? 'gRPC/H3' : 'gRPC';
   if (appProto === 'etp') return 'ETP L4';
-  if (appProto === 'ai') return 'AI Gateway';
+  if (appProto === 'ai') return transport === 'udp' ? 'AI/H3' : 'AI Gateway';
   return transport === 'udp' ? 'RAW UDP' : 'RAW TCP';
 }
 
@@ -443,7 +443,11 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
   if (!addr || lastColon <= 0 || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
     warnings.push('Bind address must be a valid host:port with port 1–65535 (e.g. 0.0.0.0:8080).');
   }
-  if (form.transport === 'udp' && (form.appProto === 'http' || form.appProto === 'grpc') && !form.tlsEnabled) {
+  if (
+    form.transport === 'udp' &&
+    (form.appProto === 'http' || form.appProto === 'grpc' || form.appProto === 'ai') &&
+    !form.tlsEnabled
+  ) {
     warnings.push(
       `${listenerProtoLabel(form.transport, form.appProto)} runs over QUIC and requires TLS Termination enabled.`,
     );
@@ -452,9 +456,6 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
     warnings.push('ETP L4 listener requires TCP transport.');
   }
   if (form.appProto === 'ai') {
-    if (form.transport !== 'tcp') {
-      warnings.push('AI Gateway listener requires TCP transport.');
-    }
     if (!form.ai.quota_etp_id.trim()) {
       warnings.push('AI Gateway listener requires a mandatory Quota ETP (KV or SQL storage ETP).');
     }

@@ -170,11 +170,11 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		return errx.Validation("invalid_application", "application_protocol is required and must be a protocol family: http, grpc, raw, etp, or ai")
 	}
 
-	if (req.ApplicationProtocol == "etp" || req.ApplicationProtocol == "ai") && req.TransportProtocol != "tcp" {
-		return errx.Validation("invalid_transport", req.ApplicationProtocol+" listener requires transport_protocol = 'tcp'")
+	if req.ApplicationProtocol == "etp" && req.TransportProtocol != "tcp" {
+		return errx.Validation("invalid_transport", "etp listener requires transport_protocol = 'tcp'")
 	}
 
-	if req.TransportProtocol == "udp" && (req.ApplicationProtocol == "http" || req.ApplicationProtocol == "grpc") && !req.TLSEnabled {
+	if req.TransportProtocol == "udp" && (req.ApplicationProtocol == "http" || req.ApplicationProtocol == "grpc" || req.ApplicationProtocol == "ai") && !req.TLSEnabled {
 		return errx.Validation("missing_tls", fmt.Sprintf("udp/%s listener requires tls_enabled = true (QUIC mandates TLS 1.3)", req.ApplicationProtocol))
 	}
 
