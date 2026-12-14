@@ -24,6 +24,7 @@ members = [
     "crates/velda-xdp",
     "crates/velda-bench-backend",
     "crates/velda-container",
+    "crates/velda-ai",
 ]
 
 [workspace.package]
