@@ -7,6 +7,7 @@ use std::time::Duration;
 use rustc_hash::FxHashMap;
 use velda_ai::auth::{AiKeySpec, AiKeyTable};
 use velda_ai::etp_store::{AiQuotaStore, QuotaSyncOp};
+use velda_ai::guardrail::{AiGuardrailEngine, AiGuardrailSpec, GuardrailAction};
 use velda_ai::quota::{AiQuotaLedger, SyncBatchItem};
 use velda_ai::router::{AiModelTable, LlmEndpointSpec, LlmUpstreamSpec, ModelMappingSpec};
 use velda_etp::EtpRegistry;
@@ -32,6 +33,7 @@ pub struct AiListenerRuntime {
     pub idle_timeout: Duration,
     pub listener_id: Box<str>,
     pub quota_etp_id: Box<str>,
+    pub guardrail: Option<Arc<AiGuardrailEngine>>,
 }
 
 const _: () = {
@@ -329,6 +331,27 @@ impl AiGatewayRuntime {
             let idle_timeout =
                 Duration::from_millis(l_ai.idle_timeout_ms.unwrap_or(60_000).max(1_000));
 
+            let guardrail = l_ai.guardrail.as_ref().and_then(|g| {
+                if !g.enabled {
+                    return None;
+                }
+                let engine = AiGuardrailEngine::build(&AiGuardrailSpec {
+                    enabled: g.enabled,
+                    action: GuardrailAction::from_str_opt(&g.action)
+                        .unwrap_or(GuardrailAction::Block),
+                    scan_output: g.scan_output,
+                    detect_secrets: g.detect_secrets,
+                    detect_pii: g.detect_pii,
+                    detect_prompt_injection: g.detect_prompt_injection,
+                    blocked_terms: g.blocked_terms.clone(),
+                });
+                if engine.is_enabled() {
+                    Some(Arc::new(engine))
+                } else {
+                    None
+                }
+            });
+
             listeners.insert(
                 l.listener_id(),
                 Arc::new(AiListenerRuntime {
@@ -339,6 +362,7 @@ impl AiGatewayRuntime {
                     ledger,
                     max_body_bytes,
                     idle_timeout,
+                    guardrail,
                 }),
             );
         }

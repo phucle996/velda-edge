@@ -521,6 +521,54 @@ pub fn validate_listeners_with_lkg(
                         });
                     }
                 }
+                if let Some(ref mut g) = ai_cfg.guardrail {
+                    g.action = g.action.trim().to_ascii_lowercase();
+                    if g.action.is_empty() {
+                        g.action = "block".into();
+                    }
+                    if velda_ai::guardrail::GuardrailAction::from_str_opt(&g.action).is_none() {
+                        return Err(SyncError::Validation {
+                            domain: "listeners".into(),
+                            reason: format!(
+                                "AI listener '{}' guardrail.action '{}' must be 'block' or 'redact'",
+                                listener.id, g.action
+                            ),
+                        });
+                    }
+                    let mut clean_terms = Vec::with_capacity(g.blocked_terms.len());
+                    let mut seen_terms =
+                        std::collections::HashSet::with_capacity(g.blocked_terms.len());
+                    for raw in &g.blocked_terms {
+                        let t = raw.trim();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        if t.len() > velda_ai::guardrail::GUARDRAIL_MAX_TERM_LEN {
+                            return Err(SyncError::Validation {
+                                domain: "listeners".into(),
+                                reason: format!(
+                                    "AI listener '{}' guardrail blocked term exceeds {} bytes",
+                                    listener.id,
+                                    velda_ai::guardrail::GUARDRAIL_MAX_TERM_LEN
+                                ),
+                            });
+                        }
+                        if seen_terms.insert(t.to_ascii_lowercase()) {
+                            clean_terms.push(t.to_string());
+                        }
+                    }
+                    if clean_terms.len() > velda_ai::guardrail::GUARDRAIL_MAX_BLOCKED_TERMS {
+                        return Err(SyncError::Validation {
+                            domain: "listeners".into(),
+                            reason: format!(
+                                "AI listener '{}' guardrail exceeds max {} blocked_terms",
+                                listener.id,
+                                velda_ai::guardrail::GUARDRAIL_MAX_BLOCKED_TERMS
+                            ),
+                        });
+                    }
+                    g.blocked_terms = clean_terms;
+                }
             }
             other => {
                 return Err(SyncError::Validation {

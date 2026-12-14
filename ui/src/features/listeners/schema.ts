@@ -68,11 +68,22 @@ export interface AiModelMappingForm {
   llm_upstream_id: string;
 }
 
+export interface AiGuardrailForm {
+  enabled: boolean;
+  action: 'block' | 'redact';
+  scan_output: boolean;
+  detect_secrets: boolean;
+  detect_pii: boolean;
+  detect_prompt_injection: boolean;
+  blocked_terms: string[];
+}
+
 export interface AiForm {
   quota_etp_id: string;
   model_mappings: AiModelMappingForm[];
   max_body_bytes: number;
   idle_timeout_ms: number;
+  guardrail: AiGuardrailForm;
 }
 
 export interface ListenerFormState {
@@ -154,11 +165,22 @@ const DEFAULT_RAW: RawForm = {
   idle_timeout_ms: 60_000,
 };
 
+const DEFAULT_AI_GUARDRAIL: AiGuardrailForm = {
+  enabled: false,
+  action: 'block',
+  scan_output: false,
+  detect_secrets: true,
+  detect_pii: true,
+  detect_prompt_injection: true,
+  blocked_terms: [],
+};
+
 const DEFAULT_AI: AiForm = {
   quota_etp_id: '',
   model_mappings: [],
   max_body_bytes: 4 * 1024 * 1024,
   idle_timeout_ms: 60_000,
+  guardrail: { ...DEFAULT_AI_GUARDRAIL, blocked_terms: [] },
 };
 
 function posNum(raw: unknown, fallback: number): number {
@@ -275,8 +297,33 @@ function hydrateRaw(raw: unknown): RawForm {
   };
 }
 
+function hydrateAiGuardrail(raw: unknown): AiGuardrailForm {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_AI_GUARDRAIL, blocked_terms: [] };
+  }
+  const r = raw as Record<string, unknown>;
+  return {
+    enabled: Boolean(r.enabled),
+    action: r.action === 'redact' ? 'redact' : 'block',
+    scan_output: Boolean(r.scan_output),
+    detect_secrets: typeof r.detect_secrets === 'boolean' ? r.detect_secrets : true,
+    detect_pii: typeof r.detect_pii === 'boolean' ? r.detect_pii : true,
+    detect_prompt_injection:
+      typeof r.detect_prompt_injection === 'boolean' ? r.detect_prompt_injection : true,
+    blocked_terms: Array.isArray(r.blocked_terms)
+      ? r.blocked_terms.filter((t): t is string => typeof t === 'string')
+      : [],
+  };
+}
+
 function hydrateAi(raw: unknown): AiForm {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_AI, model_mappings: [] };
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...DEFAULT_AI,
+      model_mappings: [],
+      guardrail: { ...DEFAULT_AI_GUARDRAIL, blocked_terms: [] },
+    };
+  }
   const r = raw as Record<string, unknown>;
   const mappings: AiModelMappingForm[] = Array.isArray(r.model_mappings)
     ? r.model_mappings
@@ -291,6 +338,7 @@ function hydrateAi(raw: unknown): AiForm {
     model_mappings: mappings,
     max_body_bytes: posNum(r.max_body_bytes, DEFAULT_AI.max_body_bytes),
     idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_AI.idle_timeout_ms),
+    guardrail: hydrateAiGuardrail(r.guardrail),
   };
 }
 
@@ -310,7 +358,11 @@ export function createDefaultListenerForm(): ListenerFormState {
     http3: { ...DEFAULT_HTTP3 },
     grpc: { ...DEFAULT_GRPC },
     raw: { ...DEFAULT_RAW },
-    ai: { ...DEFAULT_AI, model_mappings: [] },
+    ai: {
+      ...DEFAULT_AI,
+      model_mappings: [],
+      guardrail: { ...DEFAULT_AI_GUARDRAIL, blocked_terms: [] },
+    },
   };
 }
 
@@ -496,6 +548,8 @@ export function buildListenerPayload(form: ListenerFormState) {
   } else if (form.appProto === 'raw' || form.appProto === 'etp') {
     protocol_config.raw = { ...form.raw };
   } else if (form.appProto === 'ai') {
+    const g = form.ai.guardrail;
+    const cleanTerms = g.blocked_terms.map((t) => t.trim()).filter(Boolean);
     protocol_config.ai = {
       quota_etp_id: form.ai.quota_etp_id.trim(),
       model_mappings: form.ai.model_mappings
@@ -503,6 +557,19 @@ export function buildListenerPayload(form: ListenerFormState) {
         .filter((m) => m.model && m.llm_upstream_id),
       max_body_bytes: form.ai.max_body_bytes,
       idle_timeout_ms: form.ai.idle_timeout_ms,
+      ...(g.enabled
+        ? {
+            guardrail: {
+              enabled: true,
+              action: g.action,
+              scan_output: g.scan_output,
+              detect_secrets: g.detect_secrets,
+              detect_pii: g.detect_pii,
+              detect_prompt_injection: g.detect_prompt_injection,
+              blocked_terms: cleanTerms,
+            },
+          }
+        : {}),
     };
   }
 

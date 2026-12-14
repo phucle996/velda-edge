@@ -117,6 +117,36 @@ func validateAi(c *AiConfig) error {
 		clean = append(clean, AiModelMapping{Model: model, LlmUpstreamID: uid})
 	}
 	c.ModelMappings = clean
+	if c.Guardrail != nil {
+		action := strings.ToLower(strings.TrimSpace(c.Guardrail.Action))
+		if action == "" {
+			action = "block"
+		}
+		if action != "block" && action != "redact" {
+			return errx.Validation("invalid_guardrail_action", "protocol_config.ai.guardrail.action must be 'block' or 'redact'")
+		}
+		c.Guardrail.Action = action
+		seenTerms := make(map[string]bool, len(c.Guardrail.BlockedTerms))
+		cleanTerms := make([]string, 0, len(c.Guardrail.BlockedTerms))
+		for _, raw := range c.Guardrail.BlockedTerms {
+			t := strings.TrimSpace(raw)
+			if t == "" {
+				continue
+			}
+			if len(t) > 256 {
+				return errx.Validation("invalid_guardrail_term", "each guardrail blocked_term must be <= 256 bytes")
+			}
+			low := strings.ToLower(t)
+			if !seenTerms[low] {
+				seenTerms[low] = true
+				cleanTerms = append(cleanTerms, t)
+			}
+		}
+		if len(cleanTerms) > 256 {
+			return errx.Validation("too_many_guardrail_terms", "guardrail blocked_terms must contain <= 256 entries")
+		}
+		c.Guardrail.BlockedTerms = cleanTerms
+	}
 	return nil
 }
 

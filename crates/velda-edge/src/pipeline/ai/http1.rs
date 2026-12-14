@@ -5,6 +5,9 @@ use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use velda_ai::auth::extract_bearer;
 use velda_ai::error::OpenAiErrorKind;
+use velda_ai::guardrail::{
+    AiGuardrailEngine, GUARDRAIL_SSE_TERMINATE_EVENT, GuardrailInputOutcome, SseGuardrailScanner,
+};
 use velda_ai::metrics::global_ai_metrics;
 use velda_ai::quota::AiQuotaLedger;
 use velda_ai::scanner::{
@@ -429,6 +432,34 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             return;
         }
 
+        if let Some(ref guardrail) = listener.guardrail {
+            match guardrail.evaluate_json_input(&body_buf, &mut inject_buf) {
+                GuardrailInputOutcome::Pass => {}
+                GuardrailInputOutcome::Redacted => {
+                    global_ai_metrics().inc_guardrail_redacted();
+                    std::mem::swap(&mut body_buf, &mut inject_buf);
+                    inject_buf.clear();
+                }
+                GuardrailInputOutcome::Blocked(_) => {
+                    global_ai_metrics().inc_guardrail_blocked();
+                    if write_openai_error(
+                        &mut stream,
+                        &mut hdr_buf,
+                        OpenAiErrorKind::GuardrailBlocked,
+                        keep_alive,
+                    )
+                    .await
+                    .is_err()
+                        || !keep_alive
+                    {
+                        return;
+                    }
+                    shrink_scratch(&mut body_buf);
+                    continue;
+                }
+            }
+        }
+
         let scan = match scan_openai_request(&body_buf) {
             Ok(s) => s,
             Err(err) => {
@@ -566,6 +597,7 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             &body_buf
         };
 
+        let guardrail_ref = listener.guardrail.as_deref();
         let upstream_res = if upstream.is_http2() {
             forward_to_llm_h2(
                 &mut stream,
@@ -580,6 +612,7 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
                 core_lane,
                 key_idx,
                 now_unix,
+                guardrail_ref,
                 &mut hdr_buf,
                 &mut plain_buf,
             )
@@ -598,6 +631,7 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
                 core_lane,
                 key_idx,
                 now_unix,
+                guardrail_ref,
                 &mut hdr_buf,
                 &mut resp_buf,
                 &mut plain_buf,
@@ -664,6 +698,7 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
     core_lane: usize,
     key_idx: u32,
     now_unix: u64,
+    guardrail: Option<&AiGuardrailEngine>,
     hdr_buf: &mut Vec<u8>,
     plain_buf: &mut Vec<u8>,
 ) -> Result<bool, UpstreamForwardErr> {
@@ -828,6 +863,13 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
     });
 
     let mut scanner = SseUsageScanner::new();
+    let mut guard_scanner = if status == 200 {
+        guardrail
+            .filter(|g| g.scans_output())
+            .map(|_| SseGuardrailScanner::new())
+    } else {
+        None
+    };
     let mut head_sent = false;
     loop {
         let next = tokio::select! {
@@ -840,6 +882,21 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
         };
         match next {
             Ok(Some(chunk)) => {
+                if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
+                    && gs.feed(&chunk, ge).is_some()
+                {
+                    global_ai_metrics().inc_guardrail_output_blocked();
+                    send_stream.send_reset(H2ErrorCode::CANCEL);
+                    let pref = if !head_sent {
+                        Some(hdr_buf.as_slice())
+                    } else {
+                        None
+                    };
+                    let _ =
+                        write_http_chunk_ex(downstream, pref, GUARDRAIL_SSE_TERMINATE_EVENT, true)
+                            .await;
+                    return Ok(keep_alive);
+                }
                 scanner.feed(&chunk);
                 let pref = if !head_sent {
                     head_sent = true;
@@ -910,6 +967,7 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
     core_lane: usize,
     key_idx: u32,
     now_unix: u64,
+    guardrail: Option<&AiGuardrailEngine>,
     hdr_buf: &mut Vec<u8>,
     resp_buf: &mut Vec<u8>,
     plain_buf: &mut Vec<u8>,
@@ -1143,6 +1201,13 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
     });
 
     let mut scanner = SseUsageScanner::new();
+    let mut guard_scanner = if status == 200 {
+        guardrail
+            .filter(|g| g.scans_output())
+            .map(|_| SseGuardrailScanner::new())
+    } else {
+        None
+    };
     let initial = &resp_buf[header_end..];
     let mut term_sent = false;
 
@@ -1152,6 +1217,20 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
         decoder.push(initial, plain_buf);
         if !plain_buf.is_empty() || decoder.done {
             if !plain_buf.is_empty() {
+                if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
+                    && gs.feed(plain_buf, ge).is_some()
+                {
+                    global_ai_metrics().inc_guardrail_output_blocked();
+                    lease.mark_closed();
+                    let _ = write_http_chunk_ex(
+                        downstream,
+                        Some(hdr_buf),
+                        GUARDRAIL_SSE_TERMINATE_EVENT,
+                        true,
+                    )
+                    .await;
+                    return Ok(keep_alive);
+                }
                 scanner.feed(plain_buf);
             }
             if write_http_chunk_ex(downstream, Some(hdr_buf), plain_buf, decoder.done)
@@ -1190,6 +1269,20 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
             decoder.push(&tmp[..n], plain_buf);
             if !plain_buf.is_empty() || decoder.done {
                 if !plain_buf.is_empty() {
+                    if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
+                        && gs.feed(plain_buf, ge).is_some()
+                    {
+                        global_ai_metrics().inc_guardrail_output_blocked();
+                        lease.mark_closed();
+                        let _ = write_http_chunk_ex(
+                            downstream,
+                            None,
+                            GUARDRAIL_SSE_TERMINATE_EVENT,
+                            true,
+                        )
+                        .await;
+                        return Ok(keep_alive);
+                    }
                     scanner.feed(plain_buf);
                 }
                 if write_http_chunk_ex(downstream, None, plain_buf, decoder.done)
@@ -1209,6 +1302,20 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
         let mut rem = content_length.unwrap_or(usize::MAX);
         if !initial.is_empty() {
             let take = initial.len().min(rem);
+            if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
+                && gs.feed(&initial[..take], ge).is_some()
+            {
+                global_ai_metrics().inc_guardrail_output_blocked();
+                lease.mark_closed();
+                let _ = write_http_chunk_ex(
+                    downstream,
+                    Some(hdr_buf),
+                    GUARDRAIL_SSE_TERMINATE_EVENT,
+                    true,
+                )
+                .await;
+                return Ok(keep_alive);
+            }
             scanner.feed(&initial[..take]);
             rem = rem.saturating_sub(take);
             let done_now = rem == 0;
@@ -1243,6 +1350,15 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
             if n == 0 {
                 lease.mark_closed();
                 break;
+            }
+            if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
+                && gs.feed(&tmp[..n], ge).is_some()
+            {
+                global_ai_metrics().inc_guardrail_output_blocked();
+                lease.mark_closed();
+                let _ = write_http_chunk_ex(downstream, None, GUARDRAIL_SSE_TERMINATE_EVENT, true)
+                    .await;
+                return Ok(keep_alive);
             }
             scanner.feed(&tmp[..n]);
             rem = rem.saturating_sub(n);

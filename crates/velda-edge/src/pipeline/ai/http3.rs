@@ -8,6 +8,9 @@ use http::{StatusCode, Version};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use velda_ai::auth::extract_bearer;
 use velda_ai::error::OpenAiErrorKind;
+use velda_ai::guardrail::{
+    AiGuardrailEngine, GUARDRAIL_SSE_TERMINATE_EVENT, GuardrailInputOutcome, SseGuardrailScanner,
+};
 use velda_ai::metrics::global_ai_metrics;
 use velda_ai::quota::AiQuotaLedger;
 use velda_ai::scanner::{
@@ -183,10 +186,26 @@ async fn handle_ai_h3_request(
         return;
     }
 
-    let body_bytes = req.body.to_bytes();
+    let mut body_bytes = req.body.to_bytes();
     if body_bytes.len() > max_body_bytes {
         send_h3_openai_error(responder, OpenAiErrorKind::PayloadTooLarge).await;
         return;
+    }
+
+    if let Some(ref guardrail) = listener.guardrail {
+        let mut guard_buf = Vec::new();
+        match guardrail.evaluate_json_input(&body_bytes, &mut guard_buf) {
+            GuardrailInputOutcome::Pass => {}
+            GuardrailInputOutcome::Redacted => {
+                global_ai_metrics().inc_guardrail_redacted();
+                body_bytes = Bytes::from(guard_buf);
+            }
+            GuardrailInputOutcome::Blocked(_) => {
+                global_ai_metrics().inc_guardrail_blocked();
+                send_h3_openai_error(responder, OpenAiErrorKind::GuardrailBlocked).await;
+                return;
+            }
+        }
     }
 
     let scan = match scan_openai_request(&body_bytes) {
@@ -253,6 +272,7 @@ async fn handle_ai_h3_request(
     };
 
     let err_responder = responder.clone();
+    let guardrail_ref = listener.guardrail.as_deref();
     let res = if upstream.is_http2() {
         forward_h3_to_h2(
             responder,
@@ -265,6 +285,7 @@ async fn handle_ai_h3_request(
             core_lane,
             key_idx,
             now_unix,
+            guardrail_ref,
         )
         .await
     } else {
@@ -279,6 +300,7 @@ async fn handle_ai_h3_request(
             core_lane,
             key_idx,
             now_unix,
+            guardrail_ref,
         )
         .await
     };
@@ -303,6 +325,7 @@ async fn forward_h3_to_h2(
     core_lane: usize,
     key_idx: u32,
     now_unix: u64,
+    guardrail: Option<&AiGuardrailEngine>,
 ) -> Result<(), UpstreamForwardErr> {
     let mut lease = upstream
         .acquire_http2(prefix_hash)
@@ -435,10 +458,28 @@ async fn forward_h3_to_h2(
         })?;
 
     let mut scanner = SseUsageScanner::new();
+    let mut guard_scanner = if status == 200 {
+        guardrail
+            .filter(|g| g.scans_output())
+            .map(|_| SseGuardrailScanner::new())
+    } else {
+        None
+    };
     while let Some(chunk) = response.body.recv_chunk().await.map_err(|_| {
         send_stream.send_reset(H2ErrorCode::CANCEL);
         UpstreamForwardErr::MidStreamIo
     })? {
+        if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
+            && gs.feed(&chunk, ge).is_some()
+        {
+            global_ai_metrics().inc_guardrail_output_blocked();
+            send_stream.send_reset(H2ErrorCode::CANCEL);
+            let _ = sender
+                .send_chunk(Bytes::from_static(GUARDRAIL_SSE_TERMINATE_EVENT))
+                .await;
+            let _ = sender.finish().await;
+            return Ok(());
+        }
         scanner.feed(&chunk);
         if sender.send_chunk(chunk).await.is_err() {
             send_stream.send_reset(H2ErrorCode::CANCEL);
@@ -485,6 +526,7 @@ async fn forward_h3_to_h1(
     core_lane: usize,
     key_idx: u32,
     now_unix: u64,
+    guardrail: Option<&AiGuardrailEngine>,
 ) -> Result<(), UpstreamForwardErr> {
     let mut lease = upstream
         .acquire(prefix_hash)
@@ -685,6 +727,13 @@ async fn forward_h3_to_h1(
         })?;
 
     let mut scanner = SseUsageScanner::new();
+    let mut guard_scanner = if status == 200 {
+        guardrail
+            .filter(|g| g.scans_output())
+            .map(|_| SseGuardrailScanner::new())
+    } else {
+        None
+    };
     let initial = &resp_buf[header_end..];
     let mut plain_buf = Vec::with_capacity(4096);
 
@@ -692,6 +741,17 @@ async fn forward_h3_to_h1(
         let mut decoder = StreamChunkDecoder::new();
         decoder.push(initial, &mut plain_buf);
         if !plain_buf.is_empty() {
+            if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
+                && gs.feed(&plain_buf, ge).is_some()
+            {
+                global_ai_metrics().inc_guardrail_output_blocked();
+                lease.mark_closed();
+                let _ = sender
+                    .send_chunk(Bytes::from_static(GUARDRAIL_SSE_TERMINATE_EVENT))
+                    .await;
+                let _ = sender.finish().await;
+                return Ok(());
+            }
             scanner.feed(&plain_buf);
             if sender
                 .send_chunk(Bytes::copy_from_slice(&plain_buf))
@@ -717,6 +777,17 @@ async fn forward_h3_to_h1(
             };
             decoder.push(&tmp[..n], &mut plain_buf);
             if !plain_buf.is_empty() {
+                if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
+                    && gs.feed(&plain_buf, ge).is_some()
+                {
+                    global_ai_metrics().inc_guardrail_output_blocked();
+                    lease.mark_closed();
+                    let _ = sender
+                        .send_chunk(Bytes::from_static(GUARDRAIL_SSE_TERMINATE_EVENT))
+                        .await;
+                    let _ = sender.finish().await;
+                    return Ok(());
+                }
                 scanner.feed(&plain_buf);
                 if sender
                     .send_chunk(Bytes::copy_from_slice(&plain_buf))
@@ -733,6 +804,17 @@ async fn forward_h3_to_h1(
         let mut rem = content_length.unwrap_or(usize::MAX);
         if !initial.is_empty() {
             let take = initial.len().min(rem);
+            if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
+                && gs.feed(&initial[..take], ge).is_some()
+            {
+                global_ai_metrics().inc_guardrail_output_blocked();
+                lease.mark_closed();
+                let _ = sender
+                    .send_chunk(Bytes::from_static(GUARDRAIL_SSE_TERMINATE_EVENT))
+                    .await;
+                let _ = sender.finish().await;
+                return Ok(());
+            }
             scanner.feed(&initial[..take]);
             rem = rem.saturating_sub(take);
             if sender
@@ -757,6 +839,17 @@ async fn forward_h3_to_h1(
                     return Err(UpstreamForwardErr::MidStreamIo);
                 }
             };
+            if let (Some(gs), Some(ge)) = (guard_scanner.as_mut(), guardrail)
+                && gs.feed(&tmp[..n], ge).is_some()
+            {
+                global_ai_metrics().inc_guardrail_output_blocked();
+                lease.mark_closed();
+                let _ = sender
+                    .send_chunk(Bytes::from_static(GUARDRAIL_SSE_TERMINATE_EVENT))
+                    .await;
+                let _ = sender.finish().await;
+                return Ok(());
+            }
             scanner.feed(&tmp[..n]);
             rem = rem.saturating_sub(n);
             if sender

@@ -3,6 +3,7 @@ pub enum OpenAiErrorKind {
     InvalidJson,
     MissingModel,
     StreamingRequired,
+    GuardrailBlocked,
     Unauthorized,
     KeyDisabled,
     KeyExpired,
@@ -25,7 +26,10 @@ impl OpenAiErrorKind {
     #[inline(always)]
     pub const fn status_code(self) -> u16 {
         match self {
-            Self::InvalidJson | Self::MissingModel | Self::StreamingRequired => 400,
+            Self::InvalidJson
+            | Self::MissingModel
+            | Self::StreamingRequired
+            | Self::GuardrailBlocked => 400,
             Self::Unauthorized | Self::KeyDisabled | Self::KeyExpired => 401,
             Self::ModelNotAllowed => 403,
             Self::ModelNotFound | Self::EndpointNotFound => 404,
@@ -49,6 +53,9 @@ impl OpenAiErrorKind {
             }
             Self::StreamingRequired => {
                 br#"{"error":{"message":"streaming is required (set stream: true)","type":"invalid_request_error","param":"stream","code":"streaming_required"}}"#
+            }
+            Self::GuardrailBlocked => {
+                br#"{"error":{"message":"request blocked by AI guardrail policy","type":"invalid_request_error","param":"messages","code":"guardrail_blocked"}}"#
             }
             Self::Unauthorized => {
                 br#"{"error":{"message":"invalid or missing AI API key","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"#

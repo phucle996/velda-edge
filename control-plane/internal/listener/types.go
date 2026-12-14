@@ -70,11 +70,22 @@ type AiModelMapping struct {
 	LlmUpstreamID string `json:"llm_upstream_id"`
 }
 
+type AiGuardrailConfig struct {
+	Enabled               bool     `json:"enabled"`
+	Action                string   `json:"action,omitempty"`
+	ScanOutput            bool     `json:"scan_output"`
+	DetectSecrets         bool     `json:"detect_secrets"`
+	DetectPII             bool     `json:"detect_pii"`
+	DetectPromptInjection bool     `json:"detect_prompt_injection"`
+	BlockedTerms          []string `json:"blocked_terms,omitempty"`
+}
+
 type AiConfig struct {
-	QuotaETPID    string           `json:"quota_etp_id"`
-	ModelMappings []AiModelMapping `json:"model_mappings"`
-	MaxBodyBytes  uint64           `json:"max_body_bytes,omitempty"`
-	IdleTimeoutMs uint64           `json:"idle_timeout_ms,omitempty"`
+	QuotaETPID    string             `json:"quota_etp_id"`
+	ModelMappings []AiModelMapping   `json:"model_mappings"`
+	MaxBodyBytes  uint64             `json:"max_body_bytes,omitempty"`
+	IdleTimeoutMs uint64             `json:"idle_timeout_ms,omitempty"`
+	Guardrail     *AiGuardrailConfig `json:"guardrail,omitempty"`
 }
 
 type ProtocolConfig struct {

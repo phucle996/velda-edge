@@ -149,6 +149,28 @@ pub struct AiModelMappingConfig {
     pub llm_upstream_id: String,
 }
 
+fn default_guardrail_action() -> String {
+    "block".into()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AiGuardrailConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_guardrail_action")]
+    pub action: String,
+    #[serde(default)]
+    pub scan_output: bool,
+    #[serde(default)]
+    pub detect_secrets: bool,
+    #[serde(default)]
+    pub detect_pii: bool,
+    #[serde(default)]
+    pub detect_prompt_injection: bool,
+    #[serde(default)]
+    pub blocked_terms: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AiListenerConfig {
     pub quota_etp_id: String,
@@ -158,6 +180,8 @@ pub struct AiListenerConfig {
     pub max_body_bytes: Option<usize>,
     #[serde(default)]
     pub idle_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub guardrail: Option<AiGuardrailConfig>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

@@ -720,6 +720,132 @@ function AiSection({
             </div>
           )}
         </div>
+
+        <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/50 dark:bg-[#141619] p-3 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                L1 Prompt Guardrail (Wire-Speed SIMD / DFA)
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                Zero-IO in-memory protection against secret leaks, PII, prompt injection, and forbidden phrases on input and SSE output streams.
+              </div>
+            </div>
+            <Switch
+              checked={value.guardrail.enabled}
+              disabled={disabled}
+              onChange={(enabled) =>
+                onChange({ ...value, guardrail: { ...value.guardrail, enabled } })
+              }
+              label="Enable L1 Guardrail"
+            />
+          </div>
+
+          {value.guardrail.enabled && (
+            <div className="space-y-3 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Input Policy Action" hint="prompt injection always blocks">
+                  <Select
+                    value={value.guardrail.action}
+                    disabled={disabled}
+                    onChange={(e) =>
+                      onChange({
+                        ...value,
+                        guardrail: {
+                          ...value.guardrail,
+                          action: e.target.value === 'redact' ? 'redact' : 'block',
+                        },
+                      })
+                    }
+                  >
+                    <option value="block">Block (HTTP 400 guardrail_blocked)</option>
+                    <option value="redact">Redact (mask secrets/PII with [REDACTED])</option>
+                  </Select>
+                </Field>
+                <div className="flex items-end pb-1.5">
+                  <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
+                    <Switch
+                      checked={value.guardrail.scan_output}
+                      disabled={disabled}
+                      onChange={(scan_output) =>
+                        onChange({ ...value, guardrail: { ...value.guardrail, scan_output } })
+                      }
+                      label="Scan SSE Output"
+                    />
+                    <span>Scan SSE output chunks &amp; cancel GPU on leak</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-4 text-xs text-[#24292E] dark:text-[#CCCCDC]">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={value.guardrail.detect_secrets}
+                    onChange={(e) =>
+                      onChange({
+                        ...value,
+                        guardrail: { ...value.guardrail, detect_secrets: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>Secrets (API Keys, AWS, GitHub, JWT, PEM)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={value.guardrail.detect_pii}
+                    onChange={(e) =>
+                      onChange({
+                        ...value,
+                        guardrail: { ...value.guardrail, detect_pii: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>PII (Luhn Credit Cards, SSN, Emails)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={value.guardrail.detect_prompt_injection}
+                    onChange={(e) =>
+                      onChange({
+                        ...value,
+                        guardrail: {
+                          ...value.guardrail,
+                          detect_prompt_injection: e.target.checked,
+                        },
+                      })
+                    }
+                  />
+                  <span>Prompt Injection Signatures</span>
+                </label>
+              </div>
+
+              <Field label="Custom Blocked Terms" hint="one phrase per line, ASCII case-insensitive (≤ 256)">
+                <textarea
+                  rows={3}
+                  disabled={disabled}
+                  placeholder={'Project-Orion\ninternal-secret-codename'}
+                  value={value.guardrail.blocked_terms.join('\n')}
+                  onChange={(e) =>
+                    onChange({
+                      ...value,
+                      guardrail: {
+                        ...value.guardrail,
+                        blocked_terms: e.target.value.split('\n'),
+                      },
+                    })
+                  }
+                  className="w-full rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#111217] px-2.5 py-1.5 text-xs mono text-[#24292E] dark:text-[#E6E9F0] focus:outline-none focus:ring-1 focus:ring-blue-500"
+                />
+              </Field>
+            </div>
+          )}
+        </div>
       </div>
     </Panel>
   );

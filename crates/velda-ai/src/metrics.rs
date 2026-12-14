@@ -26,6 +26,9 @@ struct AiMetricsSlot {
     quota_store_fail_closed_total: AtomicU64,
     model_unavailable_total: AtomicU64,
     missing_usage_total: AtomicU64,
+    guardrail_blocked_total: AtomicU64,
+    guardrail_redacted_total: AtomicU64,
+    guardrail_output_blocked_total: AtomicU64,
 }
 
 impl AiMetricsSlot {
@@ -48,6 +51,9 @@ impl AiMetricsSlot {
             quota_store_fail_closed_total: AtomicU64::new(0),
             model_unavailable_total: AtomicU64::new(0),
             missing_usage_total: AtomicU64::new(0),
+            guardrail_blocked_total: AtomicU64::new(0),
+            guardrail_redacted_total: AtomicU64::new(0),
+            guardrail_output_blocked_total: AtomicU64::new(0),
         }
     }
 }
@@ -76,6 +82,9 @@ pub struct AiMetricsSnapshot {
     pub quota_store_fail_closed_total: u64,
     pub model_unavailable_total: u64,
     pub missing_usage_total: u64,
+    pub guardrail_blocked_total: u64,
+    pub guardrail_redacted_total: u64,
+    pub guardrail_output_blocked_total: u64,
     pub input_tokens_total: u64,
     pub output_tokens_total: u64,
     pub active_inflight: i64,
@@ -151,6 +160,27 @@ impl AiMetrics {
     pub fn inc_missing_usage(&self) {
         self.slot()
             .missing_usage_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    pub fn inc_guardrail_blocked(&self) {
+        self.slot()
+            .guardrail_blocked_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    pub fn inc_guardrail_redacted(&self) {
+        self.slot()
+            .guardrail_redacted_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    pub fn inc_guardrail_output_blocked(&self) {
+        self.slot()
+            .guardrail_output_blocked_total
             .fetch_add(1, Ordering::Relaxed);
     }
 
@@ -238,6 +268,15 @@ impl AiMetrics {
             out.missing_usage_total = out
                 .missing_usage_total
                 .wrapping_add(s.missing_usage_total.load(Ordering::Relaxed));
+            out.guardrail_blocked_total = out
+                .guardrail_blocked_total
+                .wrapping_add(s.guardrail_blocked_total.load(Ordering::Relaxed));
+            out.guardrail_redacted_total = out
+                .guardrail_redacted_total
+                .wrapping_add(s.guardrail_redacted_total.load(Ordering::Relaxed));
+            out.guardrail_output_blocked_total = out
+                .guardrail_output_blocked_total
+                .wrapping_add(s.guardrail_output_blocked_total.load(Ordering::Relaxed));
             out.input_tokens_total = out
                 .input_tokens_total
                 .wrapping_add(s.input_tokens_total.load(Ordering::Relaxed));
