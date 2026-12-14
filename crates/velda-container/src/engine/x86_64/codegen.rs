@@ -396,8 +396,10 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                     pending_jumps.push((j_def, default.pc));
                 }
                 Op::Return => {
-                    let j = cb.jmp_rel32();
-                    epilogue_jumps.push(j);
+                    if pc + 1 < vf.ops.len() {
+                        let j = cb.jmp_rel32();
+                        epilogue_jumps.push(j);
+                    }
                 }
                 Op::Call(callee) => {
                     let c = cb.call_rel32();
@@ -677,30 +679,39 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                         8 => cb.emit(&[0x49, 0x89, 0x0C, 0x04]), // mov [r12 + rax], rcx
                         _ => unreachable!(),
                     }
-                    // Mark dirty bitmap bit(s):
+                    // Mark dirty bitmap bit(s) using single-uop register `bts` + `or` (avoids microcoded `bts [mem], reg`).
                     // mov rsi, [rbx + OFF_DIRTY_BITMAP]
                     cb.emit(&[0x48, 0x8B, 0xB3]);
                     cb.emit_i32(OFF_DIRTY_BITMAP);
-                    // mov rdi, rax; shr rdi, 12; bts [rsi], rdi
+                    // mov rdi, rax; shr rdi, 12; mov rdx, rdi; shr rdx, 6; xor r8d, r8d; bts r8, rdi; or [rsi + rdx*8], r8
                     cb.emit(&[
-                        0x48, 0x89, 0xC7, 0x48, 0xC1, 0xEF, 0x0C, 0x48, 0x0F, 0xAB, 0x3E,
+                        0x48, 0x89, 0xC7, 0x48, 0xC1, 0xEF, 0x0C, 0x48, 0x89, 0xFA, 0x48, 0xC1,
+                        0xEA, 0x06, 0x45, 0x31, 0xC0, 0x49, 0x0F, 0xAB, 0xF8, 0x4C, 0x09, 0x04,
+                        0xD6,
                     ]);
                     if width > 1 {
-                        // lea rdi, [rax + width - 1]; shr rdi, 12; bts [rsi], rdi
+                        // lea r9, [rax + width - 1]; shr r9, 12; cmp r9, rdi; je same_page
                         cb.emit(&[
-                            0x48,
+                            0x4C,
                             0x8D,
-                            0x78,
+                            0x48,
                             (width - 1) as u8,
-                            0x48,
+                            0x49,
                             0xC1,
-                            0xEF,
+                            0xE9,
                             0x0C,
-                            0x48,
-                            0x0F,
-                            0xAB,
-                            0x3E,
+                            0x49,
+                            0x39,
+                            0xF9,
                         ]);
+                        let j_same = cb.jcc_rel32(0x84);
+                        // mov rdx, r9; shr rdx, 6; xor r8d, r8d; bts r8, r9; or [rsi + rdx*8], r8
+                        cb.emit(&[
+                            0x4C, 0x89, 0xCA, 0x48, 0xC1, 0xEA, 0x06, 0x45, 0x31, 0xC0, 0x4D, 0x0F,
+                            0xAB, 0xC8, 0x4C, 0x09, 0x04, 0xD6,
+                        ]);
+                        let same = cb.pos();
+                        cb.patch_rel32(j_same, same);
                     }
                 }
 
@@ -727,8 +738,14 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                     cb.push_vsp_rax();
                 }
                 Op::I64Const(c) => {
-                    cb.emit(&[0x48, 0xB8]);
-                    cb.emit_u64(c as u64);
+                    let u = c as u64;
+                    if u <= u32::MAX as u64 {
+                        cb.bytes.push(0xB8);
+                        cb.emit_u32(u as u32);
+                    } else {
+                        cb.emit(&[0x48, 0xB8]);
+                        cb.emit_u64(u);
+                    }
                     cb.push_vsp_rax();
                 }
                 Op::F64Const(bits) => {
@@ -867,8 +884,8 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                     let ok = cb.pos();
                     cb.patch_rel32(j_ok1, ok);
                     cb.patch_rel32(j_ok2, ok);
-                    // cdq; idiv ecx; mov eax, eax
-                    cb.emit(&[0x99, 0xF7, 0xF9, 0x89, 0xC0]);
+                    // cdq; idiv ecx (writing eax zero-extends to rax)
+                    cb.emit(&[0x99, 0xF7, 0xF9]);
                     cb.push_vsp_rax();
                 }
                 Op::I32DivU => {
@@ -878,8 +895,8 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                     cb.emit_trap_jump(trap_exit, TRAP_DIV_BY_ZERO, func_idx, None);
                     let nz = cb.pos();
                     cb.patch_rel32(j_nz, nz);
-                    // xor edx, edx; div ecx; mov eax, eax
-                    cb.emit(&[0x31, 0xD2, 0xF7, 0xF1, 0x89, 0xC0]);
+                    // xor edx, edx; div ecx (writing eax zero-extends to rax)
+                    cb.emit(&[0x31, 0xD2, 0xF7, 0xF1]);
                     cb.push_vsp_rax();
                 }
                 Op::I32RemS => {

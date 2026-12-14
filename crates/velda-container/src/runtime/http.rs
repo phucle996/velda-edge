@@ -93,25 +93,25 @@ impl ContainerInstance {
         let fuel_limit = input.fuel_limit.min(image.module.limits.max_fuel);
 
         if self.body_cap > 0 && body.len() > self.body_cap {
-            return SliceStart::Done(Box::new(self.limit_error_outcome(
+            return SliceStart::Done(self.limit_error_outcome(
                 image,
                 input,
                 fuel_limit,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 b"Payload Too Large",
                 413,
-            )));
+            ));
         }
 
         if prepare_request_arena(self, meta, input, headers, body).is_err() {
-            return SliceStart::Done(Box::new(self.limit_error_outcome(
+            return SliceStart::Done(self.limit_error_outcome(
                 image,
                 input,
                 fuel_limit,
                 StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
                 b"Request Header Fields Too Large",
                 431,
-            )));
+            ));
         }
 
         let t0 = velda_core::clock::fast_now();
@@ -133,22 +133,24 @@ impl ContainerInstance {
                 fuel_limit,
                 slice_fuel,
             ) {
-                Ok((st, SliceExecResult::Yielded)) => SliceStart::Yielded(ContainerSliceRun {
-                    engine: SliceEngineState::Native(Box::new(st)),
-                    t0,
-                    fuel_limit,
-                    yields: 1,
-                    host_calls: host.host_calls,
-                    header_reads: host.header_reads,
-                    header_writes: host.header_writes,
-                    etp_calls: host.etp_calls,
-                    pending_out: None,
-                }),
+                Ok((st, SliceExecResult::Yielded)) => {
+                    SliceStart::Yielded(Box::new(ContainerSliceRun {
+                        engine: SliceEngineState::Native(Box::new(st)),
+                        t0,
+                        fuel_limit,
+                        yields: 1,
+                        host_calls: host.host_calls,
+                        header_reads: host.header_reads,
+                        header_writes: host.header_writes,
+                        etp_calls: host.etp_calls,
+                        pending_out: None,
+                    }))
+                }
                 Ok((st, SliceExecResult::PendingEtp)) => {
                     let call = host.pending_etp.take().expect("pending_etp populated");
                     let pending_out = Some((call.out_ptr, call.out_cap));
                     SliceStart::PendingEtp(
-                        ContainerSliceRun {
+                        Box::new(ContainerSliceRun {
                             engine: SliceEngineState::Native(Box::new(st)),
                             t0,
                             fuel_limit,
@@ -158,28 +160,26 @@ impl ContainerInstance {
                             header_writes: host.header_writes,
                             etp_calls: host.etp_calls,
                             pending_out,
-                        },
+                        }),
                         call,
                     )
                 }
-                Ok((st, SliceExecResult::Done(val))) => {
-                    SliceStart::Done(Box::new(self.finish_http(
-                        image,
-                        input,
-                        t0,
-                        fuel_limit,
-                        st.remaining_fuel(),
-                        host.host_calls,
-                        host.header_reads,
-                        host.header_writes,
-                        host.etp_calls,
-                        Ok(val),
-                        headers,
-                        body,
-                        out_status,
-                    )))
-                }
-                Err(trap) => SliceStart::Done(Box::new(self.finish_http(
+                Ok((st, SliceExecResult::Done(val))) => SliceStart::Done(self.finish_http(
+                    image,
+                    input,
+                    t0,
+                    fuel_limit,
+                    st.remaining_fuel(),
+                    host.host_calls,
+                    host.header_reads,
+                    host.header_writes,
+                    host.etp_calls,
+                    Ok(val),
+                    headers,
+                    body,
+                    out_status,
+                )),
+                Err(trap) => SliceStart::Done(self.finish_http(
                     image,
                     input,
                     t0,
@@ -193,10 +193,30 @@ impl ContainerInstance {
                     headers,
                     body,
                     out_status,
-                ))),
+                )),
             };
         }
 
+        self.start_http_slice_vm(
+            image, input, t0, fuel_limit, slice_fuel, host, headers, body, out_status,
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn start_http_slice_vm(
+        &mut self,
+        image: &ContainerImage,
+        input: &RequestInput<'_>,
+        t0: velda_core::clock::FastTimestamp,
+        fuel_limit: u64,
+        slice_fuel: u64,
+        mut host: ContainerHostCtx,
+        headers: &mut HeaderWorkspace,
+        body: &mut Body,
+        out_status: Option<&mut StatusCode>,
+    ) -> SliceStart {
         match start_vm_slice(
             &image.module,
             &mut self.arena,
@@ -206,7 +226,7 @@ impl ContainerInstance {
             fuel_limit,
             slice_fuel,
         ) {
-            Ok((st, VmSliceResult::Yielded)) => SliceStart::Yielded(ContainerSliceRun {
+            Ok((st, VmSliceResult::Yielded)) => SliceStart::Yielded(Box::new(ContainerSliceRun {
                 engine: SliceEngineState::Vm(Box::new(st)),
                 t0,
                 fuel_limit,
@@ -216,12 +236,12 @@ impl ContainerInstance {
                 header_writes: host.header_writes,
                 etp_calls: host.etp_calls,
                 pending_out: None,
-            }),
+            })),
             Ok((st, VmSliceResult::PendingEtp)) => {
                 let call = host.pending_etp.take().expect("pending_etp populated");
                 let pending_out = Some((call.out_ptr, call.out_cap));
                 SliceStart::PendingEtp(
-                    ContainerSliceRun {
+                    Box::new(ContainerSliceRun {
                         engine: SliceEngineState::Vm(Box::new(st)),
                         t0,
                         fuel_limit,
@@ -231,11 +251,11 @@ impl ContainerInstance {
                         header_writes: host.header_writes,
                         etp_calls: host.etp_calls,
                         pending_out,
-                    },
+                    }),
                     call,
                 )
             }
-            Ok((st, VmSliceResult::Done(val))) => SliceStart::Done(Box::new(self.finish_http(
+            Ok((st, VmSliceResult::Done(val))) => SliceStart::Done(self.finish_http(
                 image,
                 input,
                 t0,
@@ -249,8 +269,8 @@ impl ContainerInstance {
                 headers,
                 body,
                 out_status,
-            ))),
-            Err(trap) => SliceStart::Done(Box::new(self.finish_http(
+            )),
+            Err(trap) => SliceStart::Done(self.finish_http(
                 image,
                 input,
                 t0,
@@ -264,7 +284,7 @@ impl ContainerInstance {
                 headers,
                 body,
                 out_status,
-            ))),
+            )),
         }
     }
 
@@ -332,7 +352,7 @@ impl ContainerInstance {
                     SliceEngineState::Native(st) => st.remaining_fuel(),
                     SliceEngineState::Vm(st) => st.remaining_fuel(),
                 };
-                SliceStep::Done(Box::new(self.finish_http(
+                SliceStep::Done(self.finish_http(
                     image,
                     input,
                     run.t0,
@@ -346,9 +366,9 @@ impl ContainerInstance {
                     headers,
                     body,
                     out_status,
-                )))
+                ))
             }
-            Err(trap) => SliceStep::Done(Box::new(self.finish_http(
+            Err(trap) => SliceStep::Done(self.finish_http(
                 image,
                 input,
                 run.t0,
@@ -362,7 +382,7 @@ impl ContainerInstance {
                 headers,
                 body,
                 out_status,
-            ))),
+            )),
         }
     }
 
@@ -378,7 +398,7 @@ impl ContainerInstance {
         out_status: Option<&mut StatusCode>,
     ) -> SliceStep {
         let Some((out_ptr, out_cap)) = run.pending_out.take() else {
-            return SliceStep::Done(Box::new(self.finish_http(
+            return SliceStep::Done(self.finish_http(
                 image,
                 input,
                 run.t0,
@@ -394,7 +414,7 @@ impl ContainerInstance {
                 headers,
                 body,
                 out_status,
-            )));
+            ));
         };
 
         let rv: i32 = match reply {
@@ -439,6 +459,8 @@ impl ContainerInstance {
         self.prev_log_len = 0;
     }
 
+    #[cold]
+    #[inline(never)]
     fn limit_error_outcome(
         &self,
         image: &ContainerImage,

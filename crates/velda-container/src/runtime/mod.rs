@@ -296,16 +296,16 @@ pub struct ContainerOutcome {
 }
 
 pub enum SliceStart {
-    Yielded(ContainerSliceRun),
-    PendingEtp(ContainerSliceRun, PendingEtpCall),
-    Done(Box<ContainerOutcome>),
+    Yielded(Box<ContainerSliceRun>),
+    PendingEtp(Box<ContainerSliceRun>, PendingEtpCall),
+    Done(ContainerOutcome),
 }
 
 #[derive(Debug)]
 pub enum SliceStep {
     Yielded { yields: u32 },
     PendingEtp(PendingEtpCall),
-    Done(Box<ContainerOutcome>),
+    Done(ContainerOutcome),
 }
 
 pub(crate) enum SliceEngineState {

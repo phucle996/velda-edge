@@ -177,7 +177,7 @@ impl ContainerWorker {
                 &mut req.body,
                 None,
             ) {
-                SliceStart::Done(done) => (*done, None),
+                SliceStart::Done(done) => (done, None),
                 SliceStart::Yielded(run) => (
                     ContainerOutcome {
                         action: Action::Continue,
@@ -198,7 +198,7 @@ impl ContainerWorker {
             if let Some((mut run_state, mut cur_step)) = step.take() {
                 run = loop {
                     match cur_step {
-                        SliceStep::Done(done) => break *done,
+                        SliceStep::Done(done) => break done,
                         SliceStep::Yielded { .. } => {
                             tokio::task::yield_now().await;
                             cur_step = inst.resume_http_slice(
