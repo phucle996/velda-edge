@@ -295,6 +295,8 @@ var AllPermissions = []string{
 	"observability:traces:read",
 	"observability:connections:read",
 	"observability:connections:write",
+	"observability:alerts:read",
+	"observability:alerts:write",
 	"audit:read",
 	"users:read",
 	"users:create",

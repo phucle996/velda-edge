@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
+  Bell,
   BookOpen,
   Box,
   Cable,
@@ -73,6 +74,7 @@ export function TopbarSearch() {
       { id: 'p-metrics', label: t('nav.metrics'), group: 'pages', keywords: 'metrics promql prometheus charts graphs telemetry', path: '/obs/metrics', icon: Activity, perm: 'observability:metrics:read', action: go('/obs/metrics') },
       { id: 'p-logs', label: t('nav.logs'), group: 'pages', keywords: 'logs loki logql clickhouse elasticsearch access log', path: '/obs/logs', icon: FileText, perm: 'observability:logs:read', action: go('/obs/logs') },
       { id: 'p-tracing', label: t('nav.tracing'), group: 'pages', keywords: 'tracing traces tempo jaeger spans otlp', path: '/obs/tracing', icon: GitBranch, perm: 'observability:traces:read', action: go('/obs/tracing') },
+      { id: 'p-alerts', label: t('nav.alerts'), group: 'pages', keywords: 'alerts notifications rules slack discord telegram webhook oom tls expiry', path: '/obs/alerts', icon: Bell, perm: 'observability:alerts:read', action: go('/obs/alerts') },
       { id: 'p-connections', label: t('nav.connections'), group: 'pages', keywords: 'connections observability datasources prometheus loki tempo', path: '/obs/connections', icon: Plug, perm: 'observability:connections:read', action: go('/obs/connections') },
       { id: 'p-changes', label: t('nav.changes'), group: 'pages', keywords: 'changes pull request pr diff commits draft publish', path: '/changes', icon: GitPullRequest, perm: 'changes:read', action: go('/changes') },
       { id: 'p-releases', label: t('nav.releases'), group: 'pages', keywords: 'releases rollback revisions snapshots deploy', path: '/releases', icon: History, perm: 'releases:sync', action: go('/releases') },

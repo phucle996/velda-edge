@@ -791,6 +791,35 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		}
 	}
 
+	var alertChRows []struct {
+		id  string
+		sec string
+	}
+	if rows, err := tx.Query(ctx, `SELECT id, secrets_enc FROM obs_alert_channels WHERE secrets_enc != ''`); err == nil {
+		for rows.Next() {
+			var row struct {
+				id  string
+				sec string
+			}
+			if rows.Scan(&row.id, &row.sec) == nil {
+				alertChRows = append(alertChRows, row)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, row := range alertChRows {
+		nextSec, changed, err := r.secrets.ReSeal(row.sec)
+		if err != nil {
+			return nil, errx.Internal("rekey obs alert channel "+row.id, err)
+		}
+		if changed {
+			if _, err := tx.Exec(ctx, `UPDATE obs_alert_channels SET secrets_enc = ?, updated_at = ? WHERE id = ?`, nextSec, now, row.id); err != nil {
+				return nil, errx.Internal("update rekeyed obs alert channel "+row.id, err)
+			}
+			res.ObsConnections++
+		}
+	}
+
 	type blobRow struct {
 		id string
 		b  []byte

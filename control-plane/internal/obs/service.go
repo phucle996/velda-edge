@@ -12,12 +12,14 @@ import (
 )
 
 type Service struct {
-	repo *Repository
+	repo   *Repository
+	alerts *AlertRepository
 }
 
 func NewService(store *db.Store, secrets *secretbox.Box) *Service {
 	return &Service{
-		repo: NewRepository(store, secrets),
+		repo:   NewRepository(store, secrets),
+		alerts: NewAlertRepository(store, secrets),
 	}
 }
 

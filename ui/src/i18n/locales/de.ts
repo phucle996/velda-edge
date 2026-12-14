@@ -19,6 +19,7 @@ const de = {
     metrics: 'Metriken',
     logs: 'Logs',
     tracing: 'Tracing',
+    alerts: 'Alarme',
     connections: 'Verbindungen',
     changes: 'Änderungsanträge',
     releases: 'Releases',

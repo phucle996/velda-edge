@@ -19,6 +19,7 @@ const zh = {
     metrics: '指标',
     logs: '日志',
     tracing: '链路追踪',
+    alerts: '告警',
     connections: '数据源连接',
     changes: '变更请求',
     releases: '版本发布',

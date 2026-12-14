@@ -19,6 +19,7 @@ const ko = {
     metrics: '메트릭',
     logs: '로그',
     tracing: '트레이싱',
+    alerts: '알림',
     connections: '연결',
     changes: '변경 요청',
     releases: '릴리스',

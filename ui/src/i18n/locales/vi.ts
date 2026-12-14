@@ -19,6 +19,7 @@ const vi = {
     metrics: 'Chỉ số (Metrics)',
     logs: 'Nhật ký (Logs)',
     tracing: 'Truy vết (Tracing)',
+    alerts: 'Cảnh báo',
     connections: 'Kết nối',
     changes: 'Yêu cầu thay đổi',
     releases: 'Phiên bản phát hành',

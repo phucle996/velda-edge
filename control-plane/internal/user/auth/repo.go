@@ -119,7 +119,8 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
 					"releases:sync", "releases:rollback",
 					"observability:metrics:read", "observability:logs:read",
 					"observability:traces:read", "observability:connections:read",
-					"observability:connections:write", "audit:read",
+					"observability:connections:write", "observability:alerts:read",
+					"observability:alerts:write", "audit:read",
 				},
 			},
 			{
@@ -139,6 +140,7 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
 					"releases:sync",
 					"observability:metrics:read", "observability:logs:read",
 					"observability:traces:read", "observability:connections:read",
+					"observability:alerts:read",
 				},
 			},
 			{
@@ -152,6 +154,7 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
 					"releases:sync",
 					"observability:metrics:read", "observability:logs:read",
 					"observability:traces:read", "observability:connections:read",
+					"observability:alerts:read",
 					"audit:read",
 				},
 			},
@@ -164,6 +167,7 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
 					"config:export", "changes:read", "releases:sync",
 					"observability:metrics:read", "observability:logs:read",
 					"observability:traces:read", "observability:connections:read",
+					"observability:alerts:read",
 				},
 			},
 			{

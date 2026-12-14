@@ -19,6 +19,7 @@ const es = {
     metrics: 'Métricas',
     logs: 'Registros',
     tracing: 'Trazas',
+    alerts: 'Alertas',
     connections: 'Conexiones',
     changes: 'Solicitudes de cambio',
     releases: 'Versiones',

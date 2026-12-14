@@ -141,6 +141,103 @@ const PREFIX_LIFESPAN_3600: &[u8] = b"velda_pool_connection_lifespan_seconds_buc
 const PREFIX_LIFESPAN_INF: &[u8] = b"velda_pool_connection_lifespan_seconds_bucket{le=\"+Inf\"} ";
 const PREFIX_LIFESPAN_COUNT: &[u8] = b"velda_pool_connection_lifespan_seconds_count ";
 
+const SKELETON_CONTAINER_EXECUTIONS: &[u8] = b"\
+# HELP velda_container_executions_total Cumulative serverless container invocations.\n\
+# TYPE velda_container_executions_total counter\n\
+velda_container_executions_total ";
+
+const HELP_TYPE_CONTAINER_ACTIONS: &[u8] = b"\
+# HELP velda_container_actions_total Cumulative container outcomes grouped by action.\n\
+# TYPE velda_container_actions_total counter\n";
+
+const PREFIX_CONTAINER_ACTIONS: [&[u8]; 3] = [
+    b"velda_container_actions_total{action=\"continue\"} ",
+    b"velda_container_actions_total{action=\"respond\"} ",
+    b"velda_container_actions_total{action=\"reject\"} ",
+];
+
+const HELP_TYPE_CONTAINER_TRAPS: &[u8] = b"\
+# HELP velda_container_traps_total Cumulative container traps grouped by trap reason.\n\
+# TYPE velda_container_traps_total counter\n";
+
+const PREFIX_CONTAINER_TRAPS: [(usize, &[u8]); 13] = [
+    (1, b"velda_container_traps_total{reason=\"out_of_fuel\"} "),
+    (2, b"velda_container_traps_total{reason=\"oob_memory\"} "),
+    (3, b"velda_container_traps_total{reason=\"rodata_write\"} "),
+    (4, b"velda_container_traps_total{reason=\"div_by_zero\"} "),
+    (5, b"velda_container_traps_total{reason=\"int_overflow\"} "),
+    (
+        6,
+        b"velda_container_traps_total{reason=\"invalid_float_to_int\"} ",
+    ),
+    (7, b"velda_container_traps_total{reason=\"unreachable\"} "),
+    (
+        8,
+        b"velda_container_traps_total{reason=\"call_depth_exceeded\"} ",
+    ),
+    (
+        9,
+        b"velda_container_traps_total{reason=\"stack_overflow\"} ",
+    ),
+    (
+        10,
+        b"velda_container_traps_total{reason=\"indirect_call_undefined\"} ",
+    ),
+    (
+        11,
+        b"velda_container_traps_total{reason=\"indirect_call_type_mismatch\"} ",
+    ),
+    (12, b"velda_container_traps_total{reason=\"host_trap\"} "),
+    (
+        13,
+        b"velda_container_traps_total{reason=\"out_of_memory\"} ",
+    ),
+];
+
+const SKELETON_CONTAINER_FUEL: &[u8] = b"\
+# HELP velda_container_fuel_used_total Cumulative Wasm fuel consumed by containers.\n\
+# TYPE velda_container_fuel_used_total counter\n\
+velda_container_fuel_used_total ";
+
+const SKELETON_CONTAINER_HOST_CALLS: &[u8] = b"\
+# HELP velda_container_host_calls_total Cumulative host ABI calls invoked by containers.\n\
+# TYPE velda_container_host_calls_total counter\n\
+velda_container_host_calls_total ";
+
+const SKELETON_CONTAINER_DIRTY_PAGES: &[u8] = b"\
+# HELP velda_container_dirty_pages_total Cumulative dirty memory pages touched by containers.\n\
+# TYPE velda_container_dirty_pages_total counter\n\
+velda_container_dirty_pages_total ";
+
+const SKELETON_CONTAINER_LOG_BYTES: &[u8] = b"\
+# HELP velda_container_log_bytes_total Cumulative container log bytes emitted.\n\
+# TYPE velda_container_log_bytes_total counter\n\
+velda_container_log_bytes_total ";
+
+const SKELETON_CONTAINER_LOG_TRUNCATED: &[u8] = b"\
+# HELP velda_container_log_truncated_total Cumulative container invocations with truncated log buffers.\n\
+# TYPE velda_container_log_truncated_total counter\n\
+velda_container_log_truncated_total ";
+
+const HELP_TYPE_CONTAINER_DURATION: &[u8] = b"\
+# HELP velda_container_duration_seconds Container execution duration histogram in seconds.\n\
+# TYPE velda_container_duration_seconds histogram\n";
+
+const PREFIX_CONTAINER_DUR_1US: &[u8] =
+    b"velda_container_duration_seconds_bucket{le=\"0.000001\"} ";
+const PREFIX_CONTAINER_DUR_5US: &[u8] =
+    b"velda_container_duration_seconds_bucket{le=\"0.000005\"} ";
+const PREFIX_CONTAINER_DUR_20US: &[u8] =
+    b"velda_container_duration_seconds_bucket{le=\"0.00002\"} ";
+const PREFIX_CONTAINER_DUR_100US: &[u8] =
+    b"velda_container_duration_seconds_bucket{le=\"0.0001\"} ";
+const PREFIX_CONTAINER_DUR_500US: &[u8] =
+    b"velda_container_duration_seconds_bucket{le=\"0.0005\"} ";
+const PREFIX_CONTAINER_DUR_2MS: &[u8] = b"velda_container_duration_seconds_bucket{le=\"0.002\"} ";
+const PREFIX_CONTAINER_DUR_10MS: &[u8] = b"velda_container_duration_seconds_bucket{le=\"0.01\"} ";
+const PREFIX_CONTAINER_DUR_INF: &[u8] = b"velda_container_duration_seconds_bucket{le=\"+Inf\"} ";
+const PREFIX_CONTAINER_DUR_COUNT: &[u8] = b"velda_container_duration_seconds_count ";
+
 struct PipelineSlotPrefixes {
     status_requests: Box<[Box<[u8]>]>,
     active_streams: Box<[u8]>,
@@ -493,6 +590,71 @@ impl PrometheusTemplate {
         fast_write_u64(buf, total_lifespans);
         buf.push(b'\n');
 
+        buf.extend_from_slice(SKELETON_CONTAINER_EXECUTIONS);
+        fast_write_u64(buf, snapshot.container.invocations);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(HELP_TYPE_CONTAINER_ACTIONS);
+        for (i, prefix) in PREFIX_CONTAINER_ACTIONS.iter().enumerate() {
+            buf.extend_from_slice(prefix);
+            fast_write_u64(buf, snapshot.container.actions[i]);
+            buf.push(b'\n');
+        }
+
+        buf.extend_from_slice(HELP_TYPE_CONTAINER_TRAPS);
+        for &(idx, prefix) in &PREFIX_CONTAINER_TRAPS {
+            buf.extend_from_slice(prefix);
+            fast_write_u64(buf, snapshot.container.traps[idx]);
+            buf.push(b'\n');
+        }
+
+        buf.extend_from_slice(SKELETON_CONTAINER_FUEL);
+        fast_write_u64(buf, snapshot.container.fuel_used_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(SKELETON_CONTAINER_HOST_CALLS);
+        fast_write_u64(buf, snapshot.container.host_calls_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(SKELETON_CONTAINER_DIRTY_PAGES);
+        fast_write_u64(buf, snapshot.container.dirty_pages_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(SKELETON_CONTAINER_LOG_BYTES);
+        fast_write_u64(buf, snapshot.container.log_bytes_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(SKELETON_CONTAINER_LOG_TRUNCATED);
+        fast_write_u64(buf, snapshot.container.log_truncated_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(HELP_TYPE_CONTAINER_DURATION);
+        let c = &snapshot.container;
+        let b1 = c.duration_le_1us;
+        let b2 = b1.saturating_add(c.duration_le_5us);
+        let b3 = b2.saturating_add(c.duration_le_20us);
+        let b4 = b3.saturating_add(c.duration_le_100us);
+        let b5 = b4.saturating_add(c.duration_le_500us);
+        let b6 = b5.saturating_add(c.duration_le_2ms);
+        let b7 = b6.saturating_add(c.duration_le_10ms);
+        let b_inf = b7.saturating_add(c.duration_gt_10ms);
+
+        for (prefix, val) in [
+            (PREFIX_CONTAINER_DUR_1US, b1),
+            (PREFIX_CONTAINER_DUR_5US, b2),
+            (PREFIX_CONTAINER_DUR_20US, b3),
+            (PREFIX_CONTAINER_DUR_100US, b4),
+            (PREFIX_CONTAINER_DUR_500US, b5),
+            (PREFIX_CONTAINER_DUR_2MS, b6),
+            (PREFIX_CONTAINER_DUR_10MS, b7),
+            (PREFIX_CONTAINER_DUR_INF, b_inf),
+            (PREFIX_CONTAINER_DUR_COUNT, b_inf),
+        ] {
+            buf.extend_from_slice(prefix);
+            fast_write_u64(buf, val);
+            buf.push(b'\n');
+        }
+
         if buf.len() > max_buffer_size_bytes {
             return Err(PluginError::BufferOverflow(max_buffer_size_bytes / 1024));
         }
@@ -536,6 +698,11 @@ mod tests {
         assert!(text.contains("velda_request_duration_seconds_bucket{"));
         assert!(text.contains("velda_connections_total 0"));
         assert!(text.contains("velda_pool_connection_lifespan_seconds_bucket{le=\"+Inf\"} 0"));
+        assert!(text.contains("velda_container_executions_total 0"));
+        assert!(text.contains(r#"velda_container_actions_total{action="respond"} 0"#));
+        assert!(text.contains(r#"velda_container_traps_total{reason="out_of_memory"} 0"#));
+        assert!(text.contains("velda_container_fuel_used_total 0"));
+        assert!(text.contains("velda_container_duration_seconds_bucket{le=\"+Inf\"} 0"));
 
         let err = template
             .format_snapshot_into(&snapshot, &mut buf, 100)

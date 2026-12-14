@@ -19,6 +19,7 @@ const ja = {
     metrics: 'メトリクス',
     logs: 'ログ',
     tracing: 'トレーシング',
+    alerts: 'アラート',
     connections: '接続設定',
     changes: '変更リクエスト',
     releases: 'リリース',

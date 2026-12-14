@@ -19,6 +19,7 @@ const fr = {
     metrics: 'Métriques',
     logs: 'Journaux',
     tracing: 'Traces',
+    alerts: 'Alertes',
     connections: 'Connexions',
     changes: 'Demandes de changement',
     releases: 'Versions',

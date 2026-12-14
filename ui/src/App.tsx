@@ -66,6 +66,9 @@ const LogsPage = lazy(() => import('./features/observability/logs/LogsPage').the
 const TracingPage = lazy(() =>
   import('./features/observability/tracing/TracingPage').then((m) => ({ default: m.TracingPage })),
 );
+const AlertsPage = lazy(() =>
+  import('./features/observability/alerts/AlertsPage').then((m) => ({ default: m.AlertsPage })),
+);
 const RunbookPage = lazy(() =>
   import('./features/runbook/RunbookPage').then((m) => ({ default: m.RunbookPage })),
 );
@@ -188,6 +191,7 @@ function AppRoutes() {
         <Route path="obs/metrics" element={<MetricsPage />} />
         <Route path="obs/logs" element={<LogsPage />} />
         <Route path="obs/tracing" element={<TracingPage />} />
+        <Route path="obs/alerts" element={<AlertsPage />} />
         <Route path="runbook" element={<RunbookPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

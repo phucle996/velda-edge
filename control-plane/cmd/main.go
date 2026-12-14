@@ -125,6 +125,7 @@ func main() {
 	configSvc.SetImportStager(changeSvc.StageImportCommit)
 
 	obsSvc := obs.NewService(store, secrets)
+	obsSvc.StartAlertEvaluator(ctx)
 	copilotSvc := copilot.NewService(store, secrets, copilot.EnvDefaults{
 		Provider: cfg.AIProvider,
 		Endpoint: cfg.AIEndpoint,
