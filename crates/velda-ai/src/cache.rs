@@ -20,7 +20,7 @@ pub const CACHE_MAX_L2_CANDIDATES: usize = 1024;
 pub const CACHE_MAX_SSE_CAPTURE_BYTES: usize = 512 * 1024;
 pub const CACHE_MAX_QUERY_BYTES: usize = 16 * 1024;
 const L2_HYDRATE_TTL_SECS: u64 = 15;
-const L2_NTA_THRESHOLD_BYTES: usize = 64 * 1024;
+const L2_NTA_THRESHOLD_BYTES: usize = 256 * 1024;
 const L2_ENTRY_META_OVERHEAD: usize = 96;
 const RECORD_MAGIC: [u8; 4] = *b"VSC2";
 
@@ -664,41 +664,55 @@ impl AiPromptCache {
         if dim == 0 || dim != query.data.len() {
             return None;
         }
-        let count = bucket.hot.len();
-        let use_nta = bucket.vecs.len() > L2_NTA_THRESHOLD_BYTES;
-        let q_scale = query.scale;
-        let q_slice = &query.data;
-        let mut best_sim = self.similarity_threshold;
-        let mut best_idx: Option<usize> = None;
+        let best = if bucket.vecs.len() > L2_NTA_THRESHOLD_BYTES {
+            #[cfg(target_arch = "x86_64")]
+            {
+                scan_l2_slab::<{ std::arch::x86_64::_MM_HINT_NTA }>(
+                    &bucket.vecs,
+                    &bucket.hot,
+                    dim,
+                    query,
+                    self.similarity_threshold,
+                    now_sec,
+                )
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                scan_l2_slab::<0>(
+                    &bucket.vecs,
+                    &bucket.hot,
+                    dim,
+                    query,
+                    self.similarity_threshold,
+                    now_sec,
+                )
+            }
+        } else {
+            #[cfg(target_arch = "x86_64")]
+            {
+                scan_l2_slab::<{ std::arch::x86_64::_MM_HINT_T1 }>(
+                    &bucket.vecs,
+                    &bucket.hot,
+                    dim,
+                    query,
+                    self.similarity_threshold,
+                    now_sec,
+                )
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                scan_l2_slab::<0>(
+                    &bucket.vecs,
+                    &bucket.hot,
+                    dim,
+                    query,
+                    self.similarity_threshold,
+                    now_sec,
+                )
+            }
+        };
 
-        for idx in 0..count {
-            if use_nta && idx + 2 < count {
-                #[cfg(target_arch = "x86_64")]
-                {
-                    let pref_off = (idx + 2) * dim;
-                    // SAFETY: pref_off < bucket.vecs.len(); _mm_prefetch is a non-faulting hint.
-                    unsafe {
-                        std::arch::x86_64::_mm_prefetch(
-                            bucket.vecs.as_ptr().add(pref_off),
-                            std::arch::x86_64::_MM_HINT_NTA,
-                        );
-                    }
-                }
-            }
-            let hot = &bucket.hot[idx];
-            if hot.expires_at_sec <= now_sec {
-                continue;
-            }
-            let off = idx * dim;
-            let raw = dot_i8(&bucket.vecs[off..off + dim], q_slice);
-            let sim = (raw as f32) * (hot.scale * q_scale);
-            if sim >= best_sim {
-                best_sim = sim;
-                best_idx = Some(idx);
-            }
-        }
-
-        let idx = best_idx?;
+        let (idx, best_sim) = best?;
         bucket.hot[idx].referenced.store(true, Ordering::Relaxed);
         bucket.referenced.store(true, Ordering::Relaxed);
         let cold = &bucket.cold[idx];
@@ -732,6 +746,54 @@ impl AiPromptCache {
         guard.bytes_used = guard.bytes_used.saturating_add_signed(delta);
         guard.enforce_budget(namespace_hash, self.max_bytes_per_shard, now_sec);
     }
+}
+
+#[inline]
+fn scan_l2_slab<const PREFETCH_HINT: i32>(
+    vecs: &[i8],
+    hot: &[L2HotMeta],
+    dim: usize,
+    query: &QuantizedVec,
+    threshold: f32,
+    now_sec: u64,
+) -> Option<(usize, f32)> {
+    let count = hot.len();
+    let q_scale = query.scale;
+    let q_slice = &query.data;
+    let mut best_sim = threshold;
+    let mut best_idx: Option<usize> = None;
+
+    for (idx, meta) in hot.iter().enumerate() {
+        if idx + 1 < count {
+            #[cfg(target_arch = "x86_64")]
+            {
+                let base = (idx + 1) * dim;
+                let mut cl = 0usize;
+                while cl < dim {
+                    // SAFETY: base + cl < vecs.len(); _mm_prefetch is a non-faulting hint.
+                    unsafe {
+                        std::arch::x86_64::_mm_prefetch(
+                            vecs.as_ptr().add(base + cl),
+                            PREFETCH_HINT,
+                        );
+                    }
+                    cl += 64;
+                }
+            }
+        }
+        if meta.expires_at_sec <= now_sec {
+            continue;
+        }
+        let off = idx * dim;
+        let raw = dot_i8(&vecs[off..off + dim], q_slice);
+        let sim = (raw as f32) * (meta.scale * q_scale);
+        if sim >= best_sim {
+            best_sim = sim;
+            best_idx = Some(idx);
+        }
+    }
+
+    best_idx.map(|i| (i, best_sim))
 }
 
 #[cfg(target_arch = "x86_64")]
