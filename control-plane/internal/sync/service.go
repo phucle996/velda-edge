@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/phucle/velda-edge/control-plane/internal/aigw"
 	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
@@ -56,6 +57,7 @@ type Service struct {
 	listeners            *listener.Repository
 	upstreams            *upstream.Repository
 	containers           *container.Repository
+	aigwRepo             *aigw.Repository
 	tlsRepo              *tlspkg.Repository
 	etps                 *etp.Repository
 	plugins              *plugin.Repository
@@ -82,6 +84,7 @@ func NewService(
 		listeners:  listeners,
 		upstreams:  upstreams,
 		containers: container.NewRepository(store),
+		aigwRepo:   aigw.NewRepository(store, secrets, dpSealer),
 		tlsRepo:    tlsRepo,
 		etps:       etps,
 		plugins:    plugins,
@@ -170,15 +173,38 @@ func (s *Service) ReadWorkingDraft(ctx context.Context) (WorkingDraft, error) {
 	if err != nil {
 		return WorkingDraft{}, err
 	}
+	var llmUps []aigw.LlmUpstream
+	var aiKeys []aigw.AiKey
+	if s.aigwRepo != nil {
+		llmUps, err = s.aigwRepo.ListAllLlmUpstreamsForSync(ctx)
+		if err != nil {
+			return WorkingDraft{}, err
+		}
+		aiKeys, err = s.aigwRepo.ListAllAiKeysForSync(ctx)
+		if err != nil {
+			return WorkingDraft{}, err
+		}
+	}
 	return WorkingDraft{
-		Listeners:  lsns,
-		Upstreams:  ups,
-		Containers: ctrs,
-		TLS:        tlsItems,
-		ETPs:       etpItems,
-		Plugins:    plgs,
-		Routes:     rts,
+		Listeners:    lsns,
+		Upstreams:    ups,
+		Containers:   ctrs,
+		LlmUpstreams: llmUps,
+		AiKeys:       aiKeys,
+		TLS:          tlsItems,
+		ETPs:         etpItems,
+		Plugins:      plgs,
+		Routes:       rts,
 	}, nil
+}
+
+func (s *Service) TriggerAIRefresh(ctx context.Context) {
+	if s == nil || s.cached.Load() == nil {
+		return
+	}
+	if _, err := s.PublishWorkingDraft(ctx, "ai gateway config updated", nil, "ai-gateway"); err != nil {
+		log.Printf("[Sync] auto-refresh after AI gateway mutation skipped: %v", err)
+	}
 }
 
 func (s *Service) CompilePreview(ctx context.Context, draft WorkingDraft, nextRev uint64) (*CompiledBundle, error) {

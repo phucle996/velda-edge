@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/phucle/velda-edge/control-plane/internal/aigw"
 	"github.com/phucle/velda-edge/control-plane/internal/audit"
 	"github.com/phucle/velda-edge/control-plane/internal/changeops"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
@@ -113,6 +114,7 @@ func main() {
 	containerRepo := container.NewRepository(store)
 	containerSvc := container.NewService(containerRepo)
 	routeRepo := route.NewRepository(store)
+	aigwRepo := aigw.NewRepository(store, secrets, dpSealer)
 
 	syncSvc := syncbranch.NewService(store, secrets, dpSealer, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
 	if err := syncSvc.LoadActiveCache(ctx); err != nil {
@@ -182,6 +184,7 @@ func main() {
 	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
 	configops.RegisterRoutes(v1, configSvc, mw)
 	changeops.RegisterRoutes(v1, changeSvc, mw)
+	aigw.RegisterRoutes(v1, aigwRepo, mw, syncSvc.TriggerAIRefresh)
 	obs.RegisterRoutes(v1, obsSvc, mw)
 	copilot.RegisterRoutes(v1, copilotSvc, mw)
 	console.RegisterRoutes(adminRouter)

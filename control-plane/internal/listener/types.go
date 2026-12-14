@@ -65,12 +65,25 @@ type RawConfig struct {
 	IdleTimeoutMs  uint64 `json:"idle_timeout_ms"`
 }
 
+type AiModelMapping struct {
+	Model         string `json:"model"`
+	LlmUpstreamID string `json:"llm_upstream_id"`
+}
+
+type AiConfig struct {
+	QuotaETPID    string           `json:"quota_etp_id"`
+	ModelMappings []AiModelMapping `json:"model_mappings"`
+	MaxBodyBytes  uint64           `json:"max_body_bytes,omitempty"`
+	IdleTimeoutMs uint64           `json:"idle_timeout_ms,omitempty"`
+}
+
 type ProtocolConfig struct {
 	Http1 *Http1Config `json:"http1,omitempty"`
 	Http2 *Http2Config `json:"http2,omitempty"`
 	Http3 *Http3Config `json:"http3,omitempty"`
 	Grpc  *GrpcConfig  `json:"grpc,omitempty"`
 	Raw   *RawConfig   `json:"raw,omitempty"`
+	Ai    *AiConfig    `json:"ai,omitempty"`
 }
 
 type TelemetrySamplingConfig struct {

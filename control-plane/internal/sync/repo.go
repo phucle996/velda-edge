@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/phucle/velda-edge/control-plane/internal/aigw"
 	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
@@ -231,6 +232,20 @@ func (r *Repository) prepareDraftVSeal(draft WorkingDraft) (WorkingDraft, error)
 				return WorkingDraft{}, errx.Internal("seal container config for sync", err)
 			}
 			out.Containers[i].Config = sealed
+		}
+	}
+	if len(draft.LlmUpstreams) > 0 {
+		out.LlmUpstreams = make([]aigw.LlmUpstream, len(draft.LlmUpstreams))
+		copy(out.LlmUpstreams, draft.LlmUpstreams)
+		for i := range out.LlmUpstreams {
+			if strings.TrimSpace(out.LlmUpstreams[i].ProviderAPIKeyEnc) == "" {
+				continue
+			}
+			sealed, err := secretbox.MigrateStringToDP(r.dpSealer, r.secrets, out.LlmUpstreams[i].ProviderAPIKeyEnc, secretbox.AADLlmUpstream(out.LlmUpstreams[i].ID))
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("seal llm upstream provider_api_key for sync", err)
+			}
+			out.LlmUpstreams[i].ProviderAPIKeyEnc = sealed
 		}
 	}
 	return out, nil

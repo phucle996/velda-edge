@@ -37,7 +37,8 @@ func AADTLS(id string) string       { return "velda:v1:tls:" + id }
 func AADUpstream(id string) string  { return "velda:v1:upstream:" + id }
 func AADETP(id string) string       { return "velda:v1:etp:" + id }
 func AADPlugin(id string) string    { return "velda:v1:plugin:" + id }
-func AADContainer(id string) string { return "velda:v1:container:" + id }
+func AADContainer(id string) string   { return "velda:v1:container:" + id }
+func AADLlmUpstream(id string) string { return "velda:v1:llm_upstream:" + id }
 
 func IsVSealed(val string) bool {
 	return strings.HasPrefix(val, VSealPrefix)

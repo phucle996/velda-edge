@@ -82,6 +82,44 @@ func validateRaw(c *RawConfig) error {
 	return nil
 }
 
+func validateAi(c *AiConfig) error {
+	if c == nil {
+		return errx.Validation("missing_ai_config", "protocol_config.ai must be explicitly declared")
+	}
+	c.QuotaETPID = strings.TrimSpace(c.QuotaETPID)
+	if c.QuotaETPID == "" {
+		return errx.Validation("missing_quota_etp", "protocol_config.ai.quota_etp_id is mandatory (local-only mode is forbidden)")
+	}
+	if c.MaxBodyBytes == 0 {
+		c.MaxBodyBytes = 4 * 1024 * 1024
+	}
+	if c.MaxBodyBytes > 16*1024*1024 {
+		return errx.Validation("invalid_ai_body_limit", "protocol_config.ai.max_body_bytes must be <= 16777216 (16 MiB)")
+	}
+	if c.IdleTimeoutMs == 0 {
+		c.IdleTimeoutMs = 60000
+	}
+	if c.ModelMappings == nil {
+		c.ModelMappings = []AiModelMapping{}
+	}
+	seen := make(map[string]bool, len(c.ModelMappings))
+	clean := make([]AiModelMapping, 0, len(c.ModelMappings))
+	for _, m := range c.ModelMappings {
+		model := strings.TrimSpace(m.Model)
+		uid := strings.TrimSpace(m.LlmUpstreamID)
+		if model == "" || uid == "" {
+			return errx.Validation("invalid_model_mapping", "each ai model_mapping requires non-empty 'model' and 'llm_upstream_id'")
+		}
+		if seen[model] {
+			return errx.Validation("duplicate_model_mapping", fmt.Sprintf("duplicate model mapping %q on AI listener", model))
+		}
+		seen[model] = true
+		clean = append(clean, AiModelMapping{Model: model, LlmUpstreamID: uid})
+	}
+	c.ModelMappings = clean
+	return nil
+}
+
 func AddressesOverlap(a, b string) bool {
 	hostA, portA, errA := net.SplitHostPort(strings.TrimSpace(a))
 	hostB, portB, errB := net.SplitHostPort(strings.TrimSpace(b))
@@ -127,13 +165,13 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 
 	req.ApplicationProtocol = strings.ToLower(strings.TrimSpace(req.ApplicationProtocol))
 	switch req.ApplicationProtocol {
-	case "http", "grpc", "raw", "etp":
+	case "http", "grpc", "raw", "etp", "ai":
 	default:
-		return errx.Validation("invalid_application", "application_protocol is required and must be a protocol family: http, grpc, raw, or etp")
+		return errx.Validation("invalid_application", "application_protocol is required and must be a protocol family: http, grpc, raw, etp, or ai")
 	}
 
-	if req.ApplicationProtocol == "etp" && req.TransportProtocol != "tcp" {
-		return errx.Validation("invalid_transport", "etp listener requires transport_protocol = 'tcp'")
+	if (req.ApplicationProtocol == "etp" || req.ApplicationProtocol == "ai") && req.TransportProtocol != "tcp" {
+		return errx.Validation("invalid_transport", req.ApplicationProtocol+" listener requires transport_protocol = 'tcp'")
 	}
 
 	if req.TransportProtocol == "udp" && (req.ApplicationProtocol == "http" || req.ApplicationProtocol == "grpc") && !req.TLSEnabled {
@@ -147,8 +185,8 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		if v != "client" && v != "server" {
 			return errx.Validation("invalid_streaming", fmt.Sprintf("invalid streaming mode %q (expected client or server)", s))
 		}
-		if req.ApplicationProtocol == "raw" || req.ApplicationProtocol == "etp" {
-			return errx.Validation("invalid_streaming", req.ApplicationProtocol+" listener does not support L7 streaming")
+		if req.ApplicationProtocol == "raw" || req.ApplicationProtocol == "etp" || req.ApplicationProtocol == "ai" {
+			return errx.Validation("invalid_streaming", req.ApplicationProtocol+" listener does not support L7 streaming flags")
 		}
 		if !seen[v] {
 			seen[v] = true
@@ -157,7 +195,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 	req.Streaming = cleanStreaming
 
-	if req.ApplicationProtocol == "raw" || req.ApplicationProtocol == "etp" {
+	if req.ApplicationProtocol == "raw" || req.ApplicationProtocol == "etp" || req.ApplicationProtocol == "ai" {
 		req.TelemetrySampling = nil
 	} else {
 		if len(req.TelemetrySampling) == 0 || string(req.TelemetrySampling) == "null" {
@@ -208,6 +246,11 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 			return err
 		}
 		normalized = ProtocolConfig{Raw: pc.Raw}
+	case "ai":
+		if err := validateAi(pc.Ai); err != nil {
+			return err
+		}
+		normalized = ProtocolConfig{Ai: pc.Ai}
 	}
 	req.ProtocolConfig, _ = json.Marshal(normalized)
 	return nil

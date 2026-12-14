@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/phucle/velda-edge/control-plane/internal/aigw"
 	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
@@ -23,13 +24,15 @@ import (
 )
 
 type WorkingDraft struct {
-	Listeners  []listener.Listener   `json:"listeners"`
-	Upstreams  []upstream.Upstream   `json:"upstreams"`
-	Containers []container.Container `json:"containers"`
-	TLS        []tlspkg.Profile      `json:"tls"`
-	ETPs       []etp.ETP             `json:"etp"`
-	Plugins    []plugin.Plugin       `json:"plugins"`
-	Routes     []route.Route         `json:"routes"`
+	Listeners    []listener.Listener   `json:"listeners"`
+	Upstreams    []upstream.Upstream   `json:"upstreams"`
+	Containers   []container.Container `json:"containers"`
+	LlmUpstreams []aigw.LlmUpstream    `json:"llm_upstreams,omitempty"`
+	AiKeys       []aigw.AiKey          `json:"ai_keys,omitempty"`
+	TLS          []tlspkg.Profile      `json:"tls"`
+	ETPs         []etp.ETP             `json:"etp"`
+	Plugins      []plugin.Plugin       `json:"plugins"`
+	Routes       []route.Route         `json:"routes"`
 }
 
 type CompiledBundle struct {
@@ -159,6 +162,39 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 	}
 	if len(etpMap) > maxEtpTargets {
 		return errx.Validation("etp_limit_exceeded", fmt.Sprintf("gateway declares more than %d enabled ETPs", maxEtpTargets))
+	}
+
+	llmUpstreamMap := make(map[string]aigw.LlmUpstream, len(draft.LlmUpstreams))
+	for _, u := range draft.LlmUpstreams {
+		if u.Enabled {
+			llmUpstreamMap[u.ID] = u
+		}
+	}
+
+	for _, l := range enabledListeners {
+		if l.ApplicationProtocol != "ai" {
+			continue
+		}
+		var pc listener.ProtocolConfig
+		if len(l.ProtocolConfig) == 0 || json.Unmarshal(l.ProtocolConfig, &pc) != nil || pc.Ai == nil {
+			return errx.Validation("missing_ai_config", fmt.Sprintf("AI listener %q requires protocol_config.ai with mandatory quota_etp_id", l.ID))
+		}
+		qEtp, ok := etpMap[strings.TrimSpace(pc.Ai.QuotaETPID)]
+		if !ok {
+			return errx.Validation("unknown_quota_etp", fmt.Sprintf("AI listener %q references quota_etp_id %q which does not exist or is disabled", l.ID, pc.Ai.QuotaETPID))
+		}
+		if !aigw.AllowedQuotaETPKinds[strings.ToLower(strings.TrimSpace(qEtp.Kind))] {
+			return errx.Validation("unsupported_quota_etp_kind", fmt.Sprintf("AI listener %q quota_etp_id %q has unsupported kind %q (must be KV or SQL storage ETP)", l.ID, qEtp.ID, qEtp.Kind))
+		}
+		for _, m := range pc.Ai.ModelMappings {
+			u, exists := llmUpstreamMap[strings.TrimSpace(m.LlmUpstreamID)]
+			if !exists {
+				return errx.Validation("unknown_llm_upstream", fmt.Sprintf("AI listener %q maps model %q to unknown or disabled llm_upstream %q", l.ID, m.Model, m.LlmUpstreamID))
+			}
+			if len(u.Models) > 0 && !slices.Contains(u.Models, m.Model) {
+				return errx.Validation("model_not_in_upstream", fmt.Sprintf("AI listener %q maps model %q to llm_upstream %q which does not declare that model", l.ID, m.Model, u.ID))
+			}
+		}
 	}
 
 	for _, c := range containerMap {
@@ -381,6 +417,9 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			if lsnProto == "grpc" && isHTTPOnlyPlugin(plg.Kind) {
 				return errx.Validation("unsupported_plugin_protocol", fmt.Sprintf("route %q on gRPC listener %q cannot attach HTTP-only plugin %q (kind %q)", rt.ID, lsn.ID, pid, plg.Kind))
 			}
+			if lsnProto == "ai" {
+				return errx.Validation("ai_listener_no_routes", fmt.Sprintf("route %q cannot attach to AI listener %q (AI listeners route directly via model_mappings)", rt.ID, lsn.ID))
+			}
 			if lsnProto == "raw" {
 				return errx.Validation("unsupported_plugin_protocol", fmt.Sprintf("route %q on raw L4 listener %q cannot attach L7 plugin %q", rt.ID, lsn.ID, pid))
 			}
@@ -549,6 +588,10 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 	if err != nil {
 		return nil, errx.Internal("marshal containers domain", err)
 	}
+	aiDoc, err := buildAIDomain(draft.LlmUpstreams, draft.AiKeys)
+	if err != nil {
+		return nil, errx.Internal("marshal ai domain", err)
+	}
 	tlsDoc, err := buildTLSDomain(draft.TLS)
 	if err != nil {
 		return nil, errx.Internal("marshal tls domain", err)
@@ -570,6 +613,7 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 		"listeners":  listenersDoc,
 		"upstreams":  upstreamsDoc,
 		"containers": containersDoc,
+		"ai":         aiDoc,
 		"tls":        tlsDoc,
 		"etp":        etpDoc,
 		"plugins":    pluginsDoc,
@@ -589,6 +633,7 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 				{Name: "listeners", Path: "listeners.json", Required: true},
 				{Name: "upstreams", Path: "upstreams.json", Required: true},
 				{Name: "containers", Path: "containers.json", Required: false},
+				{Name: "ai", Path: "ai.json", Required: false},
 				{Name: "tls", Path: "tls.json", Required: false},
 				{Name: "etp", Path: "etp.json", Required: false},
 				{Name: "routes", Path: "routes.json", Required: true},
@@ -679,7 +724,7 @@ func buildListenersDomain(items []listener.Listener) (json.RawMessage, error) {
 		if len(l.ProtocolConfig) > 0 {
 			var extra map[string]json.RawMessage
 			if json.Unmarshal(l.ProtocolConfig, &extra) == nil {
-				for _, k := range []string{"http1", "http2", "http3", "grpc", "raw"} {
+				for _, k := range []string{"http1", "http2", "http3", "grpc", "raw", "ai"} {
 					if v, ok := extra[k]; ok && len(v) > 0 && string(v) != "null" {
 						entry[k] = v
 					}
@@ -912,4 +957,61 @@ func countEnabledContainers(items []container.Container) int {
 		}
 	}
 	return n
+}
+
+func buildAIDomain(upstreams []aigw.LlmUpstream, keys []aigw.AiKey) (json.RawMessage, error) {
+	outUpstreams := make([]map[string]any, 0, len(upstreams))
+	for _, u := range upstreams {
+		if !u.Enabled {
+			continue
+		}
+		entry := map[string]any{
+			"id":                        u.ID,
+			"transport":                 u.Transport,
+			"tls_enabled":               u.TLSEnabled,
+			"tls_insecure_skip_verify":  u.TLSInsecureSkipVerify,
+			"base_path":                 u.BasePath,
+			"endpoints":                 u.Endpoints,
+			"models":                    u.Models,
+			"kv_cache_affinity":         u.KVCacheAffinity,
+			"max_inflight_per_endpoint": u.MaxInflightPerEndpoint,
+			"ttft_timeout_ms":           u.TTFTTimeoutMs,
+		}
+		if strings.TrimSpace(u.TLSSNI) != "" {
+			entry["tls_sni"] = u.TLSSNI
+		}
+		if strings.TrimSpace(u.ProviderAPIKeyEnc) != "" {
+			entry["provider_api_key_sealed"] = u.ProviderAPIKeyEnc
+		}
+		outUpstreams = append(outUpstreams, entry)
+	}
+
+	outKeys := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		var expUnix uint64
+		if k.ExpiresAt != nil && !k.ExpiresAt.IsZero() && k.ExpiresAt.Unix() > 0 {
+			expUnix = uint64(k.ExpiresAt.Unix())
+		}
+		allowed := k.AllowedModels
+		if allowed == nil {
+			allowed = []string{}
+		}
+		outKeys = append(outKeys, map[string]any{
+			"id":               k.ID,
+			"key_hash_hex":     k.KeyHash,
+			"enabled":          k.Enabled,
+			"expires_at_unix":  expUnix,
+			"allow_all_models": k.AllowAllModels,
+			"allowed_models":   allowed,
+			"tokens_5h_limit":  k.Tokens5hLimit,
+			"tokens_7d_limit":  k.Tokens7dLimit,
+			"max_inflight":     k.MaxInflight,
+		})
+	}
+
+	return json.Marshal(map[string]any{
+		"schema_version": 1,
+		"llm_upstreams":  outUpstreams,
+		"ai_keys":        outKeys,
+	})
 }

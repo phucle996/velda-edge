@@ -648,6 +648,44 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		}
 	}
 
+	type llmRekeyRow struct {
+		id  string
+		key sql.NullString
+	}
+	var llmRows []llmRekeyRow
+	rows, err = tx.Query(ctx, `SELECT id, provider_api_key_enc FROM llm_upstreams`)
+	if err != nil {
+		return nil, errx.Internal("query rekey llm_upstreams", err)
+	}
+	for rows.Next() {
+		var row llmRekeyRow
+		if err := rows.Scan(&row.id, &row.key); err != nil {
+			_ = rows.Close()
+			return nil, errx.Internal("scan rekey llm_upstreams", err)
+		}
+		llmRows = append(llmRows, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errx.Internal("iterate rekey llm_upstreams", err)
+	}
+	_ = rows.Close()
+	for _, row := range llmRows {
+		if strings.TrimSpace(row.key.String) == "" {
+			continue
+		}
+		kNext, kChanged, err := r.secrets.ReSeal(row.key.String)
+		if err != nil {
+			return nil, errx.Internal("rekey llm_upstream "+row.id, err)
+		}
+		if kChanged {
+			if _, err := tx.Exec(ctx, `UPDATE llm_upstreams SET provider_api_key_enc = ?, updated_at = ? WHERE id = ?`, kNext, now, row.id); err != nil {
+				return nil, errx.Internal("update rekeyed llm_upstream "+row.id, err)
+			}
+			res.Upstreams++
+		}
+	}
+
 	var plgRows []row2
 	rows, err = tx.Query(ctx, `SELECT id, kind, config_json FROM plugins`)
 	if err != nil {

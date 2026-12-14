@@ -332,11 +332,16 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, roleSet bool, ne
 func (r *Repository) DeleteUser(ctx context.Context, id string) error {
 	res, err := r.store.Exec(ctx, `
 		WITH owned AS (
-			SELECT 1 FROM etps WHERE owner_id = ? LIMIT 1
+			SELECT 1 FROM etps WHERE owner_id = ?
+			UNION ALL
+			SELECT 1 FROM llm_upstreams WHERE owner_id = ?
+			UNION ALL
+			SELECT 1 FROM ai_keys WHERE owner_id = ?
+			LIMIT 1
 		)
 		DELETE FROM iam_users
 		WHERE id = ? AND NOT EXISTS (SELECT 1 FROM owned)
-	`, id, id)
+	`, id, id, id, id)
 	if err != nil {
 		return errx.Internal("delete user", err)
 	}
@@ -347,11 +352,15 @@ func (r *Repository) DeleteUser(ctx context.Context, id string) error {
 	rows, err := r.store.Query(ctx, `
 		WITH target AS (
 			SELECT id FROM iam_users WHERE id = ?
+		), owned_resources AS (
+			SELECT 'etp:' || e.id AS rid FROM etps e JOIN target t ON e.owner_id = t.id
+			UNION ALL
+			SELECT 'llm_upstream:' || u.id AS rid FROM llm_upstreams u JOIN target t ON u.owner_id = t.id
+			UNION ALL
+			SELECT 'ai_key:' || k.id AS rid FROM ai_keys k JOIN target t ON k.owner_id = t.id
 		)
-		SELECT e.id
-		FROM etps e
-		JOIN target t ON e.owner_id = t.id
-		ORDER BY e.id ASC
+		SELECT rid FROM owned_resources
+		ORDER BY rid ASC
 		LIMIT 5
 	`, id)
 	if err != nil {
