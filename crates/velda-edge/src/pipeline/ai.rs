@@ -427,23 +427,22 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
     if cl == 0 {
         return Ok(());
     }
-    out.reserve(cl);
     let take_now = cl.min(read_buf.len());
-    out.extend_from_slice(&read_buf[..take_now]);
-    read_buf.drain(..take_now);
-    let mut rem = cl - take_now;
-    let mut tmp = [0u8; 8192];
-    while rem > 0 {
-        let to_read = rem.min(tmp.len());
+    out.reserve(cl);
+    if take_now > 0 {
+        out.extend_from_slice(&read_buf[..take_now]);
+        read_buf.drain(..take_now);
+    }
+    while out.len() < cl {
+        let rem = (cl - out.len()) as u64;
         let n = stream
-            .read(&mut tmp[..to_read])
+            .take(rem)
+            .read_buf(out)
             .await
             .map_err(|_| OpenAiErrorKind::InvalidJson)?;
         if n == 0 {
             return Err(OpenAiErrorKind::InvalidJson);
         }
-        out.extend_from_slice(&tmp[..n]);
-        rem -= n;
     }
     Ok(())
 }
@@ -820,7 +819,7 @@ async fn forward_to_llm<S: AsyncRead + AsyncWrite + Unpin>(
     hdr_buf.extend_from_slice(ibuf.format(body.len()).as_bytes());
     hdr_buf.extend_from_slice(b"\r\nConnection: keep-alive\r\n\r\n");
 
-    let mut tmp = [0u8; 8192];
+    let mut tmp = [0u8; 16384];
     let header_end = loop {
         resp_buf.clear();
         let write_ok = {
@@ -1018,24 +1017,31 @@ async fn forward_to_llm<S: AsyncRead + AsyncWrite + Unpin>(
     } else {
         b"close\r\n\r\n"
     });
-    downstream.write_all(hdr_buf).await.map_err(|_| {
-        lease.mark_closed();
-        UpstreamForwardErr::MidStreamIo
-    })?;
 
     let mut scanner = SseUsageScanner::new();
     let initial = &resp_buf[header_end..];
+    let mut term_sent = false;
+
     if is_chunked {
         let mut decoder = StreamChunkDecoder::new();
         plain_buf.clear();
         decoder.push(initial, plain_buf);
-        if !plain_buf.is_empty() {
-            scanner.feed(plain_buf);
-            if write_http_chunk(downstream, plain_buf).await.is_err() {
+        if !plain_buf.is_empty() || decoder.done {
+            if !plain_buf.is_empty() {
+                scanner.feed(plain_buf);
+            }
+            if write_http_chunk_ex(downstream, Some(hdr_buf), plain_buf, decoder.done)
+                .await
+                .is_err()
+            {
                 lease.mark_closed();
                 return Err(UpstreamForwardErr::MidStreamIo);
             }
+            term_sent = decoder.done;
             plain_buf.clear();
+        } else if downstream.write_all(hdr_buf).await.is_err() {
+            lease.mark_closed();
+            return Err(UpstreamForwardErr::MidStreamIo);
         }
         while !decoder.done {
             let n = tokio::select! {
@@ -1057,11 +1063,19 @@ async fn forward_to_llm<S: AsyncRead + AsyncWrite + Unpin>(
                 break;
             }
             decoder.push(&tmp[..n], plain_buf);
-            if !plain_buf.is_empty() {
-                scanner.feed(plain_buf);
-                if write_http_chunk(downstream, plain_buf).await.is_err() {
+            if !plain_buf.is_empty() || decoder.done {
+                if !plain_buf.is_empty() {
+                    scanner.feed(plain_buf);
+                }
+                if write_http_chunk_ex(downstream, None, plain_buf, decoder.done)
+                    .await
+                    .is_err()
+                {
                     lease.mark_closed();
                     return Err(UpstreamForwardErr::MidStreamIo);
+                }
+                if decoder.done {
+                    term_sent = true;
                 }
                 plain_buf.clear();
             }
@@ -1071,14 +1085,19 @@ async fn forward_to_llm<S: AsyncRead + AsyncWrite + Unpin>(
         if !initial.is_empty() {
             let take = initial.len().min(rem);
             scanner.feed(&initial[..take]);
-            if write_http_chunk(downstream, &initial[..take])
+            rem = rem.saturating_sub(take);
+            let done_now = rem == 0;
+            if write_http_chunk_ex(downstream, Some(hdr_buf), &initial[..take], done_now)
                 .await
                 .is_err()
             {
                 lease.mark_closed();
                 return Err(UpstreamForwardErr::MidStreamIo);
             }
-            rem = rem.saturating_sub(take);
+            term_sent = done_now;
+        } else if downstream.write_all(hdr_buf).await.is_err() {
+            lease.mark_closed();
+            return Err(UpstreamForwardErr::MidStreamIo);
         }
         while rem > 0 {
             let to_read = tmp.len().min(rem);
@@ -1101,22 +1120,31 @@ async fn forward_to_llm<S: AsyncRead + AsyncWrite + Unpin>(
                 break;
             }
             scanner.feed(&tmp[..n]);
-            if write_http_chunk(downstream, &tmp[..n]).await.is_err() {
+            rem = rem.saturating_sub(n);
+            let done_now = rem == 0;
+            if write_http_chunk_ex(downstream, None, &tmp[..n], done_now)
+                .await
+                .is_err()
+            {
                 lease.mark_closed();
                 return Err(UpstreamForwardErr::MidStreamIo);
             }
-            rem = rem.saturating_sub(n);
+            if done_now {
+                term_sent = true;
+            }
         }
     }
 
-    downstream
-        .write_all(b"0\r\n\r\n")
-        .await
-        .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
-    downstream
-        .flush()
-        .await
-        .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+    if !term_sent {
+        downstream
+            .write_all(b"0\r\n\r\n")
+            .await
+            .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+        downstream
+            .flush()
+            .await
+            .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+    }
 
     if status == 200 {
         if let Some(usage) = scanner.finish() {
@@ -1141,30 +1169,36 @@ async fn forward_to_llm<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(keep_alive)
 }
 
-async fn write_http_chunk<D: AsyncWrite + Unpin>(
+async fn write_http_chunk_ex<D: AsyncWrite + Unpin>(
     downstream: &mut D,
+    prefix: Option<&[u8]>,
     data: &[u8],
+    finish: bool,
 ) -> std::io::Result<()> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
+    let pref = prefix.unwrap_or(&[]);
+    if data.is_empty() {
+        let tail: &[u8] = if finish { b"0\r\n\r\n" } else { b"" };
+        let mut slices = [IoSlice::new(pref), IoSlice::new(tail)];
+        write_vectored_all(downstream, &mut slices).await?;
+        return downstream.flush().await;
+    }
     let mut hdr = [0u8; 20];
     let mut n = data.len();
     let mut pos = 18usize;
     hdr[18] = b'\r';
     hdr[19] = b'\n';
-    if n == 0 {
+    while n > 0 {
         pos -= 1;
-        hdr[pos] = b'0';
-    } else {
-        while n > 0 {
-            pos -= 1;
-            hdr[pos] = HEX[n & 0xf];
-            n >>= 4;
-        }
+        hdr[pos] = HEX[n & 0xf];
+        n >>= 4;
     }
+    let tail: &[u8] = if finish { b"\r\n0\r\n\r\n" } else { b"\r\n" };
     let mut slices = [
+        IoSlice::new(pref),
         IoSlice::new(&hdr[pos..]),
         IoSlice::new(data),
-        IoSlice::new(b"\r\n"),
+        IoSlice::new(tail),
     ];
     write_vectored_all(downstream, &mut slices).await?;
     downstream.flush().await

@@ -1789,6 +1789,7 @@ name = "velda-ai"
 version = "0.1.0"
 dependencies = [
  "itoa",
+ "memchr",
  "serde",
  "sha2",
  "tokio",

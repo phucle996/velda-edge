@@ -111,15 +111,12 @@ fn scan_json_string(b: &[u8], open_quote: usize) -> Option<(usize, usize)> {
     debug_assert_eq!(b[open_quote], b'"');
     let mut i = open_quote + 1;
     while i < b.len() {
-        let c = b[i];
-        if c == b'"' {
-            return Some((open_quote + 1, i));
+        let rel = memchr::memchr2(b'"', b'\\', &b[i..])?;
+        let hit = i + rel;
+        if b[hit] == b'"' {
+            return Some((open_quote + 1, hit));
         }
-        if c == b'\\' {
-            i += 2;
-            continue;
-        }
-        i += 1;
+        i = hit + 2;
     }
     None
 }
