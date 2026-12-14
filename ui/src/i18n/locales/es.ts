@@ -3,6 +3,7 @@ const es = {
     group: {
       home: 'Inicio',
       mesh: 'Malla Gateway',
+      ai: 'AI Gateway',
       obs: 'Observabilidad',
       admin: 'Administración',
       me: 'Yo',
@@ -16,6 +17,8 @@ const es = {
     containers: 'Contenedores',
     etps: 'Transportes ETP',
     tls: 'TLS / mTLS',
+    llmUpstreams: 'Upstreams LLM',
+    aiKeys: 'Claves AI',
     metrics: 'Métricas',
     logs: 'Registros',
     tracing: 'Trazas',

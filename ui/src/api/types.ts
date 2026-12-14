@@ -146,7 +146,7 @@ export interface Listener {
   id: string;
   address: string;
   transport_protocol: 'tcp' | 'udp';
-  application_protocol: 'http' | 'grpc' | 'raw' | 'etp';
+  application_protocol: 'http' | 'grpc' | 'raw' | 'etp' | 'ai';
   streaming: ('client' | 'server')[];
   tls_enabled: boolean;
   telemetry_sampling?: { rate: number } | null;
@@ -160,6 +160,50 @@ export interface Listener {
 export interface Endpoint {
   address: string;
   weight: number;
+}
+
+export interface LlmUpstream {
+  id: string;
+  transport: 'http1' | 'http2' | 'rdma';
+  tls_enabled: boolean;
+  tls_sni?: string;
+  tls_insecure_skip_verify?: boolean;
+  base_path?: string;
+  endpoints: Endpoint[];
+  models: string[];
+  kv_cache_affinity: boolean;
+  max_inflight_per_endpoint: number;
+  ttft_timeout_ms: number;
+  has_provider_api_key: boolean;
+  owner_id: string;
+  owner_level: number;
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiKey {
+  id: string;
+  name: string;
+  key_prefix: string;
+  allow_all_models: boolean;
+  allowed_models: string[];
+  tokens_5h_limit: number;
+  tokens_7d_limit: number;
+  max_inflight: number;
+  expires_at?: string | null;
+  owner_id: string;
+  owner_level: number;
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiKeySecretResponse {
+  key: AiKey;
+  plaintext_key: string;
 }
 
 export interface Upstream {

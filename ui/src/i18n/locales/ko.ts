@@ -3,6 +3,7 @@ const ko = {
     group: {
       home: '홈',
       mesh: '게이트웨이 메시',
+      ai: 'AI 게이트웨이',
       obs: '관측성',
       admin: '관리',
       me: '내 정보',
@@ -16,6 +17,8 @@ const ko = {
     containers: '컨테이너',
     etps: 'ETP 전송',
     tls: 'TLS / mTLS',
+    llmUpstreams: 'LLM 업스트림',
+    aiKeys: 'AI 키',
     metrics: '메트릭',
     logs: '로그',
     tracing: '트레이싱',

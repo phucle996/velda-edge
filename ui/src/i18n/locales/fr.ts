@@ -3,6 +3,7 @@ const fr = {
     group: {
       home: 'Accueil',
       mesh: 'Maillage Gateway',
+      ai: 'Passerelle IA',
       obs: 'Observabilité',
       admin: 'Administration',
       me: 'Moi',
@@ -16,6 +17,8 @@ const fr = {
     containers: 'Conteneurs',
     etps: 'Transports ETP',
     tls: 'TLS / mTLS',
+    llmUpstreams: 'Upstreams LLM',
+    aiKeys: 'Clés IA',
     metrics: 'Métriques',
     logs: 'Journaux',
     tracing: 'Traces',

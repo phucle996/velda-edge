@@ -3,6 +3,7 @@ const ja = {
     group: {
       home: 'ホーム',
       mesh: 'ゲートウェイメッシュ',
+      ai: 'AI ゲートウェイ',
       obs: 'オブザーバビリティ',
       admin: '管理',
       me: '個人',
@@ -16,6 +17,8 @@ const ja = {
     containers: 'コンテナ',
     etps: 'ETP トランスポート',
     tls: 'TLS / mTLS',
+    llmUpstreams: 'LLM アップストリーム',
+    aiKeys: 'AI キー',
     metrics: 'メトリクス',
     logs: 'ログ',
     tracing: 'トレーシング',

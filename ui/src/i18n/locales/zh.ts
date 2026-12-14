@@ -3,6 +3,7 @@ const zh = {
     group: {
       home: '首页',
       mesh: '网关网格',
+      ai: 'AI 网关',
       obs: '可观测性',
       admin: '系统管理',
       me: '个人',
@@ -16,6 +17,8 @@ const zh = {
     containers: '容器',
     etps: 'ETP 传输',
     tls: 'TLS / mTLS',
+    llmUpstreams: 'LLM 上游',
+    aiKeys: 'AI 密钥',
     metrics: '指标',
     logs: '日志',
     tracing: '链路追踪',

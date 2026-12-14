@@ -15,7 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { Listener, ListResponse, Route } from '../../api/types';
+import type { ETP, Listener, ListResponse, LlmUpstream, Route } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
@@ -70,6 +70,8 @@ export function ListenerSetupPage() {
 
   const [editingListener, setEditingListener] = useState<Listener | null>(null);
   const [routes, setRoutes] = useState<Route[]>([]);
+  const [etps, setEtps] = useState<ETP[]>([]);
+  const [llmUpstreams, setLlmUpstreams] = useState<LlmUpstream[]>([]);
   const [form, setForm] = useState<ListenerFormState>(createDefaultListenerForm);
 
   useEffect(() => {
@@ -77,18 +79,30 @@ export function ListenerSetupPage() {
     const init = async () => {
       setLoading(true);
       try {
-        const [lRes, rRes] = await Promise.all([
+        const [lRes, rRes, eRes, llmRes] = await Promise.all([
           apiRequest<ListResponse<Listener>>('/api/v1/listeners?limit=500'),
           can('routes:read')
             ? apiRequest<ListResponse<Route>>('/api/v1/routes?limit=500').catch(() => ({
                 items: [] as Route[],
               }))
             : Promise.resolve({ items: [] as Route[] }),
+          can('etp:read')
+            ? apiRequest<ListResponse<ETP>>('/api/v1/etps?limit=500').catch(() => ({
+                items: [] as ETP[],
+              }))
+            : Promise.resolve({ items: [] as ETP[] }),
+          can('upstreams:read')
+            ? apiRequest<ListResponse<LlmUpstream>>('/api/v1/ai/upstreams').catch(() => ({
+                items: [] as LlmUpstream[],
+              }))
+            : Promise.resolve({ items: [] as LlmUpstream[] }),
         ]);
         if (!active) return;
 
         const lList = lRes.items ?? [];
         setRoutes(rRes.items ?? []);
+        setEtps(eRes.items ?? []);
+        setLlmUpstreams(llmRes.items ?? []);
 
         if (editId) {
           const found = lList.find((l) => l.id === editId);
@@ -140,6 +154,7 @@ export function ListenerSetupPage() {
   const streamingSummary = useMemo(() => {
     if (form.appProto === 'raw') return 'L4 direct';
     if (form.appProto === 'etp') return 'L4 ETP Router';
+    if (form.appProto === 'ai') return 'SSE stream: true';
     if (form.streamClient && form.streamServer) return 'duplex';
     if (form.streamClient) return 'client';
     if (form.streamServer) return 'server';
@@ -362,7 +377,7 @@ export function ListenerSetupPage() {
                           form.transport === 'udp' && (next === 'http' || next === 'grpc');
                         updateForm({
                           appProto: next,
-                          ...(next === 'etp' ? { transport: 'tcp' } : {}),
+                          ...(next === 'etp' || next === 'ai' ? { transport: 'tcp' } : {}),
                           ...(needsQuicTls ? { tlsEnabled: true } : {}),
                         });
                       }}
@@ -371,6 +386,7 @@ export function ListenerSetupPage() {
                       <option value="grpc">grpc (gRPC H2 / QUIC)</option>
                       <option value="raw">raw (L4 TCP / UDP)</option>
                       <option value="etp">etp (L4 Binary ETP Router)</option>
+                      <option value="ai">ai (Native OpenAI AI Gateway)</option>
                     </Select>
                   </Field>
                 </div>
@@ -386,7 +402,7 @@ export function ListenerSetupPage() {
                     <span>TLS Termination (matches profiles under TLS / mTLS)</span>
                   </label>
 
-                  {form.appProto !== 'raw' && form.appProto !== 'etp' && (
+                  {form.appProto !== 'raw' && form.appProto !== 'etp' && form.appProto !== 'ai' && (
                     <div className="flex items-center gap-4">
                       <span className="text-[11.5px] font-medium text-slate-500 dark:text-[#8E95A5]">
                         Streaming:
@@ -414,7 +430,7 @@ export function ListenerSetupPage() {
                 </div>
               </Panel>
 
-              {form.appProto !== 'raw' && form.appProto !== 'etp' && (
+              {form.appProto !== 'raw' && form.appProto !== 'etp' && form.appProto !== 'ai' && (
                 <Panel
                   title="Telemetry Sampling"
                   subtitle="Explicit per-listener observability sampling ratio (0.0 disables, 1.0 samples 100% of requests)."
@@ -453,6 +469,8 @@ export function ListenerSetupPage() {
               <ProtocolConfigFields
                 appProto={form.appProto}
                 form={form}
+                etps={etps}
+                llmUpstreams={llmUpstreams}
                 disabled={!canWrite}
                 onChange={updateForm}
               />

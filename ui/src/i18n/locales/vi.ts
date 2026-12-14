@@ -3,6 +3,7 @@ const vi = {
     group: {
       home: 'Trang chủ',
       mesh: 'Gateway Mesh',
+      ai: 'AI Gateway',
       obs: 'Giám sát',
       admin: 'Quản trị',
       me: 'Cá nhân',
@@ -16,6 +17,8 @@ const vi = {
     containers: 'Containers',
     etps: 'ETP Transports',
     tls: 'TLS / mTLS',
+    llmUpstreams: 'LLM Upstreams',
+    aiKeys: 'AI Keys',
     metrics: 'Chỉ số (Metrics)',
     logs: 'Nhật ký (Logs)',
     tracing: 'Truy vết (Tracing)',

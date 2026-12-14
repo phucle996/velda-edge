@@ -3,6 +3,7 @@ const de = {
     group: {
       home: 'Start',
       mesh: 'Gateway Mesh',
+      ai: 'AI Gateway',
       obs: 'Observability',
       admin: 'Verwaltung',
       me: 'Mein Bereich',
@@ -16,6 +17,8 @@ const de = {
     containers: 'Container',
     etps: 'ETP-Transporte',
     tls: 'TLS / mTLS',
+    llmUpstreams: 'LLM-Upstreams',
+    aiKeys: 'AI-Schlüssel',
     metrics: 'Metriken',
     logs: 'Logs',
     tracing: 'Tracing',

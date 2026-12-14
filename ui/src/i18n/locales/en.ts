@@ -3,6 +3,7 @@ const en = {
     group: {
       home: 'Home',
       mesh: 'Gateway Mesh',
+      ai: 'AI Gateway',
       obs: 'Observability',
       admin: 'Administration',
       me: 'Me',
@@ -16,6 +17,8 @@ const en = {
     containers: 'Containers',
     etps: 'ETP Transports',
     tls: 'TLS / mTLS',
+    llmUpstreams: 'LLM Upstreams',
+    aiKeys: 'AI Keys',
     metrics: 'Metrics',
     logs: 'Logs',
     tracing: 'Tracing',

@@ -1,8 +1,11 @@
-import { Field, Input, Panel, Switch } from '../../components/ui';
+import { Plus, Trash2 } from 'lucide-react';
+import type { ETP, LlmUpstream } from '../../api/types';
+import { Button, Field, Input, Panel, Select, Switch } from '../../components/ui';
 import {
   formatBytes,
   formatDurationMs,
   formatDurationSecs,
+  type AiForm,
   type AltSvcForm,
   type AppProto,
   type GrpcForm,
@@ -12,6 +15,17 @@ import {
   type ListenerFormState,
   type RawForm,
 } from './schema';
+
+const ALLOWED_QUOTA_ETP_KINDS = new Set([
+  'valkey',
+  'redis',
+  'dragonfly',
+  'aws_elasticache',
+  'gcp_memorystore',
+  'upstash',
+  'postgres',
+  'mysql',
+]);
 
 function NumInput({
   value,
@@ -540,14 +554,189 @@ function RawSection({
   );
 }
 
+function AiSection({
+  value,
+  etps,
+  llmUpstreams,
+  disabled,
+  onChange,
+}: {
+  value: AiForm;
+  etps: ETP[];
+  llmUpstreams: LlmUpstream[];
+  disabled?: boolean;
+  onChange: (next: AiForm) => void;
+}) {
+  const quotaEtps = etps.filter((e) => e.enabled && ALLOWED_QUOTA_ETP_KINDS.has(e.kind));
+
+  const addMapping = (model = '', llm_upstream_id = llmUpstreams[0]?.id ?? '') => {
+    onChange({
+      ...value,
+      model_mappings: [...value.model_mappings, { model, llm_upstream_id }],
+    });
+  };
+
+  const updateMapping = (idx: number, patch: Partial<{ model: string; llm_upstream_id: string }>) => {
+    onChange({
+      ...value,
+      model_mappings: value.model_mappings.map((m, i) => (i === idx ? { ...m, ...patch } : m)),
+    });
+  };
+
+  const removeMapping = (idx: number) => {
+    onChange({
+      ...value,
+      model_mappings: value.model_mappings.filter((_, i) => i !== idx),
+    });
+  };
+
+  return (
+    <Panel
+      title="Protocol Config · AI Gateway (OpenAI Wire)"
+      subtitle="Dedicated streaming-only AI Gateway listener. Bypasses HTTP Router; routes exact model names to LLM Upstreams with mandatory ETP quota storage (fail-closed)."
+    >
+      <div className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Quota Storage ETP" hint="mandatory KV / SQL ETP" required>
+            <Select
+              value={value.quota_etp_id}
+              disabled={disabled}
+              onChange={(e) => onChange({ ...value, quota_etp_id: e.target.value })}
+            >
+              <option value="">Select storage ETP…</option>
+              {quotaEtps.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.id} ({e.kind})
+                </option>
+              ))}
+              {value.quota_etp_id && !quotaEtps.some((e) => e.id === value.quota_etp_id) && (
+                <option value={value.quota_etp_id}>{value.quota_etp_id} (saved)</option>
+              )}
+            </Select>
+          </Field>
+          <Field label="Max Request Body" hint={`${formatBytes(value.max_body_bytes)} (≤ 16 MiB)`} required>
+            <NumInput
+              value={value.max_body_bytes}
+              min={1024}
+              max={16 * 1024 * 1024}
+              disabled={disabled}
+              onChange={(max_body_bytes) => onChange({ ...value, max_body_bytes })}
+            />
+          </Field>
+          <Field label="Idle Timeout" hint={formatDurationMs(value.idle_timeout_ms)} required>
+            <NumInput
+              value={value.idle_timeout_ms}
+              min={1000}
+              disabled={disabled}
+              onChange={(idle_timeout_ms) => onChange({ ...value, idle_timeout_ms })}
+            />
+          </Field>
+        </div>
+
+        <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-[#242830]">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                Explicit Model Mappings
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                Exact OpenAI model name → LLM Upstream (no aliases, no cross-model fallback). Empty serves nothing (404).
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={disabled}
+              onClick={() => addMapping()}
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Model Mapping
+            </Button>
+          </div>
+
+          {value.model_mappings.length === 0 ? (
+            <div className="rounded-md border border-dashed border-[#DCE1E7] dark:border-[#2C3235] px-3 py-4 text-center text-xs text-slate-500 dark:text-[#8E95A5]">
+              No models mapped — this AI listener will return 404 model_not_found for all models until mapped.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {value.model_mappings.map((m, idx) => {
+                const selectedUps = llmUpstreams.find((u) => u.id === m.llm_upstream_id);
+                return (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 items-center"
+                  >
+                    <Input
+                      className="mono"
+                      disabled={disabled}
+                      placeholder="llama-3.3-70b-instruct"
+                      value={m.model}
+                      list={`ai-models-${idx}`}
+                      onChange={(e) => updateMapping(idx, { model: e.target.value })}
+                    />
+                    {selectedUps && selectedUps.models.length > 0 && (
+                      <datalist id={`ai-models-${idx}`}>
+                        {selectedUps.models.map((mn) => (
+                          <option key={mn} value={mn} />
+                        ))}
+                      </datalist>
+                    )}
+                    <Select
+                      disabled={disabled}
+                      value={m.llm_upstream_id}
+                      onChange={(e) => {
+                        const nextUid = e.target.value;
+                        const nextU = llmUpstreams.find((u) => u.id === nextUid);
+                        updateMapping(idx, {
+                          llm_upstream_id: nextUid,
+                          ...(!m.model && nextU?.models?.[0] ? { model: nextU.models[0] } : {}),
+                        });
+                      }}
+                    >
+                      <option value="">Select LLM Upstream…</option>
+                      {llmUpstreams.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.id} ({u.models.length > 0 ? u.models.join(', ') : u.transport})
+                        </option>
+                      ))}
+                      {m.llm_upstream_id && !llmUpstreams.some((u) => u.id === m.llm_upstream_id) && (
+                        <option value={m.llm_upstream_id}>{m.llm_upstream_id} (saved)</option>
+                      )}
+                    </Select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={disabled}
+                      onClick={() => removeMapping(idx)}
+                      aria-label="Remove mapping"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 text-red-500" />
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
 export function ProtocolConfigFields({
   appProto,
   form,
+  etps = [],
+  llmUpstreams = [],
   disabled,
   onChange,
 }: {
   appProto: AppProto;
   form: ListenerFormState;
+  etps?: ETP[];
+  llmUpstreams?: LlmUpstream[];
   disabled?: boolean;
   onChange: (patch: Partial<ListenerFormState>) => void;
 }) {
@@ -586,6 +775,15 @@ export function ProtocolConfigFields({
           value={form.raw}
           disabled={disabled}
           onChange={(raw) => onChange({ raw })}
+        />
+      )}
+      {appProto === 'ai' && (
+        <AiSection
+          value={form.ai}
+          etps={etps}
+          llmUpstreams={llmUpstreams}
+          disabled={disabled}
+          onChange={(ai) => onChange({ ai })}
         />
       )}
     </>

@@ -9,6 +9,7 @@ import {
   Route as RouteIcon,
   Puzzle,
   Box,
+  Cpu,
   Cable,
   ShieldCheck,
   GitPullRequest,
@@ -83,6 +84,13 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
+    labelKey: 'nav.group.ai',
+    items: [
+      { to: '/ai/upstreams', labelKey: 'nav.llmUpstreams', icon: Cpu, perm: 'upstreams:read' },
+      { to: '/ai/keys', labelKey: 'nav.aiKeys', icon: KeyRound, perm: 'tokens:read' },
+    ],
+  },
+  {
     labelKey: 'nav.group.obs',
     items: [
       { to: '/obs/metrics', labelKey: 'nav.metrics', icon: Activity, perm: 'observability:metrics:read' },
@@ -123,6 +131,8 @@ const ROUTE_TITLE_KEYS: Record<string, string> = {
   '/containers': 'nav.containers',
   '/etps': 'nav.etps',
   '/tls': 'nav.tls',
+  '/ai/upstreams': 'nav.llmUpstreams',
+  '/ai/keys': 'nav.aiKeys',
   '/changes': 'nav.changes',
   '/releases': 'nav.releases',
   '/config-ops': 'nav.configOps',

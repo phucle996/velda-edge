@@ -63,6 +63,18 @@ export interface RawForm {
   idle_timeout_ms: number;
 }
 
+export interface AiModelMappingForm {
+  model: string;
+  llm_upstream_id: string;
+}
+
+export interface AiForm {
+  quota_etp_id: string;
+  model_mappings: AiModelMappingForm[];
+  max_body_bytes: number;
+  idle_timeout_ms: number;
+}
+
 export interface ListenerFormState {
   id: string;
   address: string;
@@ -78,6 +90,7 @@ export interface ListenerFormState {
   http3: Http3Form;
   grpc: GrpcForm;
   raw: RawForm;
+  ai: AiForm;
 }
 
 const DEFAULT_ALT_SVC: AltSvcForm = {
@@ -138,6 +151,13 @@ const DEFAULT_GRPC: GrpcForm = {
 
 const DEFAULT_RAW: RawForm = {
   copy_buffer_size: 64 * 1024,
+  idle_timeout_ms: 60_000,
+};
+
+const DEFAULT_AI: AiForm = {
+  quota_etp_id: '',
+  model_mappings: [],
+  max_body_bytes: 4 * 1024 * 1024,
   idle_timeout_ms: 60_000,
 };
 
@@ -255,6 +275,25 @@ function hydrateRaw(raw: unknown): RawForm {
   };
 }
 
+function hydrateAi(raw: unknown): AiForm {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_AI, model_mappings: [] };
+  const r = raw as Record<string, unknown>;
+  const mappings: AiModelMappingForm[] = Array.isArray(r.model_mappings)
+    ? r.model_mappings
+        .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+        .map((m) => ({
+          model: typeof m.model === 'string' ? m.model : '',
+          llm_upstream_id: typeof m.llm_upstream_id === 'string' ? m.llm_upstream_id : '',
+        }))
+    : [];
+  return {
+    quota_etp_id: typeof r.quota_etp_id === 'string' ? r.quota_etp_id : '',
+    model_mappings: mappings,
+    max_body_bytes: posNum(r.max_body_bytes, DEFAULT_AI.max_body_bytes),
+    idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_AI.idle_timeout_ms),
+  };
+}
+
 export function createDefaultListenerForm(): ListenerFormState {
   return {
     id: '',
@@ -271,6 +310,7 @@ export function createDefaultListenerForm(): ListenerFormState {
     http3: { ...DEFAULT_HTTP3 },
     grpc: { ...DEFAULT_GRPC },
     raw: { ...DEFAULT_RAW },
+    ai: { ...DEFAULT_AI, model_mappings: [] },
   };
 }
 
@@ -293,6 +333,7 @@ export function hydrateListenerForm(item: Listener): ListenerFormState {
     http3: hydrateHttp3(pc.http3),
     grpc: hydrateGrpc(pc.grpc),
     raw: hydrateRaw(pc.raw),
+    ai: hydrateAi(pc.ai),
   };
 }
 
@@ -365,6 +406,7 @@ export function listenerProtoLabel(transport: 'tcp' | 'udp', appProto: AppProto)
   if (appProto === 'http') return transport === 'udp' ? 'HTTP/3' : 'HTTP';
   if (appProto === 'grpc') return transport === 'udp' ? 'gRPC/H3' : 'gRPC';
   if (appProto === 'etp') return 'ETP L4';
+  if (appProto === 'ai') return 'AI Gateway';
   return transport === 'udp' ? 'RAW UDP' : 'RAW TCP';
 }
 
@@ -375,6 +417,7 @@ export function listenerProtoTone(
   if (appProto === 'http') return 'blue';
   if (appProto === 'grpc') return 'emerald';
   if (appProto === 'etp') return 'amber';
+  if (appProto === 'ai') return 'purple';
   return transport === 'udp' ? 'amber' : 'purple';
 }
 
@@ -408,7 +451,18 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
   if (form.appProto === 'etp' && form.transport !== 'tcp') {
     warnings.push('ETP L4 listener requires TCP transport.');
   }
-  if (form.appProto !== 'raw' && form.appProto !== 'etp' && (!Number.isFinite(form.samplingRate) || form.samplingRate < 0 || form.samplingRate > 1)) {
+  if (form.appProto === 'ai') {
+    if (form.transport !== 'tcp') {
+      warnings.push('AI Gateway listener requires TCP transport.');
+    }
+    if (!form.ai.quota_etp_id.trim()) {
+      warnings.push('AI Gateway listener requires a mandatory Quota ETP (KV or SQL storage ETP).');
+    }
+    if (form.ai.max_body_bytes <= 0 || form.ai.max_body_bytes > 16 * 1024 * 1024) {
+      warnings.push('AI Gateway max_body_bytes must be between 1 byte and 16 MiB.');
+    }
+  }
+  if (form.appProto !== 'raw' && form.appProto !== 'etp' && form.appProto !== 'ai' && (!Number.isFinite(form.samplingRate) || form.samplingRate < 0 || form.samplingRate > 1)) {
     warnings.push('Telemetry sampling rate must be between 0.0 and 1.0.');
   }
   if (form.appProto === 'http' && form.transport === 'tcp') {
@@ -424,7 +478,7 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
 
 export function buildListenerPayload(form: ListenerFormState) {
   const streaming: string[] = [];
-  if (form.appProto !== 'raw' && form.appProto !== 'etp') {
+  if (form.appProto !== 'raw' && form.appProto !== 'etp' && form.appProto !== 'ai') {
     if (form.streamClient) streaming.push('client');
     if (form.streamServer) streaming.push('server');
   }
@@ -440,6 +494,15 @@ export function buildListenerPayload(form: ListenerFormState) {
     protocol_config.grpc = { ...form.grpc };
   } else if (form.appProto === 'raw' || form.appProto === 'etp') {
     protocol_config.raw = { ...form.raw };
+  } else if (form.appProto === 'ai') {
+    protocol_config.ai = {
+      quota_etp_id: form.ai.quota_etp_id.trim(),
+      model_mappings: form.ai.model_mappings
+        .map((m) => ({ model: m.model.trim(), llm_upstream_id: m.llm_upstream_id.trim() }))
+        .filter((m) => m.model && m.llm_upstream_id),
+      max_body_bytes: form.ai.max_body_bytes,
+      idle_timeout_ms: form.ai.idle_timeout_ms,
+    };
   }
 
   return {
@@ -449,7 +512,10 @@ export function buildListenerPayload(form: ListenerFormState) {
     application_protocol: form.appProto,
     streaming,
     tls_enabled: form.tlsEnabled,
-    telemetry_sampling: form.appProto === 'raw' || form.appProto === 'etp' ? null : { rate: form.samplingRate },
+    telemetry_sampling:
+      form.appProto === 'raw' || form.appProto === 'etp' || form.appProto === 'ai'
+        ? null
+        : { rate: form.samplingRate },
     protocol_config,
     enabled: form.enabled,
   };
