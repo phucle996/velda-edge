@@ -1,5 +1,6 @@
+mod mysql;
+mod postgres;
 mod resp2;
-mod sql;
 mod upstash;
 
 use std::sync::Arc;
@@ -12,13 +13,11 @@ use crate::cache::SemanticRecord;
 use crate::is_allowed_quota_etp_kind;
 use crate::quota::WindowKind;
 
+use mysql::{exec_mysql_batch_upsert, exec_mysql_ddl, mysql_com_query};
+use postgres::{exec_pg_batch_upsert, exec_pg_ddl, pg_simple_query_rows};
 use resp2::{
     exec_resp2_batch, exec_resp2_cache_fetch, exec_resp2_cache_put_batch, exec_resp2_ping,
     format_sc_key,
-};
-use sql::{
-    exec_mysql_batch_upsert, exec_mysql_ddl, exec_pg_batch_upsert, exec_pg_ddl, mysql_com_query,
-    pg_simple_query_rows,
 };
 use upstash::{exec_upstash_batch, exec_upstash_ping};
 
