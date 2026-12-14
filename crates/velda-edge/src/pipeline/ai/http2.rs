@@ -3,10 +3,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::header::AUTHORIZATION;
+use http::header::{AUTHORIZATION, CACHE_CONTROL};
 use http::{StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use velda_ai::auth::extract_bearer;
+use velda_ai::cache::CacheHitTier;
 use velda_ai::error::OpenAiErrorKind;
 use velda_ai::guardrail::{
     AiGuardrailEngine, GUARDRAIL_SSE_TERMINATE_EVENT, GuardrailInputOutcome, SseGuardrailScanner,
@@ -26,12 +27,14 @@ use velda_http2::server::request::{Http2ServerRequestHead, Http2StreamReceiver};
 use velda_http2::server::response::Http2Responder;
 
 use super::{
-    KeyInflightGuard, MAX_EMBEDDING_RESP_BYTES, MAX_HEADER_BYTES, StreamChunkDecoder,
-    UpstreamForwardErr, build_h2_upstream_request, build_json_headers, build_models_list_json,
-    build_sse_headers, header_has_chunked, header_has_close, parse_content_length,
-    parse_status_code, write_vectored_all,
+    CacheLookupState, KeyInflightGuard, MAX_EMBEDDING_RESP_BYTES, MAX_HEADER_BYTES, SseCaptureBuf,
+    StreamChunkDecoder, UpstreamForwardErr, build_h2_upstream_request, build_json_headers,
+    build_models_list_json, build_sse_headers, header_disables_cache, header_has_chunked,
+    header_has_close, lookup_ai_cache, parse_content_length, parse_status_code,
+    store_ai_cache_miss, write_vectored_all,
 };
 use crate::runtime::SharedRuntime;
+use crate::runtime::ai::AiCacheRuntime;
 use crate::upstream::ai::AiUpstream;
 
 fn send_h2_openai_error(responder: &mut Http2Responder, err: OpenAiErrorKind) {
@@ -266,6 +269,48 @@ async fn handle_ai_h2_stream(
         return;
     }
 
+    let cache_bypass = req_head
+        .headers
+        .get(&CACHE_CONTROL)
+        .is_some_and(|v| header_disables_cache(v.as_bytes()));
+    let mut cache_state: Option<CacheLookupState> = None;
+    let mut cache_hdr: Option<&'static str> = None;
+    if endpoint_kind.requires_streaming()
+        && let Some(ref cache_rt) = listener.cache
+    {
+        let cache_start = Instant::now();
+        let (hit, state) = lookup_ai_cache(
+            cache_rt,
+            key_idx,
+            scan.model,
+            &body_buf,
+            cache_bypass,
+            now_unix,
+        )
+        .await;
+        if let Some(hit) = hit {
+            global_ai_metrics().record_request(200);
+            global_ai_metrics().observe_ttft_ms(cache_start.elapsed().as_millis() as u64);
+            global_ai_metrics()
+                .record_cache_hit(hit.tier == CacheHitTier::L2Semantic, hit.total_tokens);
+            if cache_rt.cache.charge_quota_on_hit && hit.total_tokens > 0 {
+                listener
+                    .ledger
+                    .charge_tokens(core_lane, key_idx, hit.total_tokens, now_unix);
+            }
+            let resp = L7Response::new(
+                StatusCode::OK,
+                Version::HTTP_2,
+                build_sse_headers(200, Some(hit.tier.header_value())),
+                Body::Bytes(Bytes::copy_from_slice(&hit.payload)),
+            );
+            let _ = responder.send_response(&resp);
+            return;
+        }
+        cache_hdr = Some(if state.is_some() { "MISS" } else { "BYPASS" });
+        cache_state = state;
+    }
+
     let mut inject_buf = Vec::new();
     let forward_body: &[u8] = if endpoint_kind.needs_stream_options_usage()
         && ensure_include_usage(&body_buf, &scan, &mut inject_buf)
@@ -276,6 +321,7 @@ async fn handle_ai_h2_stream(
     };
 
     let guardrail_ref = listener.guardrail.as_deref();
+    let cache_rt_ref = listener.cache.as_ref();
     let res = if upstream.is_http2() {
         forward_h2_to_h2(
             &mut responder,
@@ -289,6 +335,9 @@ async fn handle_ai_h2_stream(
             key_idx,
             now_unix,
             guardrail_ref,
+            cache_rt_ref,
+            cache_state,
+            cache_hdr,
         )
         .await
     } else {
@@ -304,6 +353,9 @@ async fn handle_ai_h2_stream(
             key_idx,
             now_unix,
             guardrail_ref,
+            cache_rt_ref,
+            cache_state,
+            cache_hdr,
         )
         .await
     };
@@ -329,6 +381,9 @@ async fn forward_h2_to_h2(
     key_idx: u32,
     now_unix: u64,
     guardrail: Option<&AiGuardrailEngine>,
+    cache_rt: Option<&Arc<AiCacheRuntime>>,
+    cache_state: Option<CacheLookupState>,
+    cache_hdr: Option<&'static str>,
 ) -> Result<(), UpstreamForwardErr> {
     let mut lease = upstream
         .acquire_http2(prefix_hash)
@@ -451,7 +506,7 @@ async fn forward_h2_to_h2(
         global_ai_metrics().observe_ttft_ms(ttft_ms);
     }
 
-    let sse_headers = build_sse_headers(status);
+    let sse_headers = build_sse_headers(status, if status == 200 { cache_hdr } else { None });
     let mut sender = responder
         .send_stream_response(sc, &sse_headers)
         .map_err(|_| {
@@ -460,6 +515,7 @@ async fn forward_h2_to_h2(
         })?;
 
     let mut scanner = SseUsageScanner::new();
+    let mut capture = (status == 200 && cache_state.is_some()).then(SseCaptureBuf::new);
     let mut guard_scanner = if status == 200 {
         guardrail
             .filter(|g| g.scans_output())
@@ -490,6 +546,9 @@ async fn forward_h2_to_h2(
                     return Ok(());
                 }
                 scanner.feed(&chunk);
+                if let Some(cap) = capture.as_mut() {
+                    cap.push(&chunk);
+                }
                 if sender.send_chunk(chunk).await.is_err() {
                     send_stream.send_reset(H2ErrorCode::CANCEL);
                     return Err(UpstreamForwardErr::MidStreamIo);
@@ -517,6 +576,11 @@ async fn forward_h2_to_h2(
                 global_ai_metrics().observe_tpot_ms(tpot);
             }
             ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            if let (Some(crt), Some(st), Some(payload)) =
+                (cache_rt, cache_state, capture.and_then(|c| c.finish()))
+            {
+                store_ai_cache_miss(crt, st, payload, usage.total_tokens, now_unix);
+            }
         } else {
             global_ai_metrics().inc_missing_usage();
             tracing::warn!(
@@ -542,6 +606,9 @@ async fn forward_h2_to_h1(
     key_idx: u32,
     now_unix: u64,
     guardrail: Option<&AiGuardrailEngine>,
+    cache_rt: Option<&Arc<AiCacheRuntime>>,
+    cache_state: Option<CacheLookupState>,
+    cache_hdr: Option<&'static str>,
 ) -> Result<(), UpstreamForwardErr> {
     let mut lease = upstream
         .acquire(prefix_hash)
@@ -732,7 +799,7 @@ async fn forward_h2_to_h1(
         global_ai_metrics().observe_ttft_ms(ttft_ms);
     }
 
-    let sse_headers = build_sse_headers(status);
+    let sse_headers = build_sse_headers(status, if status == 200 { cache_hdr } else { None });
     let mut sender = responder
         .send_stream_response(sc, &sse_headers)
         .map_err(|_| {
@@ -741,6 +808,7 @@ async fn forward_h2_to_h1(
         })?;
 
     let mut scanner = SseUsageScanner::new();
+    let mut capture = (status == 200 && cache_state.is_some()).then(SseCaptureBuf::new);
     let mut guard_scanner = if status == 200 {
         guardrail
             .filter(|g| g.scans_output())
@@ -767,6 +835,9 @@ async fn forward_h2_to_h1(
                 return Ok(());
             }
             scanner.feed(&plain_buf);
+            if let Some(cap) = capture.as_mut() {
+                cap.push(&plain_buf);
+            }
             if sender
                 .send_chunk(Bytes::copy_from_slice(&plain_buf))
                 .await
@@ -810,6 +881,9 @@ async fn forward_h2_to_h1(
                     return Ok(());
                 }
                 scanner.feed(&plain_buf);
+                if let Some(cap) = capture.as_mut() {
+                    cap.push(&plain_buf);
+                }
                 if sender
                     .send_chunk(Bytes::copy_from_slice(&plain_buf))
                     .await
@@ -837,6 +911,9 @@ async fn forward_h2_to_h1(
                 return Ok(());
             }
             scanner.feed(&initial[..take]);
+            if let Some(cap) = capture.as_mut() {
+                cap.push(&initial[..take]);
+            }
             rem = rem.saturating_sub(take);
             if sender
                 .send_chunk(Bytes::copy_from_slice(&initial[..take]))
@@ -879,6 +956,9 @@ async fn forward_h2_to_h1(
                 return Ok(());
             }
             scanner.feed(&tmp[..n]);
+            if let Some(cap) = capture.as_mut() {
+                cap.push(&tmp[..n]);
+            }
             rem = rem.saturating_sub(n);
             if sender
                 .send_chunk(Bytes::copy_from_slice(&tmp[..n]))
@@ -906,6 +986,11 @@ async fn forward_h2_to_h1(
                 global_ai_metrics().observe_tpot_ms(tpot);
             }
             ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            if let (Some(crt), Some(st), Some(payload)) =
+                (cache_rt, cache_state, capture.and_then(|c| c.finish()))
+            {
+                store_ai_cache_miss(crt, st, payload, usage.total_tokens, now_unix);
+            }
         } else {
             global_ai_metrics().inc_missing_usage();
             tracing::warn!(

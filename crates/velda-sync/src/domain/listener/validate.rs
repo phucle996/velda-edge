@@ -569,6 +569,86 @@ pub fn validate_listeners_with_lkg(
                     }
                     g.blocked_terms = clean_terms;
                 }
+                if let Some(ref mut c) = ai_cfg.cache
+                    && c.enabled
+                {
+                    if c.l1_max_bytes < velda_ai::cache::CACHE_MIN_L1_BYTES
+                        || c.l1_max_bytes > velda_ai::cache::CACHE_MAX_L1_BYTES
+                    {
+                        return Err(SyncError::Validation {
+                            domain: "listeners".into(),
+                            reason: format!(
+                                "AI listener '{}' cache.l1_max_bytes must be between {} and {}",
+                                listener.id,
+                                velda_ai::cache::CACHE_MIN_L1_BYTES,
+                                velda_ai::cache::CACHE_MAX_L1_BYTES
+                            ),
+                        });
+                    }
+                    if c.ttl_secs == 0 || c.ttl_secs > velda_ai::cache::CACHE_MAX_TTL_SECS {
+                        return Err(SyncError::Validation {
+                            domain: "listeners".into(),
+                            reason: format!(
+                                "AI listener '{}' cache.ttl_secs must be between 1 and {}",
+                                listener.id,
+                                velda_ai::cache::CACHE_MAX_TTL_SECS
+                            ),
+                        });
+                    }
+                    if !c.similarity_threshold.is_finite()
+                        || c.similarity_threshold < velda_ai::cache::CACHE_MIN_THRESHOLD
+                        || c.similarity_threshold > velda_ai::cache::CACHE_MAX_THRESHOLD
+                    {
+                        return Err(SyncError::Validation {
+                            domain: "listeners".into(),
+                            reason: format!(
+                                "AI listener '{}' cache.similarity_threshold must be between {:.2} and {:.4}",
+                                listener.id,
+                                velda_ai::cache::CACHE_MIN_THRESHOLD,
+                                velda_ai::cache::CACHE_MAX_THRESHOLD
+                            ),
+                        });
+                    }
+                    if c.max_l2_candidates < 8
+                        || c.max_l2_candidates > velda_ai::cache::CACHE_MAX_L2_CANDIDATES
+                    {
+                        return Err(SyncError::Validation {
+                            domain: "listeners".into(),
+                            reason: format!(
+                                "AI listener '{}' cache.max_l2_candidates must be between 8 and {}",
+                                listener.id,
+                                velda_ai::cache::CACHE_MAX_L2_CANDIDATES
+                            ),
+                        });
+                    }
+                    if c.semantic_enabled {
+                        let emb_uid = c
+                            .embedding_upstream_id
+                            .as_deref()
+                            .map(str::trim)
+                            .unwrap_or("");
+                        let emb_model = c.embedding_model.as_deref().map(str::trim).unwrap_or("");
+                        if emb_uid.is_empty() || emb_model.is_empty() {
+                            return Err(SyncError::Validation {
+                                domain: "listeners".into(),
+                                reason: format!(
+                                    "AI listener '{}' semantic cache requires non-empty 'embedding_upstream_id' and 'embedding_model'",
+                                    listener.id
+                                ),
+                            });
+                        }
+                        c.embedding_upstream_id = Some(emb_uid.to_string());
+                        c.embedding_model = Some(emb_model.to_string());
+                        if let Some(ref mut v_etp) = c.vector_etp_id {
+                            let t = v_etp.trim().to_string();
+                            if t.is_empty() {
+                                c.vector_etp_id = None;
+                            } else {
+                                *v_etp = t;
+                            }
+                        }
+                    }
+                }
             }
             other => {
                 return Err(SyncError::Validation {

@@ -1791,6 +1791,8 @@ dependencies = [
  "aho-corasick",
  "itoa",
  "memchr",
+ "parking_lot 0.12.5",
+ "rustc-hash",
  "serde",
  "sha2",
  "tokio",

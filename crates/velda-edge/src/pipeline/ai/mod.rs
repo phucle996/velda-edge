@@ -6,9 +6,14 @@ use std::io::IoSlice;
 use std::sync::Arc;
 use std::time::Duration;
 
-use http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
+use bytes::Bytes;
+use http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderName};
 use http::{HeaderValue, Uri};
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use velda_ai::cache::{
+    CACHE_MAX_SSE_CAPTURE_BYTES, CacheHit, ExtractedCacheQuery, SemanticRecord,
+    build_embedding_request_json, extract_cache_query, parse_embedding_vector,
+};
 use velda_ai::error::OpenAiErrorKind;
 use velda_ai::metrics::global_ai_metrics;
 use velda_ai::quota::AiQuotaLedger;
@@ -19,7 +24,7 @@ use velda_sock::Connection;
 use velda_tls::TlsServerEngine;
 
 use crate::runtime::SharedRuntime;
-use crate::runtime::ai::{AiGatewayRuntime, AiListenerRuntime};
+use crate::runtime::ai::{AiCacheRuntime, AiGatewayRuntime, AiListenerRuntime};
 use crate::upstream::ai::AiUpstream;
 
 pub(super) const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -179,15 +184,329 @@ pub(super) fn build_json_headers() -> HeaderWorkspace {
     h
 }
 
-pub(super) fn build_sse_headers(status: u16) -> HeaderWorkspace {
-    let mut h = HeaderWorkspace::empty(4);
+pub(super) fn build_sse_headers(
+    status: u16,
+    cache_header: Option<&'static str>,
+) -> HeaderWorkspace {
+    let mut h = HeaderWorkspace::empty(6);
     if status == 200 {
         h.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
         h.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     } else {
         h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     }
+    if let Some(v) = cache_header {
+        h.insert(
+            HeaderName::from_static("x-velda-cache"),
+            HeaderValue::from_static(v),
+        );
+    }
     h
+}
+
+pub(super) struct CacheLookupState {
+    pub(super) query: ExtractedCacheQuery,
+    pub(super) unit_vec: Option<Box<[f32]>>,
+}
+
+pub(super) struct SseCaptureBuf {
+    buf: Vec<u8>,
+    overflowed: bool,
+}
+
+impl SseCaptureBuf {
+    #[inline]
+    pub(super) fn new() -> Self {
+        Self {
+            buf: Vec::with_capacity(4096),
+            overflowed: false,
+        }
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, chunk: &[u8]) {
+        if self.overflowed {
+            return;
+        }
+        if self.buf.len().saturating_add(chunk.len()) > CACHE_MAX_SSE_CAPTURE_BYTES {
+            self.buf.clear();
+            self.overflowed = true;
+            return;
+        }
+        self.buf.extend_from_slice(chunk);
+    }
+
+    #[inline]
+    pub(super) fn finish(self) -> Option<Vec<u8>> {
+        if self.overflowed || self.buf.is_empty() {
+            None
+        } else {
+            Some(self.buf)
+        }
+    }
+}
+
+#[inline]
+pub(super) fn header_disables_cache(val: &[u8]) -> bool {
+    val.windows(8)
+        .any(|w| w.eq_ignore_ascii_case(b"no-store") || w.eq_ignore_ascii_case(b"no-cache"))
+}
+
+pub(super) async fn lookup_ai_cache(
+    cache_rt: &AiCacheRuntime,
+    key_idx: u32,
+    model: &[u8],
+    body: &[u8],
+    bypass: bool,
+    now_sec: u64,
+) -> (Option<CacheHit>, Option<CacheLookupState>) {
+    if bypass {
+        return (None, None);
+    }
+    let Some(query) = extract_cache_query(key_idx, model, body) else {
+        return (None, None);
+    };
+
+    if let Some(hit) = cache_rt.cache.get_l1(query.exact_hash, now_sec) {
+        return (Some(hit), None);
+    }
+
+    if !cache_rt.cache.semantic_enabled {
+        return (
+            None,
+            Some(CacheLookupState {
+                query,
+                unit_vec: None,
+            }),
+        );
+    }
+
+    let Some(ref emb_up) = cache_rt.embedding_upstream else {
+        return (
+            None,
+            Some(CacheLookupState {
+                query,
+                unit_vec: None,
+            }),
+        );
+    };
+
+    let Some(unit_vec) =
+        fetch_embedding_vector(emb_up, &cache_rt.embedding_model, &query.query_text).await
+    else {
+        return (
+            None,
+            Some(CacheLookupState {
+                query,
+                unit_vec: None,
+            }),
+        );
+    };
+
+    if cache_rt
+        .cache
+        .l2_needs_hydrate(query.namespace_hash, now_sec)
+        && let Some(ref store) = cache_rt.store
+        && let Ok(records) = store
+            .fetch_namespace(
+                query.namespace_hash,
+                cache_rt.cache.max_l2_candidates(),
+                now_sec,
+            )
+            .await
+    {
+        cache_rt
+            .cache
+            .hydrate_l2_namespace(query.namespace_hash, records, now_sec);
+    }
+
+    if let Some(hit) = cache_rt
+        .cache
+        .search_l2(query.namespace_hash, &unit_vec, now_sec)
+    {
+        cache_rt.cache.put_l1(
+            query.exact_hash,
+            Arc::clone(&hit.payload),
+            hit.total_tokens,
+            now_sec,
+        );
+        return (Some(hit), None);
+    }
+
+    (
+        None,
+        Some(CacheLookupState {
+            query,
+            unit_vec: Some(unit_vec),
+        }),
+    )
+}
+
+pub(super) fn store_ai_cache_miss(
+    cache_rt: &Arc<AiCacheRuntime>,
+    state: CacheLookupState,
+    payload: Vec<u8>,
+    total_tokens: u64,
+    now_sec: u64,
+) {
+    let payload_arc: Arc<[u8]> = Arc::from(payload);
+    cache_rt.cache.put_l1(
+        state.query.exact_hash,
+        Arc::clone(&payload_arc),
+        total_tokens,
+        now_sec,
+    );
+
+    if let Some(unit_vec) = state.unit_vec {
+        let rec = SemanticRecord {
+            exact_hash: state.query.exact_hash,
+            expires_at_sec: now_sec.saturating_add(cache_rt.cache.ttl_secs),
+            total_tokens,
+            unit_vec,
+            payload: payload_arc,
+        };
+        cache_rt
+            .cache
+            .put_l2(state.query.namespace_hash, rec.clone(), now_sec);
+        if let Some(store) = cache_rt.store.clone() {
+            let ns = state.query.namespace_hash;
+            let max_cands = cache_rt.cache.max_l2_candidates();
+            let ttl = cache_rt.cache.ttl_secs;
+            tokio::spawn(async move {
+                let _ = store.put_semantic_record(ns, &rec, max_cands, ttl).await;
+            });
+        }
+    }
+}
+
+async fn fetch_embedding_vector(
+    upstream: &AiUpstream,
+    model: &str,
+    query_text: &str,
+) -> Option<Box<[f32]>> {
+    let mut req_body = Vec::new();
+    build_embedding_request_json(model, query_text, &mut req_body);
+
+    if upstream.is_http2() {
+        let lease = upstream.acquire_http2(0).await.ok()?;
+        let (uri, headers) =
+            build_h2_upstream_request(upstream, b"/v1/embeddings", AiEndpointKind::Embeddings)
+                .ok()?;
+        let (resp_fut, mut send_stream) = lease
+            .client
+            .send_request(velda_core::HttpMethod::Post, uri, headers, false)
+            .await
+            .ok()?;
+        send_stream.send_data(Bytes::from(req_body), true).ok()?;
+        let mut resp = tokio::time::timeout(upstream.ttft_timeout, resp_fut)
+            .await
+            .ok()?
+            .ok()?;
+        if resp.status.as_u16() != 200 {
+            return None;
+        }
+        let mut body_out = Vec::with_capacity(4096);
+        while let Some(chunk) = resp.body.recv_chunk().await.ok()? {
+            if body_out.len().saturating_add(chunk.len()) > MAX_EMBEDDING_RESP_BYTES {
+                return None;
+            }
+            body_out.extend_from_slice(&chunk);
+        }
+        return parse_embedding_vector(&body_out);
+    }
+
+    let mut lease = upstream.acquire(0).await.ok()?;
+    let mut hdr_buf = Vec::with_capacity(256);
+    hdr_buf.extend_from_slice(b"POST ");
+    if !upstream.base_path.is_empty() {
+        hdr_buf.extend_from_slice(upstream.base_path.as_bytes());
+    }
+    hdr_buf.extend_from_slice(b"/v1/embeddings HTTP/1.1\r\nHost: ");
+    hdr_buf.extend_from_slice(upstream.host_header.as_bytes());
+    hdr_buf.extend_from_slice(b"\r\nContent-Type: application/json\r\nAccept: application/json");
+    if let Some(key) = upstream.provider_api_key() {
+        hdr_buf.extend_from_slice(b"\r\nAuthorization: Bearer ");
+        hdr_buf.extend_from_slice(key);
+    }
+    let mut ibuf = itoa::Buffer::new();
+    hdr_buf.extend_from_slice(b"\r\nContent-Length: ");
+    hdr_buf.extend_from_slice(ibuf.format(req_body.len()).as_bytes());
+    hdr_buf.extend_from_slice(b"\r\nConnection: keep-alive\r\n\r\n");
+
+    let mut slices = [IoSlice::new(&hdr_buf), IoSlice::new(&req_body)];
+    if write_vectored_all(&mut *lease, &mut slices).await.is_err() || lease.flush().await.is_err() {
+        lease.mark_closed();
+        return None;
+    }
+
+    let mut resp_buf = Vec::with_capacity(8192);
+    let mut tmp = [0u8; 8192];
+    let header_end = loop {
+        if let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if resp_buf.len() > MAX_HEADER_BYTES {
+            lease.mark_closed();
+            return None;
+        }
+        let n = tokio::time::timeout(upstream.ttft_timeout, lease.read(&mut tmp))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            lease.mark_closed();
+            return None;
+        }
+        resp_buf.extend_from_slice(&tmp[..n]);
+    };
+
+    let head = &resp_buf[..header_end];
+    let status = parse_status_code(head).unwrap_or(502);
+    let is_chunked = header_has_chunked(head);
+    let upstream_close = header_has_close(head);
+    let content_length = parse_content_length(head);
+    if upstream_close || (!is_chunked && content_length.is_none()) {
+        lease.mark_closed();
+    }
+
+    let mut plain = Vec::with_capacity(4096);
+    let initial = &resp_buf[header_end..];
+    if is_chunked {
+        let mut decoder = StreamChunkDecoder::new();
+        decoder.push(initial, &mut plain);
+        while !decoder.done {
+            let n = lease.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                lease.mark_closed();
+                break;
+            }
+            if plain.len().saturating_add(n) > MAX_EMBEDDING_RESP_BYTES {
+                lease.mark_closed();
+                return None;
+            }
+            decoder.push(&tmp[..n], &mut plain);
+        }
+    } else {
+        plain.extend_from_slice(initial);
+        let target = content_length.unwrap_or(MAX_EMBEDDING_RESP_BYTES);
+        while plain.len() < target {
+            let n = lease.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                lease.mark_closed();
+                break;
+            }
+            if plain.len().saturating_add(n) > MAX_EMBEDDING_RESP_BYTES {
+                lease.mark_closed();
+                return None;
+            }
+            plain.extend_from_slice(&tmp[..n]);
+        }
+    }
+
+    if status != 200 {
+        return None;
+    }
+    parse_embedding_vector(&plain)
 }
 
 pub(super) fn parse_status_code(head: &[u8]) -> Option<u16> {

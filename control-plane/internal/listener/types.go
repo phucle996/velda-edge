@@ -80,12 +80,26 @@ type AiGuardrailConfig struct {
 	BlockedTerms          []string `json:"blocked_terms,omitempty"`
 }
 
+type AiCacheConfig struct {
+	Enabled             bool    `json:"enabled"`
+	L1MaxBytes          uint64  `json:"l1_max_bytes,omitempty"`
+	TTLSecs             uint64  `json:"ttl_secs,omitempty"`
+	SemanticEnabled     bool    `json:"semantic_enabled"`
+	EmbeddingUpstreamID string  `json:"embedding_upstream_id,omitempty"`
+	EmbeddingModel      string  `json:"embedding_model,omitempty"`
+	VectorETPID         string  `json:"vector_etp_id,omitempty"`
+	SimilarityThreshold float64 `json:"similarity_threshold,omitempty"`
+	MaxL2Candidates     uint32  `json:"max_l2_candidates,omitempty"`
+	ChargeQuotaOnHit    bool    `json:"charge_quota_on_hit"`
+}
+
 type AiConfig struct {
 	QuotaETPID    string             `json:"quota_etp_id"`
 	ModelMappings []AiModelMapping   `json:"model_mappings"`
 	MaxBodyBytes  uint64             `json:"max_body_bytes,omitempty"`
 	IdleTimeoutMs uint64             `json:"idle_timeout_ms,omitempty"`
 	Guardrail     *AiGuardrailConfig `json:"guardrail,omitempty"`
+	Cache         *AiCacheConfig     `json:"cache,omitempty"`
 }
 
 type ProtocolConfig struct {

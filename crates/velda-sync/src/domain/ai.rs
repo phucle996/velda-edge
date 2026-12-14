@@ -283,6 +283,41 @@ pub fn validate_ai_listeners(
                 });
             }
         }
+        if let Some(ref cache) = ai_cfg.cache
+            && cache.enabled
+            && cache.semantic_enabled
+        {
+            let emb_uid = cache.embedding_upstream_id.as_deref().unwrap_or("");
+            if !upstreams.contains_key(emb_uid) {
+                return Err(SyncError::Validation {
+                    domain: "listeners".into(),
+                    reason: format!(
+                        "AI listener '{}' semantic cache references unknown embedding_upstream_id '{}'",
+                        l.id, emb_uid
+                    ),
+                });
+            }
+            if let Some(ref vetp) = cache.vector_etp_id {
+                let Some(&vkind) = etp_kinds.get(vetp.as_str()) else {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "AI listener '{}' semantic cache references unknown vector_etp_id '{}'",
+                            l.id, vetp
+                        ),
+                    });
+                };
+                if !velda_ai::is_allowed_quota_etp_kind_str(vkind) {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "AI listener '{}' semantic cache vector_etp_id '{}' has unsupported kind '{}'",
+                            l.id, vetp, vkind
+                        ),
+                    });
+                }
+            }
+        }
     }
     Ok(())
 }

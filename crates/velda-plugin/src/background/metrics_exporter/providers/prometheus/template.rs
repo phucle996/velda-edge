@@ -280,6 +280,17 @@ const PREFIX_AI_GUARDRAIL_REDACTED: &[u8] =
 const PREFIX_AI_GUARDRAIL_OUTPUT_BLOCKED: &[u8] =
     b"velda_ai_guardrail_events_total{action=\"output_blocked\"} ";
 
+const HELP_TYPE_AI_CACHE: &[u8] = b"\n\
+# HELP velda_ai_cache_hits_total Cumulative AI Gateway prompt/semantic cache hits by tier.\n\
+# TYPE velda_ai_cache_hits_total counter\n";
+const PREFIX_AI_CACHE_L1: &[u8] = b"velda_ai_cache_hits_total{tier=\"l1\"} ";
+const PREFIX_AI_CACHE_L2: &[u8] = b"velda_ai_cache_hits_total{tier=\"l2\"} ";
+
+const SKELETON_AI_CACHE_TOKENS_SAVED: &[u8] = b"\n\
+# HELP velda_ai_cache_tokens_saved_total Cumulative LLM tokens saved by AI prompt/semantic cache hits.\n\
+# TYPE velda_ai_cache_tokens_saved_total counter\n\
+velda_ai_cache_tokens_saved_total ";
+
 const HELP_TYPE_AI_TOKENS: &[u8] = b"\n\
 # HELP velda_ai_tokens_total Cumulative LLM tokens metered by direction.\n\
 # TYPE velda_ai_tokens_total counter\n";
@@ -787,6 +798,18 @@ impl PrometheusTemplate {
         buf.push(b'\n');
         buf.extend_from_slice(PREFIX_AI_GUARDRAIL_OUTPUT_BLOCKED);
         fast_write_u64(buf, ai.guardrail_output_blocked_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(HELP_TYPE_AI_CACHE);
+        buf.extend_from_slice(PREFIX_AI_CACHE_L1);
+        fast_write_u64(buf, ai.cache_hit_l1_total);
+        buf.push(b'\n');
+        buf.extend_from_slice(PREFIX_AI_CACHE_L2);
+        fast_write_u64(buf, ai.cache_hit_l2_total);
+        buf.push(b'\n');
+
+        buf.extend_from_slice(SKELETON_AI_CACHE_TOKENS_SAVED);
+        fast_write_u64(buf, ai.cache_tokens_saved_total);
         buf.push(b'\n');
 
         buf.extend_from_slice(HELP_TYPE_AI_TOKENS);

@@ -1,9 +1,11 @@
 use std::io::IoSlice;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use velda_ai::auth::extract_bearer;
+use velda_ai::cache::{CacheHit, CacheHitTier};
 use velda_ai::error::OpenAiErrorKind;
 use velda_ai::guardrail::{
     AiGuardrailEngine, GUARDRAIL_SSE_TERMINATE_EVENT, GuardrailInputOutcome, SseGuardrailScanner,
@@ -17,13 +19,14 @@ use velda_ai::scanner::{
 use velda_http2::proto::frame::H2ErrorCode;
 
 use super::{
-    KeyInflightGuard, MAX_EMBEDDING_RESP_BYTES, MAX_HEADER_BYTES, SCRATCH_IDLE_CAP,
-    SCRATCH_SHRINK_THRESHOLD, StreamChunkDecoder, UpstreamForwardErr, build_h2_upstream_request,
-    build_models_list_json, header_has_chunked, header_has_close, parse_content_length,
-    parse_status_code, reason_phrase, shrink_scratch, write_vectored_all,
+    CacheLookupState, KeyInflightGuard, MAX_EMBEDDING_RESP_BYTES, MAX_HEADER_BYTES,
+    SCRATCH_IDLE_CAP, SCRATCH_SHRINK_THRESHOLD, SseCaptureBuf, StreamChunkDecoder,
+    UpstreamForwardErr, build_h2_upstream_request, build_models_list_json, header_disables_cache,
+    header_has_chunked, header_has_close, lookup_ai_cache, parse_content_length, parse_status_code,
+    reason_phrase, shrink_scratch, store_ai_cache_miss, write_vectored_all,
 };
 use crate::runtime::SharedRuntime;
-use crate::runtime::ai::{AiGatewayRuntime, AiListenerRuntime};
+use crate::runtime::ai::{AiCacheRuntime, AiGatewayRuntime, AiListenerRuntime};
 use crate::upstream::ai::AiUpstream;
 
 #[derive(Clone, Copy)]
@@ -49,6 +52,7 @@ struct ParsedHttpHead {
     path: Span,
     chunked: bool,
     keep_alive: bool,
+    cache_bypass: bool,
 }
 
 const _: () = {
@@ -165,6 +169,7 @@ async fn read_http_head<S: AsyncRead + Unpin>(
     let mut auth = None;
     let mut content_length = None;
     let mut chunked = false;
+    let mut cache_bypass = false;
 
     let mut cursor = if first_nl < head.len() {
         first_nl + 1
@@ -215,6 +220,8 @@ async fn read_http_head<S: AsyncRead + Unpin>(
             } else if val.eq_ignore_ascii_case(b"keep-alive") {
                 keep_alive = true;
             }
+        } else if name.eq_ignore_ascii_case(b"cache-control") && header_disables_cache(val) {
+            cache_bypass = true;
         }
     }
 
@@ -226,7 +233,32 @@ async fn read_http_head<S: AsyncRead + Unpin>(
         path,
         chunked,
         keep_alive,
+        cache_bypass,
     }))
+}
+
+async fn write_cached_sse<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    hdr_buf: &mut Vec<u8>,
+    hit: &CacheHit,
+    keep_alive: bool,
+) -> std::io::Result<()> {
+    hdr_buf.clear();
+    let mut ibuf = itoa::Buffer::new();
+    hdr_buf.extend_from_slice(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Velda-Cache: ",
+    );
+    hdr_buf.extend_from_slice(hit.tier.header_value().as_bytes());
+    hdr_buf.extend_from_slice(b"\r\nContent-Length: ");
+    hdr_buf.extend_from_slice(ibuf.format(hit.payload.len()).as_bytes());
+    hdr_buf.extend_from_slice(if keep_alive {
+        b"\r\nConnection: keep-alive\r\n\r\n"
+    } else {
+        b"\r\nConnection: close\r\n\r\n"
+    });
+    let mut slices = [IoSlice::new(hdr_buf), IoSlice::new(&hit.payload)];
+    write_vectored_all(stream, &mut slices).await?;
+    stream.flush().await
 }
 
 async fn read_bounded_body<S: AsyncRead + Unpin>(
@@ -589,6 +621,45 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             continue;
         }
 
+        let mut cache_state: Option<CacheLookupState> = None;
+        let mut cache_hdr: Option<&'static str> = None;
+        if endpoint_kind.requires_streaming()
+            && let Some(ref cache_rt) = listener.cache
+        {
+            let cache_start = Instant::now();
+            let (hit, state) = lookup_ai_cache(
+                cache_rt,
+                key_idx,
+                scan.model,
+                &body_buf,
+                req.cache_bypass,
+                now_unix,
+            )
+            .await;
+            if let Some(hit) = hit {
+                global_ai_metrics().record_request(200);
+                global_ai_metrics().observe_ttft_ms(cache_start.elapsed().as_millis() as u64);
+                global_ai_metrics()
+                    .record_cache_hit(hit.tier == CacheHitTier::L2Semantic, hit.total_tokens);
+                if cache_rt.cache.charge_quota_on_hit && hit.total_tokens > 0 {
+                    listener
+                        .ledger
+                        .charge_tokens(core_lane, key_idx, hit.total_tokens, now_unix);
+                }
+                let wrote_ok = write_cached_sse(&mut stream, &mut hdr_buf, &hit, keep_alive)
+                    .await
+                    .is_ok();
+                shrink_scratch(&mut body_buf);
+                shrink_scratch(&mut inject_buf);
+                if !wrote_ok || !keep_alive {
+                    return;
+                }
+                continue;
+            }
+            cache_hdr = Some(if state.is_some() { "MISS" } else { "BYPASS" });
+            cache_state = state;
+        }
+
         let forward_body: &[u8] = if endpoint_kind.needs_stream_options_usage()
             && ensure_include_usage(&body_buf, &scan, &mut inject_buf)
         {
@@ -598,6 +669,7 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
         };
 
         let guardrail_ref = listener.guardrail.as_deref();
+        let cache_rt_ref = listener.cache.as_ref();
         let upstream_res = if upstream.is_http2() {
             forward_to_llm_h2(
                 &mut stream,
@@ -613,6 +685,9 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
                 key_idx,
                 now_unix,
                 guardrail_ref,
+                cache_rt_ref,
+                cache_state,
+                cache_hdr,
                 &mut hdr_buf,
                 &mut plain_buf,
             )
@@ -632,6 +707,9 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
                 key_idx,
                 now_unix,
                 guardrail_ref,
+                cache_rt_ref,
+                cache_state,
+                cache_hdr,
                 &mut hdr_buf,
                 &mut resp_buf,
                 &mut plain_buf,
@@ -699,6 +777,9 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
     key_idx: u32,
     now_unix: u64,
     guardrail: Option<&AiGuardrailEngine>,
+    cache_rt: Option<&Arc<AiCacheRuntime>>,
+    cache_state: Option<CacheLookupState>,
+    cache_hdr: Option<&'static str>,
     hdr_buf: &mut Vec<u8>,
     plain_buf: &mut Vec<u8>,
 ) -> Result<bool, UpstreamForwardErr> {
@@ -848,9 +929,13 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
     hdr_buf.extend_from_slice(b" ");
     hdr_buf.extend_from_slice(reason_phrase(status));
     if status == 200 {
-        hdr_buf.extend_from_slice(
-            b"\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: ",
-        );
+        hdr_buf
+            .extend_from_slice(b"\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache");
+        if let Some(ch) = cache_hdr {
+            hdr_buf.extend_from_slice(b"\r\nX-Velda-Cache: ");
+            hdr_buf.extend_from_slice(ch.as_bytes());
+        }
+        hdr_buf.extend_from_slice(b"\r\nTransfer-Encoding: chunked\r\nConnection: ");
     } else {
         hdr_buf.extend_from_slice(
             b"\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: ",
@@ -863,6 +948,7 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
     });
 
     let mut scanner = SseUsageScanner::new();
+    let mut capture = (status == 200 && cache_state.is_some()).then(SseCaptureBuf::new);
     let mut guard_scanner = if status == 200 {
         guardrail
             .filter(|g| g.scans_output())
@@ -898,6 +984,9 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
                     return Ok(keep_alive);
                 }
                 scanner.feed(&chunk);
+                if let Some(cap) = capture.as_mut() {
+                    cap.push(&chunk);
+                }
                 let pref = if !head_sent {
                     head_sent = true;
                     Some(hdr_buf.as_slice())
@@ -941,6 +1030,11 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
                 global_ai_metrics().observe_tpot_ms(tpot);
             }
             ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            if let (Some(crt), Some(st), Some(payload)) =
+                (cache_rt, cache_state, capture.and_then(|c| c.finish()))
+            {
+                store_ai_cache_miss(crt, st, payload, usage.total_tokens, now_unix);
+            }
         } else {
             global_ai_metrics().inc_missing_usage();
             tracing::warn!(
@@ -968,6 +1062,9 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
     key_idx: u32,
     now_unix: u64,
     guardrail: Option<&AiGuardrailEngine>,
+    cache_rt: Option<&Arc<AiCacheRuntime>>,
+    cache_state: Option<CacheLookupState>,
+    cache_hdr: Option<&'static str>,
     hdr_buf: &mut Vec<u8>,
     resp_buf: &mut Vec<u8>,
     plain_buf: &mut Vec<u8>,
@@ -1186,9 +1283,13 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
     hdr_buf.extend_from_slice(b" ");
     hdr_buf.extend_from_slice(reason_phrase(status));
     if status == 200 {
-        hdr_buf.extend_from_slice(
-            b"\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: ",
-        );
+        hdr_buf
+            .extend_from_slice(b"\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache");
+        if let Some(ch) = cache_hdr {
+            hdr_buf.extend_from_slice(b"\r\nX-Velda-Cache: ");
+            hdr_buf.extend_from_slice(ch.as_bytes());
+        }
+        hdr_buf.extend_from_slice(b"\r\nTransfer-Encoding: chunked\r\nConnection: ");
     } else {
         hdr_buf.extend_from_slice(
             b"\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: ",
@@ -1201,6 +1302,7 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
     });
 
     let mut scanner = SseUsageScanner::new();
+    let mut capture = (status == 200 && cache_state.is_some()).then(SseCaptureBuf::new);
     let mut guard_scanner = if status == 200 {
         guardrail
             .filter(|g| g.scans_output())
@@ -1232,6 +1334,9 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                     return Ok(keep_alive);
                 }
                 scanner.feed(plain_buf);
+                if let Some(cap) = capture.as_mut() {
+                    cap.push(plain_buf);
+                }
             }
             if write_http_chunk_ex(downstream, Some(hdr_buf), plain_buf, decoder.done)
                 .await
@@ -1284,6 +1389,9 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                         return Ok(keep_alive);
                     }
                     scanner.feed(plain_buf);
+                    if let Some(cap) = capture.as_mut() {
+                        cap.push(plain_buf);
+                    }
                 }
                 if write_http_chunk_ex(downstream, None, plain_buf, decoder.done)
                     .await
@@ -1317,6 +1425,9 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                 return Ok(keep_alive);
             }
             scanner.feed(&initial[..take]);
+            if let Some(cap) = capture.as_mut() {
+                cap.push(&initial[..take]);
+            }
             rem = rem.saturating_sub(take);
             let done_now = rem == 0;
             if write_http_chunk_ex(downstream, Some(hdr_buf), &initial[..take], done_now)
@@ -1361,6 +1472,9 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                 return Ok(keep_alive);
             }
             scanner.feed(&tmp[..n]);
+            if let Some(cap) = capture.as_mut() {
+                cap.push(&tmp[..n]);
+            }
             rem = rem.saturating_sub(n);
             let done_now = rem == 0;
             if write_http_chunk_ex(downstream, None, &tmp[..n], done_now)
@@ -1398,6 +1512,11 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
                 global_ai_metrics().observe_tpot_ms(tpot);
             }
             ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            if let (Some(crt), Some(st), Some(payload)) =
+                (cache_rt, cache_state, capture.and_then(|c| c.finish()))
+            {
+                store_ai_cache_miss(crt, st, payload, usage.total_tokens, now_unix);
+            }
         } else {
             global_ai_metrics().inc_missing_usage();
             tracing::warn!(

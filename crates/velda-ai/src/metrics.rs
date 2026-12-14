@@ -29,6 +29,9 @@ struct AiMetricsSlot {
     guardrail_blocked_total: AtomicU64,
     guardrail_redacted_total: AtomicU64,
     guardrail_output_blocked_total: AtomicU64,
+    cache_hit_l1_total: AtomicU64,
+    cache_hit_l2_total: AtomicU64,
+    cache_tokens_saved_total: AtomicU64,
 }
 
 impl AiMetricsSlot {
@@ -54,6 +57,9 @@ impl AiMetricsSlot {
             guardrail_blocked_total: AtomicU64::new(0),
             guardrail_redacted_total: AtomicU64::new(0),
             guardrail_output_blocked_total: AtomicU64::new(0),
+            cache_hit_l1_total: AtomicU64::new(0),
+            cache_hit_l2_total: AtomicU64::new(0),
+            cache_tokens_saved_total: AtomicU64::new(0),
         }
     }
 }
@@ -66,7 +72,7 @@ pub struct AiMetrics {
 
 const _: () = {
     assert!(std::mem::align_of::<AiMetricsSlot>() == 64);
-    assert!(std::mem::size_of::<AiMetricsSlot>() == 320);
+    assert!(std::mem::size_of::<AiMetricsSlot>() == 384);
     assert!(!std::mem::needs_drop::<AiMetricsSlot>());
     assert!(std::mem::align_of::<AiMetrics>() == 64);
     assert!(std::mem::size_of::<AiMetrics>() == 64);
@@ -85,6 +91,9 @@ pub struct AiMetricsSnapshot {
     pub guardrail_blocked_total: u64,
     pub guardrail_redacted_total: u64,
     pub guardrail_output_blocked_total: u64,
+    pub cache_hit_l1_total: u64,
+    pub cache_hit_l2_total: u64,
+    pub cache_tokens_saved_total: u64,
     pub input_tokens_total: u64,
     pub output_tokens_total: u64,
     pub active_inflight: i64,
@@ -185,6 +194,20 @@ impl AiMetrics {
     }
 
     #[inline(always)]
+    pub fn record_cache_hit(&self, is_l2: bool, tokens_saved: u64) {
+        let s = self.slot();
+        if is_l2 {
+            s.cache_hit_l2_total.fetch_add(1, Ordering::Relaxed);
+        } else {
+            s.cache_hit_l1_total.fetch_add(1, Ordering::Relaxed);
+        }
+        if tokens_saved > 0 {
+            s.cache_tokens_saved_total
+                .fetch_add(tokens_saved, Ordering::Relaxed);
+        }
+    }
+
+    #[inline(always)]
     pub fn add_tokens(&self, input_tokens: u64, output_tokens: u64) {
         let s = self.slot();
         if input_tokens > 0 {
@@ -277,6 +300,15 @@ impl AiMetrics {
             out.guardrail_output_blocked_total = out
                 .guardrail_output_blocked_total
                 .wrapping_add(s.guardrail_output_blocked_total.load(Ordering::Relaxed));
+            out.cache_hit_l1_total = out
+                .cache_hit_l1_total
+                .wrapping_add(s.cache_hit_l1_total.load(Ordering::Relaxed));
+            out.cache_hit_l2_total = out
+                .cache_hit_l2_total
+                .wrapping_add(s.cache_hit_l2_total.load(Ordering::Relaxed));
+            out.cache_tokens_saved_total = out
+                .cache_tokens_saved_total
+                .wrapping_add(s.cache_tokens_saved_total.load(Ordering::Relaxed));
             out.input_tokens_total = out
                 .input_tokens_total
                 .wrapping_add(s.input_tokens_total.load(Ordering::Relaxed));

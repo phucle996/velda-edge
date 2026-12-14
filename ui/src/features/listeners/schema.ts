@@ -78,12 +78,26 @@ export interface AiGuardrailForm {
   blocked_terms: string[];
 }
 
+export interface AiCacheForm {
+  enabled: boolean;
+  l1_max_bytes: number;
+  ttl_secs: number;
+  semantic_enabled: boolean;
+  embedding_upstream_id: string;
+  embedding_model: string;
+  vector_etp_id: string;
+  similarity_threshold: number;
+  max_l2_candidates: number;
+  charge_quota_on_hit: boolean;
+}
+
 export interface AiForm {
   quota_etp_id: string;
   model_mappings: AiModelMappingForm[];
   max_body_bytes: number;
   idle_timeout_ms: number;
   guardrail: AiGuardrailForm;
+  cache: AiCacheForm;
 }
 
 export interface ListenerFormState {
@@ -175,12 +189,26 @@ const DEFAULT_AI_GUARDRAIL: AiGuardrailForm = {
   blocked_terms: [],
 };
 
+const DEFAULT_AI_CACHE: AiCacheForm = {
+  enabled: false,
+  l1_max_bytes: 64 * 1024 * 1024,
+  ttl_secs: 300,
+  semantic_enabled: false,
+  embedding_upstream_id: '',
+  embedding_model: '',
+  vector_etp_id: '',
+  similarity_threshold: 0.92,
+  max_l2_candidates: 128,
+  charge_quota_on_hit: false,
+};
+
 const DEFAULT_AI: AiForm = {
   quota_etp_id: '',
   model_mappings: [],
   max_body_bytes: 4 * 1024 * 1024,
   idle_timeout_ms: 60_000,
   guardrail: { ...DEFAULT_AI_GUARDRAIL, blocked_terms: [] },
+  cache: { ...DEFAULT_AI_CACHE },
 };
 
 function posNum(raw: unknown, fallback: number): number {
@@ -316,12 +344,33 @@ function hydrateAiGuardrail(raw: unknown): AiGuardrailForm {
   };
 }
 
+function hydrateAiCache(raw: unknown): AiCacheForm {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_AI_CACHE };
+  }
+  const r = raw as Record<string, unknown>;
+  const sim = typeof r.similarity_threshold === 'number' ? r.similarity_threshold : Number(r.similarity_threshold);
+  return {
+    enabled: Boolean(r.enabled),
+    l1_max_bytes: posNum(r.l1_max_bytes, DEFAULT_AI_CACHE.l1_max_bytes),
+    ttl_secs: posNum(r.ttl_secs, DEFAULT_AI_CACHE.ttl_secs),
+    semantic_enabled: Boolean(r.semantic_enabled),
+    embedding_upstream_id: typeof r.embedding_upstream_id === 'string' ? r.embedding_upstream_id : '',
+    embedding_model: typeof r.embedding_model === 'string' ? r.embedding_model : '',
+    vector_etp_id: typeof r.vector_etp_id === 'string' ? r.vector_etp_id : '',
+    similarity_threshold: Number.isFinite(sim) && sim >= 0.8 && sim <= 0.9999 ? sim : DEFAULT_AI_CACHE.similarity_threshold,
+    max_l2_candidates: posNum(r.max_l2_candidates, DEFAULT_AI_CACHE.max_l2_candidates),
+    charge_quota_on_hit: Boolean(r.charge_quota_on_hit),
+  };
+}
+
 function hydrateAi(raw: unknown): AiForm {
   if (!raw || typeof raw !== 'object') {
     return {
       ...DEFAULT_AI,
       model_mappings: [],
       guardrail: { ...DEFAULT_AI_GUARDRAIL, blocked_terms: [] },
+      cache: { ...DEFAULT_AI_CACHE },
     };
   }
   const r = raw as Record<string, unknown>;
@@ -339,6 +388,7 @@ function hydrateAi(raw: unknown): AiForm {
     max_body_bytes: posNum(r.max_body_bytes, DEFAULT_AI.max_body_bytes),
     idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_AI.idle_timeout_ms),
     guardrail: hydrateAiGuardrail(r.guardrail),
+    cache: hydrateAiCache(r.cache),
   };
 }
 
@@ -362,6 +412,7 @@ export function createDefaultListenerForm(): ListenerFormState {
       ...DEFAULT_AI,
       model_mappings: [],
       guardrail: { ...DEFAULT_AI_GUARDRAIL, blocked_terms: [] },
+      cache: { ...DEFAULT_AI_CACHE },
     },
   };
 }
@@ -549,6 +600,7 @@ export function buildListenerPayload(form: ListenerFormState) {
     protocol_config.raw = { ...form.raw };
   } else if (form.appProto === 'ai') {
     const g = form.ai.guardrail;
+    const c = form.ai.cache;
     const cleanTerms = g.blocked_terms.map((t) => t.trim()).filter(Boolean);
     protocol_config.ai = {
       quota_etp_id: form.ai.quota_etp_id.trim(),
@@ -567,6 +619,26 @@ export function buildListenerPayload(form: ListenerFormState) {
               detect_pii: g.detect_pii,
               detect_prompt_injection: g.detect_prompt_injection,
               blocked_terms: cleanTerms,
+            },
+          }
+        : {}),
+      ...(c.enabled
+        ? {
+            cache: {
+              enabled: true,
+              l1_max_bytes: c.l1_max_bytes,
+              ttl_secs: c.ttl_secs,
+              semantic_enabled: c.semantic_enabled,
+              ...(c.semantic_enabled
+                ? {
+                    embedding_upstream_id: c.embedding_upstream_id.trim(),
+                    embedding_model: c.embedding_model.trim(),
+                    ...(c.vector_etp_id.trim() ? { vector_etp_id: c.vector_etp_id.trim() } : {}),
+                    similarity_threshold: c.similarity_threshold,
+                    max_l2_candidates: c.max_l2_candidates,
+                  }
+                : {}),
+              charge_quota_on_hit: c.charge_quota_on_hit,
             },
           }
         : {}),

@@ -5,6 +5,7 @@ use std::time::Duration;
 use velda_etp::connect::EtpStream;
 use velda_etp::{EtpBackend, EtpInstance};
 
+use crate::cache::{SemanticRecord, decode_semantic_record, encode_semantic_record};
 use crate::is_allowed_quota_etp_kind;
 use crate::quota::WindowKind;
 
@@ -403,7 +404,6 @@ async fn exec_resp2_batch(
     }
     Ok(())
 }
-
 async fn exec_upstash_ping(
     stream: &mut EtpStream,
     host_header: &str,
@@ -806,4 +806,308 @@ async fn exec_mysql_batch_upsert(
         out_used.push(used);
     }
     Ok(())
+}
+
+pub struct AiCacheStore {
+    etp: Arc<EtpInstance>,
+}
+
+impl AiCacheStore {
+    pub fn new(etp: Arc<EtpInstance>) -> Result<Self, String> {
+        if !is_allowed_quota_etp_kind(etp.kind) {
+            return Err(format!(
+                "AI cache vector_etp_id '{}' has unsupported kind '{}' (requires KV or SQL storage ETP)",
+                etp.id, etp.kind
+            ));
+        }
+        Ok(Self { etp })
+    }
+
+    pub async fn put_semantic_record(
+        &self,
+        namespace_hash: u128,
+        record: &SemanticRecord,
+        max_candidates: usize,
+        ttl_secs: u64,
+    ) -> Result<(), &'static str> {
+        let mut wire = Vec::new();
+        encode_semantic_record(record, &mut wire);
+        let key = format!("velda:ai:sc:{namespace_hash:032x}");
+        match tokio::time::timeout(
+            ETP_OP_TIMEOUT,
+            self.put_inner(&key, &wire, max_candidates.max(1), ttl_secs.max(1)),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => Err("cache etp put timeout"),
+        }
+    }
+
+    pub async fn fetch_namespace(
+        &self,
+        namespace_hash: u128,
+        max_candidates: usize,
+        now_sec: u64,
+    ) -> Result<Vec<SemanticRecord>, &'static str> {
+        let key = format!("velda:ai:sc:{namespace_hash:032x}");
+        match tokio::time::timeout(
+            ETP_OP_TIMEOUT,
+            self.fetch_inner(&key, max_candidates.max(1), now_sec),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => Err("cache etp fetch timeout"),
+        }
+    }
+
+    async fn put_inner(
+        &self,
+        key: &str,
+        wire: &[u8],
+        max_candidates: usize,
+        ttl_secs: u64,
+    ) -> Result<(), &'static str> {
+        match &self.etp.backend {
+            EtpBackend::Valkey(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "valkey acquire failed")?;
+                let res =
+                    exec_resp2_cache_put(&mut lease, key, wire, max_candidates, ttl_secs).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::Redis(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "redis acquire failed")?;
+                let res =
+                    exec_resp2_cache_put(&mut lease, key, wire, max_candidates, ttl_secs).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::Dragonfly(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "dragonfly acquire failed")?;
+                let res =
+                    exec_resp2_cache_put(&mut lease, key, wire, max_candidates, ttl_secs).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::AwsElastiCache(p) => {
+                let mut lease = p
+                    .acquire()
+                    .await
+                    .map_err(|_| "elasticache acquire failed")?;
+                let res =
+                    exec_resp2_cache_put(&mut lease, key, wire, max_candidates, ttl_secs).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::GcpMemorystore(p) => {
+                let mut lease = p
+                    .acquire()
+                    .await
+                    .map_err(|_| "memorystore acquire failed")?;
+                let res =
+                    exec_resp2_cache_put(&mut lease, key, wire, max_candidates, ttl_secs).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn fetch_inner(
+        &self,
+        key: &str,
+        max_candidates: usize,
+        now_sec: u64,
+    ) -> Result<Vec<SemanticRecord>, &'static str> {
+        match &self.etp.backend {
+            EtpBackend::Valkey(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "valkey acquire failed")?;
+                let res = exec_resp2_cache_fetch(&mut lease, key, max_candidates, now_sec).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::Redis(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "redis acquire failed")?;
+                let res = exec_resp2_cache_fetch(&mut lease, key, max_candidates, now_sec).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::Dragonfly(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "dragonfly acquire failed")?;
+                let res = exec_resp2_cache_fetch(&mut lease, key, max_candidates, now_sec).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::AwsElastiCache(p) => {
+                let mut lease = p
+                    .acquire()
+                    .await
+                    .map_err(|_| "elasticache acquire failed")?;
+                let res = exec_resp2_cache_fetch(&mut lease, key, max_candidates, now_sec).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::GcpMemorystore(p) => {
+                let mut lease = p
+                    .acquire()
+                    .await
+                    .map_err(|_| "memorystore acquire failed")?;
+                let res = exec_resp2_cache_fetch(&mut lease, key, max_candidates, now_sec).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
+async fn exec_resp2_cache_put(
+    stream: &mut EtpStream,
+    key: &str,
+    wire: &[u8],
+    max_candidates: usize,
+    ttl_secs: u64,
+) -> Result<(), &'static str> {
+    let mut cmd = Vec::with_capacity(wire.len() + 192);
+    let mut ibuf1 = itoa::Buffer::new();
+    let mut ibuf2 = itoa::Buffer::new();
+    let stop_idx = max_candidates.saturating_sub(1);
+    push_resp_cmd(&mut cmd, &[b"LPUSH", key.as_bytes(), wire]);
+    push_resp_cmd(
+        &mut cmd,
+        &[
+            b"LTRIM",
+            key.as_bytes(),
+            b"0",
+            ibuf1.format(stop_idx).as_bytes(),
+        ],
+    );
+    push_resp_cmd(
+        &mut cmd,
+        &[b"EXPIRE", key.as_bytes(), ibuf2.format(ttl_secs).as_bytes()],
+    );
+    stream
+        .write_all(&cmd)
+        .await
+        .map_err(|_| "resp cache put write error")?;
+    stream
+        .flush()
+        .await
+        .map_err(|_| "resp cache put flush error")?;
+
+    let mut rbuf = Vec::with_capacity(64);
+    let l1 = read_resp_line(stream, &mut rbuf).await?;
+    let l2 = read_resp_line(stream, &mut rbuf).await?;
+    let l3 = read_resp_line(stream, &mut rbuf).await?;
+    if l1.first() == Some(&b':') && l2.first() == Some(&b'+') && l3.first() == Some(&b':') {
+        Ok(())
+    } else {
+        Err("resp cache put unexpected reply")
+    }
+}
+
+async fn read_resp_exact(
+    stream: &mut EtpStream,
+    buf: &mut Vec<u8>,
+    n: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let mut tmp = [0u8; 4096];
+    while buf.len() < n {
+        let got = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|_| "resp bulk read error")?;
+        if got == 0 {
+            return Err("resp bulk eof");
+        }
+        buf.extend_from_slice(&tmp[..got]);
+    }
+    let out = buf[..n].to_vec();
+    buf.drain(..n);
+    Ok(out)
+}
+
+async fn exec_resp2_cache_fetch(
+    stream: &mut EtpStream,
+    key: &str,
+    max_candidates: usize,
+    now_sec: u64,
+) -> Result<Vec<SemanticRecord>, &'static str> {
+    let mut cmd = Vec::with_capacity(128);
+    let mut ibuf = itoa::Buffer::new();
+    let stop_idx = max_candidates.saturating_sub(1);
+    push_resp_cmd(
+        &mut cmd,
+        &[
+            b"LRANGE",
+            key.as_bytes(),
+            b"0",
+            ibuf.format(stop_idx).as_bytes(),
+        ],
+    );
+    stream
+        .write_all(&cmd)
+        .await
+        .map_err(|_| "resp cache fetch write error")?;
+    stream
+        .flush()
+        .await
+        .map_err(|_| "resp cache fetch flush error")?;
+
+    let mut rbuf = Vec::with_capacity(8192);
+    let head = read_resp_line(stream, &mut rbuf).await?;
+    if head.first() != Some(&b'*') {
+        return Err("resp cache fetch expected array");
+    }
+    let count: isize = std::str::from_utf8(&head[1..])
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .ok_or("resp cache fetch bad count")?;
+    if count <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity((count as usize).min(max_candidates));
+    for _ in 0..count {
+        let bline = read_resp_line(stream, &mut rbuf).await?;
+        if bline.first() != Some(&b'$') {
+            return Err("resp cache fetch expected bulk string");
+        }
+        let blen: isize = std::str::from_utf8(&bline[1..])
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or("resp cache fetch bad bulk len")?;
+        if blen < 0 {
+            continue;
+        }
+        let raw = read_resp_exact(stream, &mut rbuf, (blen as usize) + 2).await?;
+        let body = &raw[..blen as usize];
+        if let Some(rec) = decode_semantic_record(body)
+            && rec.expires_at_sec > now_sec
+        {
+            out.push(rec);
+        }
+    }
+    Ok(out)
 }

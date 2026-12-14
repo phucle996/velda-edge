@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use rustc_hash::FxHashMap;
 use velda_ai::auth::{AiKeySpec, AiKeyTable};
-use velda_ai::etp_store::{AiQuotaStore, QuotaSyncOp};
+use velda_ai::cache::{AiCacheSpec, AiPromptCache};
+use velda_ai::etp_store::{AiCacheStore, AiQuotaStore, QuotaSyncOp};
 use velda_ai::guardrail::{AiGuardrailEngine, AiGuardrailSpec, GuardrailAction};
 use velda_ai::quota::{AiQuotaLedger, SyncBatchItem};
 use velda_ai::router::{AiModelTable, LlmEndpointSpec, LlmUpstreamSpec, ModelMappingSpec};
@@ -24,6 +25,13 @@ const QUOTA_RECONCILE_MS: u64 = 1_000;
 const QUOTA_FULL_RECONCILE_EVERY: u32 = 10;
 const LLM_HEALTH_PROBE_SECS: u64 = 2;
 
+pub struct AiCacheRuntime {
+    pub cache: AiPromptCache,
+    pub embedding_upstream: Option<Arc<AiUpstream>>,
+    pub embedding_model: Box<str>,
+    pub store: Option<Arc<AiCacheStore>>,
+}
+
 #[repr(C, align(64))]
 pub struct AiListenerRuntime {
     pub models: AiModelTable,
@@ -34,6 +42,7 @@ pub struct AiListenerRuntime {
     pub listener_id: Box<str>,
     pub quota_etp_id: Box<str>,
     pub guardrail: Option<Arc<AiGuardrailEngine>>,
+    pub cache: Option<Arc<AiCacheRuntime>>,
 }
 
 const _: () = {
@@ -109,6 +118,114 @@ fn host_part(addr: &str) -> &str {
         return host;
     }
     addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr)
+}
+
+fn build_ai_upstream(
+    u: &velda_sync::domain::ai::LlmUpstreamSyncConfig,
+    keyring: &velda_seal::SealKeyring,
+    num_lanes: usize,
+) -> Result<Arc<AiUpstream>, EdgeError> {
+    let mut ep_specs = Vec::with_capacity(u.endpoints.len());
+    for ep in &u.endpoints {
+        ep_specs.push(LlmEndpointSpec {
+            addr: resolve_endpoint_addr(&ep.address)?,
+            weight: ep.weight.max(1),
+        });
+    }
+
+    let provider_api_key = match u.provider_api_key_sealed.as_deref() {
+        Some(v) if !v.trim().is_empty() => {
+            let mut plain = if velda_seal::is_sealed(v) {
+                let aad = velda_seal::aad_llm_upstream(&u.id);
+                keyring
+                    .unseal_string(v, aad.as_bytes())
+                    .map_err(|e| EdgeError::InvalidConfig {
+                        detail: format!(
+                            "Failed to unseal llm_upstream '{}' provider_api_key: {e}",
+                            u.id
+                        ),
+                    })?
+            } else {
+                v.to_string()
+            };
+            let bytes = plain.as_bytes().to_vec();
+            // SAFETY: zeroize temporary unsealed String before drop.
+            unsafe { velda_seal::wipe_bytes(plain.as_bytes_mut()) };
+            Some(bytes)
+        }
+        _ => None,
+    };
+
+    let first_addr = u
+        .endpoints
+        .first()
+        .map(|e| e.address.as_str())
+        .unwrap_or("");
+    let sni = u
+        .tls_sni
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| host_part(first_addr))
+        .to_string();
+    let host_header = if !sni.is_empty() && u.tls_enabled {
+        sni.clone()
+    } else {
+        first_addr.to_string()
+    };
+    let transport = if u.transport.eq_ignore_ascii_case("http2") {
+        AiTransportKind::Http2
+    } else if u.transport.eq_ignore_ascii_case("rdma") {
+        AiTransportKind::Rdma
+    } else {
+        AiTransportKind::Http1
+    };
+    let tls = if u.tls_enabled {
+        let alpn = match transport {
+            AiTransportKind::Http2 => vec!["h2".into()],
+            AiTransportKind::Http1 | AiTransportKind::Rdma => vec!["http/1.1".into()],
+        };
+        let engine = TlsClientEngine::new(&[ClientTlsConfig {
+            sni: vec![sni.clone()],
+            versions: vec!["tls1.3".into(), "tls1.2".into()],
+            alpn,
+            ca_pem: None,
+            client_cert_pem: None,
+            client_key_pem: None,
+            insecure_skip_verify: u.tls_insecure_skip_verify,
+        }])
+        .map_err(EdgeError::Tls)?;
+        Some((Arc::new(engine), Arc::<str>::from(sni)))
+    } else {
+        None
+    };
+    let rdma = if transport == AiTransportKind::Rdma {
+        Some(RdmaConfig::default())
+    } else {
+        None
+    };
+
+    Ok(Arc::new(AiUpstream::new(AiUpstreamConfig {
+        pool_spec: LlmUpstreamSpec {
+            id: u.id.clone(),
+            endpoints: ep_specs,
+            kv_cache_affinity: u.kv_cache_affinity,
+            max_inflight_per_endpoint: u.max_inflight_per_endpoint,
+            ttft_timeout_ms: u.ttft_timeout_ms,
+        },
+        transport,
+        tls,
+        rdma,
+        host_header: host_header.into_boxed_str(),
+        base_path: u
+            .base_path
+            .trim_end_matches('/')
+            .to_string()
+            .into_boxed_str(),
+        ttft_timeout: Duration::from_millis(u.ttft_timeout_ms.max(1_000)),
+        provider_api_key,
+        shard_count: num_lanes,
+    })))
 }
 
 impl AiGatewayRuntime {
@@ -203,110 +320,11 @@ impl AiGatewayRuntime {
                     let ai_up = if let Some(existing_arc) = built_upstreams.get(&global_idx) {
                         Arc::clone(existing_arc)
                     } else {
-                        let u = &ai_cfg.llm_upstreams[global_idx];
-                        let mut ep_specs = Vec::with_capacity(u.endpoints.len());
-                        for ep in &u.endpoints {
-                            ep_specs.push(LlmEndpointSpec {
-                                addr: resolve_endpoint_addr(&ep.address)?,
-                                weight: ep.weight.max(1),
-                            });
-                        }
-
-                        let provider_api_key = match u.provider_api_key_sealed.as_deref() {
-                            Some(v) if !v.trim().is_empty() => {
-                                let mut plain = if velda_seal::is_sealed(v) {
-                                    let aad = velda_seal::aad_llm_upstream(&u.id);
-                                    keyring.unseal_string(v, aad.as_bytes()).map_err(|e| {
-                                        EdgeError::InvalidConfig {
-                                            detail: format!(
-                                                "Failed to unseal llm_upstream '{}' provider_api_key: {e}",
-                                                u.id
-                                            ),
-                                        }
-                                    })?
-                                } else {
-                                    v.to_string()
-                                };
-                                let bytes = plain.as_bytes().to_vec();
-                                // SAFETY: zeroize temporary unsealed String before drop.
-                                unsafe { velda_seal::wipe_bytes(plain.as_bytes_mut()) };
-                                Some(bytes)
-                            }
-                            _ => None,
-                        };
-
-                        let first_addr = u
-                            .endpoints
-                            .first()
-                            .map(|e| e.address.as_str())
-                            .unwrap_or("");
-                        let sni = u
-                            .tls_sni
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| host_part(first_addr))
-                            .to_string();
-                        let host_header = if !sni.is_empty() && u.tls_enabled {
-                            sni.clone()
-                        } else {
-                            first_addr.to_string()
-                        };
-                        let transport = if u.transport.eq_ignore_ascii_case("http2") {
-                            AiTransportKind::Http2
-                        } else if u.transport.eq_ignore_ascii_case("rdma") {
-                            AiTransportKind::Rdma
-                        } else {
-                            AiTransportKind::Http1
-                        };
-                        let tls = if u.tls_enabled {
-                            let alpn = match transport {
-                                AiTransportKind::Http2 => vec!["h2".into()],
-                                AiTransportKind::Http1 | AiTransportKind::Rdma => {
-                                    vec!["http/1.1".into()]
-                                }
-                            };
-                            let engine = TlsClientEngine::new(&[ClientTlsConfig {
-                                sni: vec![sni.clone()],
-                                versions: vec!["tls1.3".into(), "tls1.2".into()],
-                                alpn,
-                                ca_pem: None,
-                                client_cert_pem: None,
-                                client_key_pem: None,
-                                insecure_skip_verify: u.tls_insecure_skip_verify,
-                            }])
-                            .map_err(EdgeError::Tls)?;
-                            Some((Arc::new(engine), Arc::<str>::from(sni)))
-                        } else {
-                            None
-                        };
-                        let rdma = if transport == AiTransportKind::Rdma {
-                            Some(RdmaConfig::default())
-                        } else {
-                            None
-                        };
-
-                        let built = Arc::new(AiUpstream::new(AiUpstreamConfig {
-                            pool_spec: LlmUpstreamSpec {
-                                id: u.id.clone(),
-                                endpoints: ep_specs,
-                                kv_cache_affinity: u.kv_cache_affinity,
-                                max_inflight_per_endpoint: u.max_inflight_per_endpoint,
-                                ttft_timeout_ms: u.ttft_timeout_ms,
-                            },
-                            transport,
-                            tls,
-                            rdma,
-                            host_header: host_header.into_boxed_str(),
-                            base_path: u
-                                .base_path
-                                .trim_end_matches('/')
-                                .to_string()
-                                .into_boxed_str(),
-                            ttft_timeout: Duration::from_millis(u.ttft_timeout_ms.max(1_000)),
-                            provider_api_key,
-                            shard_count: num_lanes,
-                        }));
+                        let built = build_ai_upstream(
+                            &ai_cfg.llm_upstreams[global_idx],
+                            keyring,
+                            num_lanes,
+                        )?;
                         built_upstreams.insert(global_idx, Arc::clone(&built));
                         built
                     };
@@ -352,6 +370,80 @@ impl AiGatewayRuntime {
                 }
             });
 
+            let cache = if let Some(ref c) = l_ai.cache
+                && c.enabled
+            {
+                let (embedding_upstream, embedding_model, store) = if c.semantic_enabled {
+                    let emb_uid = c.embedding_upstream_id.as_deref().unwrap_or("");
+                    let Some(&global_idx) = upstream_by_id.get(emb_uid) else {
+                        return Err(EdgeError::InvalidConfig {
+                            detail: format!(
+                                "AI listener '{}' semantic cache references unknown embedding_upstream_id '{}'",
+                                l.id, emb_uid
+                            ),
+                        });
+                    };
+                    let emb_up = if let Some(existing_arc) = built_upstreams.get(&global_idx) {
+                        Arc::clone(existing_arc)
+                    } else {
+                        let built = build_ai_upstream(
+                            &ai_cfg.llm_upstreams[global_idx],
+                            keyring,
+                            num_lanes,
+                        )?;
+                        built_upstreams.insert(global_idx, Arc::clone(&built));
+                        built
+                    };
+                    let vetp_id = c
+                        .vector_etp_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(etp_id_trimmed);
+                    let Some(etp_inst) = etp_registry.entries.get(vetp_id).cloned() else {
+                        return Err(EdgeError::InvalidConfig {
+                            detail: format!(
+                                "AI listener '{}' semantic cache references unknown vector_etp_id '{}'",
+                                l.id, vetp_id
+                            ),
+                        });
+                    };
+                    let cache_store = Arc::new(
+                        AiCacheStore::new(etp_inst)
+                            .map_err(|detail| EdgeError::InvalidConfig { detail })?,
+                    );
+                    (
+                        Some(emb_up),
+                        c.embedding_model
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
+                            .into_boxed_str(),
+                        Some(cache_store),
+                    )
+                } else {
+                    (None, String::new().into_boxed_str(), None)
+                };
+
+                Some(Arc::new(AiCacheRuntime {
+                    cache: AiPromptCache::new(&AiCacheSpec {
+                        enabled: true,
+                        l1_max_bytes: c.l1_max_bytes,
+                        ttl_secs: c.ttl_secs,
+                        semantic_enabled: c.semantic_enabled,
+                        similarity_threshold: c.similarity_threshold,
+                        max_l2_candidates: c.max_l2_candidates,
+                        charge_quota_on_hit: c.charge_quota_on_hit,
+                    }),
+                    embedding_upstream,
+                    embedding_model,
+                    store,
+                }))
+            } else {
+                None
+            };
+
             listeners.insert(
                 l.listener_id(),
                 Arc::new(AiListenerRuntime {
@@ -363,6 +455,7 @@ impl AiGatewayRuntime {
                     max_body_bytes,
                     idle_timeout,
                     guardrail,
+                    cache,
                 }),
             );
         }

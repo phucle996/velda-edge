@@ -147,6 +147,38 @@ func validateAi(c *AiConfig) error {
 		}
 		c.Guardrail.BlockedTerms = cleanTerms
 	}
+	if c.Cache != nil && c.Cache.Enabled {
+		if c.Cache.L1MaxBytes == 0 {
+			c.Cache.L1MaxBytes = 64 * 1024 * 1024
+		}
+		if c.Cache.L1MaxBytes < 1024*1024 || c.Cache.L1MaxBytes > 1024*1024*1024 {
+			return errx.Validation("invalid_cache_size", "protocol_config.ai.cache.l1_max_bytes must be between 1 MiB and 1 GiB")
+		}
+		if c.Cache.TTLSecs == 0 {
+			c.Cache.TTLSecs = 300
+		}
+		if c.Cache.TTLSecs > 86400 {
+			return errx.Validation("invalid_cache_ttl", "protocol_config.ai.cache.ttl_secs must be <= 86400")
+		}
+		if c.Cache.SimilarityThreshold == 0 {
+			c.Cache.SimilarityThreshold = 0.92
+		}
+		if math.IsNaN(c.Cache.SimilarityThreshold) || c.Cache.SimilarityThreshold < 0.80 || c.Cache.SimilarityThreshold > 0.9999 {
+			return errx.Validation("invalid_cache_threshold", "protocol_config.ai.cache.similarity_threshold must be between 0.80 and 0.9999")
+		}
+		if c.Cache.MaxL2Candidates == 0 {
+			c.Cache.MaxL2Candidates = 128
+		}
+		if c.Cache.MaxL2Candidates < 8 || c.Cache.MaxL2Candidates > 1024 {
+			return errx.Validation("invalid_cache_candidates", "protocol_config.ai.cache.max_l2_candidates must be between 8 and 1024")
+		}
+		c.Cache.EmbeddingUpstreamID = strings.TrimSpace(c.Cache.EmbeddingUpstreamID)
+		c.Cache.EmbeddingModel = strings.TrimSpace(c.Cache.EmbeddingModel)
+		c.Cache.VectorETPID = strings.TrimSpace(c.Cache.VectorETPID)
+		if c.Cache.SemanticEnabled && (c.Cache.EmbeddingUpstreamID == "" || c.Cache.EmbeddingModel == "") {
+			return errx.Validation("missing_embedding_config", "semantic cache requires non-empty embedding_upstream_id and embedding_model")
+		}
+	}
 	return nil
 }
 

@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod cache;
 pub mod error;
 pub mod etp_store;
 pub mod guardrail;
@@ -380,6 +381,74 @@ mod tests {
                 &redact_engine
             ),
             Some(GuardrailViolationKind::Secret)
+        );
+    }
+
+    #[test]
+    fn cache_l1_l2_isolation_and_codec() {
+        use std::sync::Arc;
+
+        use super::cache::{
+            AiCacheSpec, AiPromptCache, CacheHitTier, SemanticRecord, decode_semantic_record,
+            encode_semantic_record, extract_cache_query, normalize_unit_vec,
+            parse_embedding_vector,
+        };
+
+        // Tenant & context isolation proof
+        let body_a = br#"{"model":"smollm2","stream":true,"messages":[{"role":"system","content":"be brief"},{"role":"user","content":"  What is Rust?!  "}]}"#;
+        let body_a_norm = br#"{"model":"smollm2","stream":true,"messages":[{"role":"system","content":"be brief"},{"role":"user","content":"what   is rust"}]}"#;
+        let body_diff_sys = br#"{"model":"smollm2","stream":true,"messages":[{"role":"system","content":"be verbose"},{"role":"user","content":"what is rust"}]}"#;
+        let body_tools = br#"{"model":"smollm2","stream":true,"tools":[{"type":"function"}],"messages":[{"role":"user","content":"what is rust"}]}"#;
+
+        let q1 = extract_cache_query(1, b"smollm2", body_a).unwrap();
+        let q1_norm = extract_cache_query(1, b"smollm2", body_a_norm).unwrap();
+        let q_tenant2 = extract_cache_query(2, b"smollm2", body_a).unwrap();
+        let q_sys2 = extract_cache_query(1, b"smollm2", body_diff_sys).unwrap();
+        assert_eq!(q1.namespace_hash, q1_norm.namespace_hash);
+        assert_eq!(q1.exact_hash, q1_norm.exact_hash);
+        assert_ne!(q1.namespace_hash, q_tenant2.namespace_hash);
+        assert_ne!(q1.namespace_hash, q_sys2.namespace_hash);
+        assert!(extract_cache_query(1, b"smollm2", body_tools).is_none());
+
+        // Embedding parse + L2 semantic hit + binary codec roundtrip
+        let emb_resp = br#"{"data":[{"embedding":[0.6,0.8,0.0]}]}"#;
+        let v1 = parse_embedding_vector(emb_resp).unwrap();
+        let mut v2 = vec![0.61f32, 0.79, 0.0];
+        assert!(normalize_unit_vec(&mut v2));
+
+        let cache = AiPromptCache::new(&AiCacheSpec {
+            enabled: true,
+            semantic_enabled: true,
+            similarity_threshold: 0.95,
+            ..AiCacheSpec::default()
+        });
+        let payload: Arc<[u8]> = Arc::from(&b"data: {\"id\":\"1\"}\n\ndata: [DONE]\n\n"[..]);
+        cache.put_l1(q1.exact_hash, Arc::clone(&payload), 42, 1000);
+        let hit_l1 = cache.get_l1(q1_norm.exact_hash, 1005).unwrap();
+        assert_eq!(hit_l1.tier, CacheHitTier::L1Exact);
+        assert_eq!(hit_l1.total_tokens, 42);
+
+        let rec = SemanticRecord {
+            exact_hash: q1.exact_hash,
+            expires_at_sec: 1300,
+            total_tokens: 42,
+            unit_vec: v1,
+            payload: Arc::clone(&payload),
+        };
+        let mut wire = Vec::new();
+        encode_semantic_record(&rec, &mut wire);
+        let decoded = decode_semantic_record(&wire).unwrap();
+        assert_eq!(decoded.exact_hash, rec.exact_hash);
+        assert_eq!(decoded.total_tokens, 42);
+
+        cache.put_l2(q1.namespace_hash, decoded, 1000);
+        let hit_l2 = cache.search_l2(q1.namespace_hash, &v2, 1005).unwrap();
+        assert_eq!(hit_l2.tier, CacheHitTier::L2Semantic);
+        assert!(hit_l2.similarity > 0.99);
+        assert!(
+            cache
+                .search_l2(q_tenant2.namespace_hash, &v2, 1005)
+                .is_none()
         );
     }
 }

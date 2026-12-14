@@ -846,6 +846,144 @@ function AiSection({
             </div>
           )}
         </div>
+
+        <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/50 dark:bg-[#141619] p-3 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                2-Tier Prompt &amp; Semantic Cache (L1 RAM Arena + L2 Vector ETP)
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                Tenant-, model-, temperature-, and context-isolated SSE cache. L1 serves exact/normalized hits from RAM (&lt;1 µs); L2 matches semantically via Embedding LLM Upstream + Storage ETP.
+              </div>
+            </div>
+            <Switch
+              checked={value.cache.enabled}
+              disabled={disabled}
+              onChange={(enabled) => onChange({ ...value, cache: { ...value.cache, enabled } })}
+              label="Enable AI Cache"
+            />
+          </div>
+
+          {value.cache.enabled && (
+            <div className="space-y-3 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Field label="L1 RAM Budget" hint={formatBytes(value.cache.l1_max_bytes)}>
+                  <NumInput
+                    value={value.cache.l1_max_bytes}
+                    min={1024 * 1024}
+                    max={1024 * 1024 * 1024}
+                    disabled={disabled}
+                    onChange={(l1_max_bytes) =>
+                      onChange({ ...value, cache: { ...value.cache, l1_max_bytes } })
+                    }
+                  />
+                </Field>
+                <Field label="Cache TTL" hint={formatDurationSecs(value.cache.ttl_secs)}>
+                  <NumInput
+                    value={value.cache.ttl_secs}
+                    min={1}
+                    max={86400}
+                    disabled={disabled}
+                    onChange={(ttl_secs) =>
+                      onChange({ ...value, cache: { ...value.cache, ttl_secs } })
+                    }
+                  />
+                </Field>
+                <div className="flex items-end pb-1.5">
+                  <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
+                    <Switch
+                      checked={value.cache.semantic_enabled}
+                      disabled={disabled}
+                      onChange={(semantic_enabled) =>
+                        onChange({ ...value, cache: { ...value.cache, semantic_enabled } })
+                      }
+                      label="Enable L2 Semantic Vector"
+                    />
+                    <span>Enable L2 Semantic Vector</span>
+                  </label>
+                </div>
+              </div>
+
+              {value.cache.semantic_enabled && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 pt-1">
+                  <Field label="Embedding Upstream" required>
+                    <Select
+                      value={value.cache.embedding_upstream_id}
+                      disabled={disabled}
+                      onChange={(e) =>
+                        onChange({
+                          ...value,
+                          cache: { ...value.cache, embedding_upstream_id: e.target.value },
+                        })
+                      }
+                    >
+                      <option value="">Select LLM Upstream…</option>
+                      {llmUpstreams.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.id} ({u.transport})
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="Embedding Model" required>
+                    <Input
+                      className="mono"
+                      disabled={disabled}
+                      placeholder="all-minilm"
+                      value={value.cache.embedding_model}
+                      onChange={(e) =>
+                        onChange({
+                          ...value,
+                          cache: { ...value.cache, embedding_model: e.target.value },
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field label="Vector ETP" hint="default: quota ETP">
+                    <Select
+                      value={value.cache.vector_etp_id}
+                      disabled={disabled}
+                      onChange={(e) =>
+                        onChange({
+                          ...value,
+                          cache: { ...value.cache, vector_etp_id: e.target.value },
+                        })
+                      }
+                    >
+                      <option value="">Reuse Quota ETP</option>
+                      {quotaEtps.map((e) => (
+                        <option key={e.id} value={e.id}>
+                          {e.id} ({e.kind})
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="Cosine Threshold" hint="0.80 – 0.9999">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min={0.8}
+                      max={0.9999}
+                      className="mono"
+                      disabled={disabled}
+                      value={value.cache.similarity_threshold}
+                      onChange={(e) =>
+                        onChange({
+                          ...value,
+                          cache: {
+                            ...value.cache,
+                            similarity_threshold: Number(e.target.value) || 0.92,
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </Panel>
   );
