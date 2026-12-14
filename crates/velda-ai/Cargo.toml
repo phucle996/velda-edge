@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 velda-core = { path = "../velda-core" }
 velda-etp = { path = "../velda-etp" }
-tokio = { version = "1.43", features = ["io-util", "time", "rt"] }
+tokio = { version = "1.43", features = ["io-util", "time", "rt", "sync"] }
 sha2 = "0.11"
 itoa = "1.0"
 tracing = "0.1"

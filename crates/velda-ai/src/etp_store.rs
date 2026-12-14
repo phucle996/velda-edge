@@ -10,6 +10,14 @@ use crate::quota::WindowKind;
 
 const ETP_OP_TIMEOUT: Duration = Duration::from_secs(3);
 
+#[derive(Debug, Clone, Copy)]
+pub struct QuotaSyncOp<'a> {
+    pub key_id: &'a str,
+    pub window: WindowKind,
+    pub bucket_id: u64,
+    pub delta: i64,
+}
+
 pub struct AiQuotaStore {
     etp: Arc<EtpInstance>,
     schema_ready: AtomicBool,
@@ -41,33 +49,53 @@ impl AiQuotaStore {
         bucket_id: u64,
         delta: i64,
     ) -> Result<i64, &'static str> {
-        if !is_safe_key_slug(key_id) {
-            return Err("invalid ai key slug");
-        }
-        let ttl = window.ttl_secs();
-        match tokio::time::timeout(
-            ETP_OP_TIMEOUT,
-            self.sync_delta_inner(key_id, window, bucket_id, delta, ttl),
+        let mut out = Vec::with_capacity(1);
+        self.sync_batch(
+            &[QuotaSyncOp {
+                key_id,
+                window,
+                bucket_id,
+                delta,
+            }],
+            &mut out,
         )
-        .await
-        {
+        .await?;
+        out.first().copied().ok_or("missing batch sync result")
+    }
+
+    /// Pipelined asynchronous batch sync against Tier-1 ETP storage.
+    /// Executes all `ops` in a single connection lease (and a single network RTT
+    /// on RESP2 KV, Upstash, and PostgreSQL).
+    pub async fn sync_batch(
+        &self,
+        ops: &[QuotaSyncOp<'_>],
+        out_used: &mut Vec<i64>,
+    ) -> Result<(), &'static str> {
+        out_used.clear();
+        if ops.is_empty() {
+            return Ok(());
+        }
+        for op in ops {
+            if !is_safe_key_slug(op.key_id) {
+                return Err("invalid ai key slug");
+            }
+        }
+        out_used.reserve(ops.len());
+        match tokio::time::timeout(ETP_OP_TIMEOUT, self.sync_batch_inner(ops, out_used)).await {
             Ok(res) => res,
             Err(_) => Err("quota etp timeout"),
         }
     }
 
-    async fn sync_delta_inner(
+    async fn sync_batch_inner(
         &self,
-        key_id: &str,
-        window: WindowKind,
-        bucket_id: u64,
-        delta: i64,
-        ttl: u64,
-    ) -> Result<i64, &'static str> {
+        ops: &[QuotaSyncOp<'_>],
+        out_used: &mut Vec<i64>,
+    ) -> Result<(), &'static str> {
         match &self.etp.backend {
             EtpBackend::Valkey(p) => {
                 let mut lease = p.acquire().await.map_err(|_| "valkey acquire failed")?;
-                let res = exec_resp2_incr(&mut lease, key_id, window, bucket_id, delta, ttl).await;
+                let res = exec_resp2_batch(&mut lease, ops, out_used).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -75,7 +103,7 @@ impl AiQuotaStore {
             }
             EtpBackend::Redis(p) => {
                 let mut lease = p.acquire().await.map_err(|_| "redis acquire failed")?;
-                let res = exec_resp2_incr(&mut lease, key_id, window, bucket_id, delta, ttl).await;
+                let res = exec_resp2_batch(&mut lease, ops, out_used).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -83,7 +111,7 @@ impl AiQuotaStore {
             }
             EtpBackend::Dragonfly(p) => {
                 let mut lease = p.acquire().await.map_err(|_| "dragonfly acquire failed")?;
-                let res = exec_resp2_incr(&mut lease, key_id, window, bucket_id, delta, ttl).await;
+                let res = exec_resp2_batch(&mut lease, ops, out_used).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -94,7 +122,7 @@ impl AiQuotaStore {
                     .acquire()
                     .await
                     .map_err(|_| "elasticache acquire failed")?;
-                let res = exec_resp2_incr(&mut lease, key_id, window, bucket_id, delta, ttl).await;
+                let res = exec_resp2_batch(&mut lease, ops, out_used).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -105,7 +133,7 @@ impl AiQuotaStore {
                     .acquire()
                     .await
                     .map_err(|_| "memorystore acquire failed")?;
-                let res = exec_resp2_incr(&mut lease, key_id, window, bucket_id, delta, ttl).await;
+                let res = exec_resp2_batch(&mut lease, ops, out_used).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -113,17 +141,14 @@ impl AiQuotaStore {
             }
             EtpBackend::Upstash(p) => {
                 let mut lease = p.acquire().await.map_err(|_| "upstash acquire failed")?;
-                let res = exec_upstash_incr(
+                let res = exec_upstash_batch(
                     &mut lease,
                     &p.config.host_header,
                     &p.config.base_path,
                     &p.config.token,
                     p.config.key_prefix.as_deref(),
-                    key_id,
-                    window,
-                    bucket_id,
-                    delta,
-                    ttl,
+                    ops,
+                    out_used,
                 )
                 .await;
                 if res.is_err() {
@@ -141,7 +166,7 @@ impl AiQuotaStore {
                         return Err("postgres ddl failed");
                     }
                 }
-                let res = exec_pg_upsert(&mut lease, key_id, window, bucket_id, delta).await;
+                let res = exec_pg_batch_upsert(&mut lease, ops, out_used).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -157,7 +182,7 @@ impl AiQuotaStore {
                         return Err("mysql ddl failed");
                     }
                 }
-                let res = exec_mysql_upsert(&mut lease, key_id, window, bucket_id, delta).await;
+                let res = exec_mysql_batch_upsert(&mut lease, ops, out_used).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -205,14 +230,14 @@ async fn read_resp_line(
     stream: &mut EtpStream,
     buf: &mut Vec<u8>,
 ) -> Result<Vec<u8>, &'static str> {
-    let mut tmp = [0u8; 256];
+    let mut tmp = [0u8; 512];
     loop {
         if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
             let line = buf[..pos].to_vec();
             buf.drain(..pos + 2);
             return Ok(line);
         }
-        if buf.len() > 16 * 1024 {
+        if buf.len() > 64 * 1024 {
             return Err("resp line overflow");
         }
         let n = stream.read(&mut tmp).await.map_err(|_| "resp read error")?;
@@ -223,23 +248,22 @@ async fn read_resp_line(
     }
 }
 
-async fn exec_resp2_incr(
+async fn exec_resp2_batch(
     stream: &mut EtpStream,
-    key_id: &str,
-    window: WindowKind,
-    bucket_id: u64,
-    delta: i64,
-    ttl: u64,
-) -> Result<i64, &'static str> {
-    let key = format_kv_key(None, key_id, window, bucket_id);
+    ops: &[QuotaSyncOp<'_>],
+    out_used: &mut Vec<i64>,
+) -> Result<(), &'static str> {
+    let mut wire = Vec::with_capacity(ops.len() * 160);
     let mut d_buf = itoa::Buffer::new();
-    let d_str = d_buf.format(delta);
     let mut t_buf = itoa::Buffer::new();
-    let t_str = t_buf.format(ttl);
 
-    let mut wire = Vec::with_capacity(192);
-    push_resp_cmd(&mut wire, &[b"INCRBY", key.as_bytes(), d_str.as_bytes()]);
-    push_resp_cmd(&mut wire, &[b"EXPIRE", key.as_bytes(), t_str.as_bytes()]);
+    for op in ops {
+        let key = format_kv_key(None, op.key_id, op.window, op.bucket_id);
+        let d_str = d_buf.format(op.delta);
+        let t_str = t_buf.format(op.window.ttl_secs());
+        push_resp_cmd(&mut wire, &[b"INCRBY", key.as_bytes(), d_str.as_bytes()]);
+        push_resp_cmd(&mut wire, &[b"EXPIRE", key.as_bytes(), t_str.as_bytes()]);
+    }
 
     stream
         .write_all(&wire)
@@ -247,34 +271,46 @@ async fn exec_resp2_incr(
         .map_err(|_| "resp write error")?;
     stream.flush().await.map_err(|_| "resp flush error")?;
 
-    let mut rbuf = Vec::with_capacity(128);
-    let l1 = read_resp_line(stream, &mut rbuf).await?;
-    let _l2 = read_resp_line(stream, &mut rbuf).await?;
-
-    if l1.first() != Some(&b':') {
-        return Err("resp unexpected reply");
+    let mut rbuf = Vec::with_capacity(ops.len() * 24 + 64);
+    for _ in ops {
+        let l1 = read_resp_line(stream, &mut rbuf).await?;
+        let _l2 = read_resp_line(stream, &mut rbuf).await?;
+        if l1.first() != Some(&b':') {
+            return Err("resp unexpected reply");
+        }
+        let used = std::str::from_utf8(&l1[1..])
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .ok_or("resp parse integer failed")?;
+        out_used.push(used);
     }
-    std::str::from_utf8(&l1[1..])
-        .ok()
-        .and_then(|s| s.parse::<i64>().ok())
-        .ok_or("resp parse integer failed")
+    Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn exec_upstash_incr(
+async fn exec_upstash_batch(
     stream: &mut EtpStream,
     host_header: &str,
     base_path: &str,
     token: &str,
     key_prefix: Option<&str>,
-    key_id: &str,
-    window: WindowKind,
-    bucket_id: u64,
-    delta: i64,
-    ttl: u64,
-) -> Result<i64, &'static str> {
-    let key = format_kv_key(key_prefix, key_id, window, bucket_id);
-    let body = format!(r#"[["INCRBY","{key}",{delta}],["EXPIRE","{key}",{ttl}]]"#);
+    ops: &[QuotaSyncOp<'_>],
+    out_used: &mut Vec<i64>,
+) -> Result<(), &'static str> {
+    let mut body = String::with_capacity(ops.len() * 96 + 2);
+    body.push('[');
+    for (idx, op) in ops.iter().enumerate() {
+        if idx > 0 {
+            body.push(',');
+        }
+        let key = format_kv_key(key_prefix, op.key_id, op.window, op.bucket_id);
+        let ttl = op.window.ttl_secs();
+        body.push_str(&format!(
+            r#"["INCRBY","{key}",{}],["EXPIRE","{key}",{ttl}]"#,
+            op.delta
+        ));
+    }
+    body.push(']');
+
     let base = base_path.trim_end_matches('/');
     let path = format!("{base}/pipeline");
     let req = format!(
@@ -287,8 +323,8 @@ async fn exec_upstash_incr(
         .map_err(|_| "upstash write error")?;
     stream.flush().await.map_err(|_| "upstash flush error")?;
 
-    let mut resp = Vec::with_capacity(512);
-    let mut tmp = [0u8; 512];
+    let mut resp = Vec::with_capacity(512 + ops.len() * 32);
+    let mut tmp = [0u8; 1024];
     let header_end = loop {
         if let Some(pos) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos + 4;
@@ -333,37 +369,53 @@ async fn exec_upstash_incr(
         resp.extend_from_slice(&tmp[..n]);
     }
     let payload = &resp[header_end..];
-    parse_first_json_result_i64(payload).ok_or("upstash result parse failed")
+    parse_even_json_results_i64(payload, ops.len(), out_used)
+        .ok_or("upstash batch result parse failed")
 }
 
-fn parse_first_json_result_i64(bytes: &[u8]) -> Option<i64> {
+fn parse_even_json_results_i64(bytes: &[u8], expected: usize, out: &mut Vec<i64>) -> Option<()> {
     let needle = b"\"result\":";
-    let pos = bytes.windows(needle.len()).position(|w| w == needle)?;
-    let mut i = pos + needle.len();
-    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'"') {
-        i += 1;
+    let mut cursor = 0usize;
+    let mut elem_idx = 0usize;
+    while elem_idx < expected * 2 {
+        let rel = bytes[cursor..]
+            .windows(needle.len())
+            .position(|w| w == needle)?;
+        let mut i = cursor + rel + needle.len();
+        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'"') {
+            i += 1;
+        }
+        let neg = if i < bytes.len() && bytes[i] == b'-' {
+            i += 1;
+            true
+        } else {
+            false
+        };
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+        let v = std::str::from_utf8(&bytes[start..i])
+            .ok()?
+            .parse::<i64>()
+            .ok()?;
+        if elem_idx.is_multiple_of(2) {
+            out.push(if neg { -v } else { v });
+        }
+        cursor = i;
+        elem_idx += 1;
     }
-    let neg = if i < bytes.len() && bytes[i] == b'-' {
-        i += 1;
-        true
-    } else {
-        false
-    };
-    let start = i;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == start {
-        return None;
-    }
-    let v = std::str::from_utf8(&bytes[start..i])
-        .ok()?
-        .parse::<i64>()
-        .ok()?;
-    Some(if neg { -v } else { v })
+    Some(())
 }
 
-async fn pg_simple_query(stream: &mut EtpStream, sql: &str) -> Result<Option<i64>, &'static str> {
+async fn pg_simple_query_rows(
+    stream: &mut EtpStream,
+    sql: &str,
+    out_rows: &mut Vec<i64>,
+) -> Result<(), &'static str> {
     let sql_bytes = sql.as_bytes();
     let len = (4 + sql_bytes.len() + 1) as u32;
     let mut frame = Vec::with_capacity(5 + sql_bytes.len() + 1);
@@ -380,7 +432,6 @@ async fn pg_simple_query(stream: &mut EtpStream, sql: &str) -> Result<Option<i64
 
     let mut hdr = [0u8; 5];
     let mut payload = Vec::with_capacity(256);
-    let mut first_val: Option<i64> = None;
     let mut had_error = false;
 
     loop {
@@ -400,12 +451,15 @@ async fn pg_simple_query(stream: &mut EtpStream, sql: &str) -> Result<Option<i64
             .map_err(|_| "pg read body error")?;
 
         match tag {
-            b'D' if first_val.is_none() && payload.len() >= 6 => {
+            b'D' if payload.len() >= 6 => {
                 let col_len = i32::from_be_bytes([payload[2], payload[3], payload[4], payload[5]]);
-                if col_len > 0 && payload.len() >= 6 + col_len as usize {
-                    first_val = std::str::from_utf8(&payload[6..6 + col_len as usize])
+                if col_len > 0
+                    && payload.len() >= 6 + col_len as usize
+                    && let Some(val) = std::str::from_utf8(&payload[6..6 + col_len as usize])
                         .ok()
-                        .and_then(|s| s.parse::<i64>().ok());
+                        .and_then(|s| s.parse::<i64>().ok())
+                {
+                    out_rows.push(val);
                 }
             }
             b'E' => {
@@ -415,7 +469,7 @@ async fn pg_simple_query(stream: &mut EtpStream, sql: &str) -> Result<Option<i64
                 if had_error {
                     return Err("pg query error");
                 }
-                return Ok(first_val);
+                return Ok(());
             }
             _ => {}
         }
@@ -424,23 +478,37 @@ async fn pg_simple_query(stream: &mut EtpStream, sql: &str) -> Result<Option<i64
 
 async fn exec_pg_ddl(stream: &mut EtpStream) -> Result<(), &'static str> {
     let ddl = "CREATE TABLE IF NOT EXISTS velda_ai_quota (key_id TEXT NOT NULL, window_kind SMALLINT NOT NULL, bucket_id BIGINT NOT NULL, used_tokens BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (key_id, window_kind, bucket_id))";
-    pg_simple_query(stream, ddl).await.map(|_| ())
+    let mut sink = Vec::new();
+    pg_simple_query_rows(stream, ddl, &mut sink).await
 }
 
-async fn exec_pg_upsert(
+async fn exec_pg_batch_upsert(
     stream: &mut EtpStream,
-    key_id: &str,
-    window: WindowKind,
-    bucket_id: u64,
-    delta: i64,
-) -> Result<i64, &'static str> {
-    let w = window as u8;
-    let sql = format!(
-        "INSERT INTO velda_ai_quota (key_id, window_kind, bucket_id, used_tokens) VALUES ('{key_id}', {w}, {bucket_id}, {delta}) ON CONFLICT (key_id, window_kind, bucket_id) DO UPDATE SET used_tokens = velda_ai_quota.used_tokens + EXCLUDED.used_tokens RETURNING used_tokens"
+    ops: &[QuotaSyncOp<'_>],
+    out_used: &mut Vec<i64>,
+) -> Result<(), &'static str> {
+    let mut sql = String::with_capacity(192 + ops.len() * 48);
+    sql.push_str(
+        "INSERT INTO velda_ai_quota (key_id, window_kind, bucket_id, used_tokens) VALUES ",
     );
-    pg_simple_query(stream, &sql)
-        .await?
-        .ok_or("pg missing returning row")
+    for (idx, op) in ops.iter().enumerate() {
+        if idx > 0 {
+            sql.push(',');
+        }
+        let w = op.window as u8;
+        sql.push_str(&format!(
+            "('{}',{w},{},{})",
+            op.key_id, op.bucket_id, op.delta
+        ));
+    }
+    sql.push_str(
+        " ON CONFLICT (key_id, window_kind, bucket_id) DO UPDATE SET used_tokens = velda_ai_quota.used_tokens + EXCLUDED.used_tokens RETURNING used_tokens",
+    );
+    pg_simple_query_rows(stream, &sql, out_used).await?;
+    if out_used.len() != ops.len() {
+        return Err("pg batch returning row count mismatch");
+    }
+    Ok(())
 }
 
 async fn mysql_read_packet(stream: &mut EtpStream) -> Result<Vec<u8>, &'static str> {
@@ -522,22 +590,26 @@ async fn exec_mysql_ddl(stream: &mut EtpStream) -> Result<(), &'static str> {
     mysql_com_query(stream, ddl).await.map(|_| ())
 }
 
-async fn exec_mysql_upsert(
+async fn exec_mysql_batch_upsert(
     stream: &mut EtpStream,
-    key_id: &str,
-    window: WindowKind,
-    bucket_id: u64,
-    delta: i64,
-) -> Result<i64, &'static str> {
-    let w = window as u8;
-    let ins = format!(
-        "INSERT INTO velda_ai_quota (key_id, window_kind, bucket_id, used_tokens) VALUES ('{key_id}', {w}, {bucket_id}, {delta}) ON DUPLICATE KEY UPDATE used_tokens = used_tokens + VALUES(used_tokens)"
-    );
-    mysql_com_query(stream, &ins).await?;
-    let sel = format!(
-        "SELECT used_tokens FROM velda_ai_quota WHERE key_id = '{key_id}' AND window_kind = {w} AND bucket_id = {bucket_id}"
-    );
-    mysql_com_query(stream, &sel)
-        .await?
-        .ok_or("mysql missing select row")
+    ops: &[QuotaSyncOp<'_>],
+    out_used: &mut Vec<i64>,
+) -> Result<(), &'static str> {
+    for op in ops {
+        let w = op.window as u8;
+        let ins = format!(
+            "INSERT INTO velda_ai_quota (key_id, window_kind, bucket_id, used_tokens) VALUES ('{}', {w}, {}, {}) ON DUPLICATE KEY UPDATE used_tokens = used_tokens + VALUES(used_tokens)",
+            op.key_id, op.bucket_id, op.delta
+        );
+        mysql_com_query(stream, &ins).await?;
+        let sel = format!(
+            "SELECT used_tokens FROM velda_ai_quota WHERE key_id = '{}' AND window_kind = {w} AND bucket_id = {}",
+            op.key_id, op.bucket_id
+        );
+        let used = mysql_com_query(stream, &sel)
+            .await?
+            .ok_or("mysql missing select row")?;
+        out_used.push(used);
+    }
+    Ok(())
 }

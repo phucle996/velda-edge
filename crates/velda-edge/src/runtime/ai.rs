@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustc_hash::FxHashMap;
 use velda_ai::auth::{AiKeySpec, AiKeyTable};
-use velda_ai::etp_store::AiQuotaStore;
-use velda_ai::quota::{AiQuotaLedger, WindowKind, bucket_for};
+use velda_ai::etp_store::{AiQuotaStore, QuotaSyncOp};
+use velda_ai::quota::{AiQuotaLedger, SyncBatchItem};
 use velda_ai::router::{
     AiListenerRouter, LlmEndpointSpec, LlmUpstreamPool, LlmUpstreamSpec, ModelMappingSpec,
 };
@@ -17,6 +17,10 @@ use velda_sync::domain::listener::ListenerConfig;
 use velda_tls::{ClientTlsConfig, TlsClientEngine};
 
 use crate::error::EdgeError;
+
+const QUOTA_COALESCE_MS: u64 = 5;
+const QUOTA_RECONCILE_MS: u64 = 1_000;
+const LLM_HEALTH_PROBE_SECS: u64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LlmTransport {
@@ -65,8 +69,9 @@ impl std::fmt::Debug for LlmUpstreamMeta {
 
 pub struct AiListenerRuntime {
     pub listener_id: Box<str>,
+    pub quota_etp_id: Box<str>,
     pub router: AiListenerRouter,
-    pub quota_store: Arc<AiQuotaStore>,
+    pub ledger: Arc<AiQuotaLedger>,
     pub upstream_meta: Box<[LlmUpstreamMeta]>,
     pub max_body_bytes: usize,
     pub idle_timeout: Duration,
@@ -77,25 +82,22 @@ impl std::fmt::Debug for AiListenerRuntime {
         f.debug_struct("AiListenerRuntime")
             .field("listener_id", &self.listener_id)
             .field("mappings_count", &self.router.mappings().len())
-            .field("quota_etp_id", &self.quota_store.etp_id())
+            .field("quota_etp_id", &self.quota_etp_id)
+            .field("quota_lanes", &self.ledger.num_lanes())
             .finish()
     }
 }
 
 pub struct AiGatewayRuntime {
     pub keys: Arc<AiKeyTable>,
-    pub ledger: Arc<AiQuotaLedger>,
     pub listeners: FxHashMap<u32, Arc<AiListenerRuntime>>,
     bg_alive: Arc<AtomicBool>,
 }
 
 impl Default for AiGatewayRuntime {
     fn default() -> Self {
-        let keys = Arc::new(AiKeyTable::build(&[]));
-        let ledger = Arc::new(AiQuotaLedger::from_entries(keys.entries()));
         Self {
-            keys,
-            ledger,
+            keys: Arc::new(AiKeyTable::build(&[])),
             listeners: FxHashMap::default(),
             bg_alive: Arc::new(AtomicBool::new(false)),
         }
@@ -167,7 +169,9 @@ impl AiGatewayRuntime {
             });
         }
         let keys = Arc::new(AiKeyTable::build(&key_specs));
-        let ledger = Arc::new(AiQuotaLedger::from_entries(keys.entries()));
+        let num_lanes = velda_core::hardware::global_hardware_topology()
+            .available_cores
+            .max(1);
 
         let upstream_by_id: HashMap<&str, usize> = ai_cfg
             .llm_upstreams
@@ -176,7 +180,10 @@ impl AiGatewayRuntime {
             .map(|(idx, u)| (u.id.as_str(), idx))
             .collect();
 
+        let mut etp_groups: HashMap<String, (Arc<AiQuotaStore>, Arc<AiQuotaLedger>)> =
+            HashMap::new();
         let mut listeners = FxHashMap::default();
+
         for l in listeners_cfg {
             if !l.application.protocol.eq_ignore_ascii_case("ai") {
                 continue;
@@ -186,18 +193,26 @@ impl AiGatewayRuntime {
                     detail: format!("AI listener '{}' missing 'ai' config block", l.id),
                 });
             };
-            let Some(etp_inst) = etp_registry.entries.get(l_ai.quota_etp_id.trim()).cloned() else {
-                return Err(EdgeError::InvalidConfig {
-                    detail: format!(
-                        "AI listener '{}' references unknown quota_etp_id '{}'",
-                        l.id, l_ai.quota_etp_id
-                    ),
-                });
+            let etp_id_trimmed = l_ai.quota_etp_id.trim();
+            let ledger = if let Some((_, existing_ledger)) = etp_groups.get(etp_id_trimmed) {
+                Arc::clone(existing_ledger)
+            } else {
+                let Some(etp_inst) = etp_registry.entries.get(etp_id_trimmed).cloned() else {
+                    return Err(EdgeError::InvalidConfig {
+                        detail: format!(
+                            "AI listener '{}' references unknown quota_etp_id '{}'",
+                            l.id, l_ai.quota_etp_id
+                        ),
+                    });
+                };
+                let store = Arc::new(
+                    AiQuotaStore::new(etp_inst)
+                        .map_err(|detail| EdgeError::InvalidConfig { detail })?,
+                );
+                let ledger = Arc::new(AiQuotaLedger::from_entries(keys.entries(), num_lanes));
+                etp_groups.insert(etp_id_trimmed.to_string(), (store, Arc::clone(&ledger)));
+                ledger
             };
-            let quota_store = Arc::new(
-                AiQuotaStore::new(etp_inst)
-                    .map_err(|detail| EdgeError::InvalidConfig { detail })?,
-            );
 
             let mut local_upstream_map: HashMap<usize, u16> = HashMap::new();
             let mut pools: Vec<LlmUpstreamPool> = Vec::new();
@@ -332,8 +347,9 @@ impl AiGatewayRuntime {
                 l.listener_id(),
                 Arc::new(AiListenerRuntime {
                     listener_id: l.id.clone().into_boxed_str(),
+                    quota_etp_id: etp_id_trimmed.to_string().into_boxed_str(),
                     router,
-                    quota_store,
+                    ledger,
                     upstream_meta: metas.into_boxed_slice(),
                     max_body_bytes,
                     idle_timeout,
@@ -345,18 +361,23 @@ impl AiGatewayRuntime {
         if !listeners.is_empty()
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
+            for (_, (store, ledger)) in etp_groups {
+                let bg_flag = Arc::clone(&bg_alive);
+                let bg_keys = Arc::clone(&keys);
+                handle.spawn(async move {
+                    run_quota_ledger_sync_loop(bg_flag, bg_keys, store, ledger).await;
+                });
+            }
+
             let bg_flag = Arc::clone(&bg_alive);
-            let bg_keys = Arc::clone(&keys);
-            let bg_ledger = Arc::clone(&ledger);
             let bg_listeners: Vec<Arc<AiListenerRuntime>> = listeners.values().cloned().collect();
             handle.spawn(async move {
-                run_ai_background_loop(bg_flag, bg_keys, bg_ledger, bg_listeners).await;
+                run_llm_health_probe_loop(bg_flag, bg_listeners).await;
             });
         }
 
         Ok(Self {
             keys,
-            ledger,
             listeners,
             bg_alive,
         })
@@ -368,13 +389,83 @@ impl AiGatewayRuntime {
     }
 }
 
-async fn run_ai_background_loop(
+#[inline(always)]
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+async fn sync_ledger_once(
+    keys: &AiKeyTable,
+    store: &AiQuotaStore,
+    ledger: &AiQuotaLedger,
+    force_all: bool,
+    batch: &mut Vec<SyncBatchItem>,
+    used_out: &mut Vec<i64>,
+) {
+    let now_unix = now_unix_secs();
+    ledger.collect_sync_batch(now_unix, force_all, batch);
+    if batch.is_empty() {
+        return;
+    }
+
+    let entries = keys.entries();
+    let ops: Vec<QuotaSyncOp<'_>> = batch
+        .iter()
+        .map(|item| QuotaSyncOp {
+            key_id: &entries[item.key_idx as usize].id,
+            window: item.kind,
+            bucket_id: item.bucket_id,
+            delta: item.delta,
+        })
+        .collect();
+
+    match store.sync_batch(&ops, used_out).await {
+        Ok(()) if used_out.len() == batch.len() => {
+            for (item, &used) in batch.iter().zip(used_out.iter()) {
+                ledger.apply_sync_result(*item, used);
+            }
+        }
+        _ => {
+            ledger.mark_sync_failure(batch);
+        }
+    }
+}
+
+async fn run_quota_ledger_sync_loop(
     alive: Arc<AtomicBool>,
     keys: Arc<AiKeyTable>,
+    store: Arc<AiQuotaStore>,
     ledger: Arc<AiQuotaLedger>,
-    listeners: Vec<Arc<AiListenerRuntime>>,
 ) {
-    let mut interval = tokio::time::interval(Duration::from_secs(2));
+    let mut batch = Vec::with_capacity(keys.len() * 2);
+    let mut used_out = Vec::with_capacity(keys.len() * 2);
+
+    sync_ledger_once(&keys, &store, &ledger, true, &mut batch, &mut used_out).await;
+
+    let mut reconcile = tokio::time::interval(Duration::from_millis(QUOTA_RECONCILE_MS));
+    reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    reconcile.tick().await;
+
+    while alive.load(Ordering::Acquire) {
+        let force_all = tokio::select! {
+            _ = ledger.wait_sync_signal() => {
+                tokio::time::sleep(Duration::from_millis(QUOTA_COALESCE_MS)).await;
+                false
+            }
+            _ = reconcile.tick() => true,
+        };
+        if !alive.load(Ordering::Acquire) {
+            break;
+        }
+        sync_ledger_once(&keys, &store, &ledger, force_all, &mut batch, &mut used_out).await;
+    }
+}
+
+async fn run_llm_health_probe_loop(alive: Arc<AtomicBool>, listeners: Vec<Arc<AiListenerRuntime>>) {
+    let mut interval = tokio::time::interval(Duration::from_secs(LLM_HEALTH_PROBE_SECS));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     while alive.load(Ordering::Acquire) {
@@ -382,32 +473,6 @@ async fn run_ai_background_loop(
         if !alive.load(Ordering::Acquire) {
             break;
         }
-        let now_unix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-
-        if let Some(primary) = listeners.first() {
-            for (idx, entry) in keys.entries().iter().enumerate() {
-                let k_idx = idx as u32;
-                for kind in [WindowKind::FiveHour, WindowKind::SevenDay] {
-                    let delta = ledger.take_pending_delta(k_idx, kind);
-                    if delta <= 0 {
-                        continue;
-                    }
-                    let bucket = bucket_for(now_unix, kind);
-                    match primary
-                        .quota_store
-                        .sync_delta(&entry.id, kind, bucket, delta)
-                        .await
-                    {
-                        Ok(used) => ledger.apply_etp_sync(k_idx, kind, bucket, used),
-                        Err(_) => ledger.mark_etp_failure(k_idx, kind, delta),
-                    }
-                }
-            }
-        }
-
         for listener in &listeners {
             for u_idx in 0..listener.upstream_meta.len() {
                 let Some(pool) = listener.router.upstream(u_idx as u16) else {
@@ -415,7 +480,7 @@ async fn run_ai_background_loop(
                 };
                 for ep in pool.endpoints.iter() {
                     let ok = tokio::time::timeout(
-                        Duration::from_secs(2),
+                        Duration::from_secs(LLM_HEALTH_PROBE_SECS),
                         tokio::net::TcpStream::connect(ep.addr),
                     )
                     .await

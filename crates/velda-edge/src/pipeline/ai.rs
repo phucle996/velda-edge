@@ -6,7 +6,7 @@ use tokio::net::TcpStream;
 use velda_ai::auth::extract_bearer;
 use velda_ai::error::OpenAiErrorKind;
 use velda_ai::metrics::global_ai_metrics;
-use velda_ai::quota::{AdmitOutcome, AiQuotaLedger, WindowKind, bucket_for};
+use velda_ai::quota::AiQuotaLedger;
 use velda_ai::router::AiListenerRouter;
 use velda_ai::scanner::{
     AiEndpointKind, SseUsageScanner, ensure_include_usage, match_openai_path, scan_openai_request,
@@ -517,7 +517,8 @@ async fn serve_ai_http1<S>(
             }
         };
 
-        if let Err(err) = ai_rt.ledger.try_acquire_inflight(key_idx) {
+        let core_lane = velda_core::worker::current_core_lane();
+        if let Err(err) = listener.ledger.try_acquire_inflight(key_idx) {
             global_ai_metrics().inc_quota_rejected();
             if write_openai_error(&mut stream, err, keep_alive)
                 .await
@@ -530,11 +531,11 @@ async fn serve_ai_http1<S>(
         }
         global_ai_metrics().inc_inflight();
         let _key_guard = KeyInflightGuard {
-            ledger: &ai_rt.ledger,
+            ledger: &listener.ledger,
             key_idx,
         };
 
-        if let Err(err) = ensure_quota_admitted(&ai_rt, &listener, key_idx, now_unix).await {
+        if let Err(err) = listener.ledger.check_quota(core_lane, key_idx, now_unix) {
             if matches!(err, OpenAiErrorKind::QuotaStoreUnavailable) {
                 global_ai_metrics().inc_quota_store_fail_closed();
             } else {
@@ -597,7 +598,8 @@ async fn serve_ai_http1<S>(
             forward_body,
             endpoint_kind,
             keep_alive,
-            &ai_rt,
+            &listener.ledger,
+            core_lane,
             key_idx,
             now_unix,
         )
@@ -629,72 +631,6 @@ async fn serve_ai_http1<S>(
     }
 }
 
-async fn ensure_quota_admitted(
-    ai_rt: &AiGatewayRuntime,
-    listener: &AiListenerRuntime,
-    key_idx: u32,
-    now_unix: u64,
-) -> Result<(), OpenAiErrorKind> {
-    match ai_rt.ledger.check_quota(key_idx, now_unix)? {
-        AdmitOutcome::Admitted => Ok(()),
-        AdmitOutcome::NeedsSync { sync_5h, sync_7d } => {
-            let Some(entry) = ai_rt.keys.entry(key_idx) else {
-                return Err(OpenAiErrorKind::Unauthorized);
-            };
-            if sync_5h {
-                let b5 = bucket_for(now_unix, WindowKind::FiveHour);
-                let pending = ai_rt
-                    .ledger
-                    .take_pending_delta(key_idx, WindowKind::FiveHour);
-                match listener
-                    .quota_store
-                    .sync_delta(&entry.id, WindowKind::FiveHour, b5, pending)
-                    .await
-                {
-                    Ok(used) => {
-                        ai_rt
-                            .ledger
-                            .apply_etp_sync(key_idx, WindowKind::FiveHour, b5, used)
-                    }
-                    Err(_) => {
-                        ai_rt
-                            .ledger
-                            .mark_etp_failure(key_idx, WindowKind::FiveHour, pending);
-                        return Err(OpenAiErrorKind::QuotaStoreUnavailable);
-                    }
-                }
-            }
-            if sync_7d {
-                let b7 = bucket_for(now_unix, WindowKind::SevenDay);
-                let pending = ai_rt
-                    .ledger
-                    .take_pending_delta(key_idx, WindowKind::SevenDay);
-                match listener
-                    .quota_store
-                    .sync_delta(&entry.id, WindowKind::SevenDay, b7, pending)
-                    .await
-                {
-                    Ok(used) => {
-                        ai_rt
-                            .ledger
-                            .apply_etp_sync(key_idx, WindowKind::SevenDay, b7, used)
-                    }
-                    Err(_) => {
-                        ai_rt
-                            .ledger
-                            .mark_etp_failure(key_idx, WindowKind::SevenDay, pending);
-                        return Err(OpenAiErrorKind::QuotaStoreUnavailable);
-                    }
-                }
-            }
-            match ai_rt.ledger.check_quota(key_idx, now_unix)? {
-                AdmitOutcome::Admitted => Ok(()),
-                AdmitOutcome::NeedsSync { .. } => Err(OpenAiErrorKind::QuotaStoreUnavailable),
-            }
-        }
-    }
-}
-
 enum UpstreamForwardErr {
     BeforeHeaders(OpenAiErrorKind),
     MidStreamIo,
@@ -709,7 +645,8 @@ async fn forward_to_llm<S: AsyncWrite + Unpin>(
     body: &[u8],
     endpoint_kind: AiEndpointKind,
     keep_alive: bool,
-    ai_rt: &AiGatewayRuntime,
+    ledger: &AiQuotaLedger,
+    core_lane: usize,
     key_idx: u32,
     now_unix: u64,
 ) -> Result<bool, UpstreamForwardErr> {
@@ -740,7 +677,8 @@ async fn forward_to_llm<S: AsyncWrite + Unpin>(
             body,
             endpoint_kind,
             keep_alive,
-            ai_rt,
+            ledger,
+            core_lane,
             key_idx,
             now_unix,
         )
@@ -754,7 +692,8 @@ async fn forward_to_llm<S: AsyncWrite + Unpin>(
             body,
             endpoint_kind,
             keep_alive,
-            ai_rt,
+            ledger,
+            core_lane,
             key_idx,
             now_unix,
         )
@@ -771,7 +710,8 @@ async fn drive_upstream_http1<D, U>(
     body: &[u8],
     endpoint_kind: AiEndpointKind,
     keep_alive: bool,
-    ai_rt: &AiGatewayRuntime,
+    ledger: &AiQuotaLedger,
+    core_lane: usize,
     key_idx: u32,
     now_unix: u64,
 ) -> Result<bool, UpstreamForwardErr>
@@ -890,9 +830,7 @@ where
             };
             global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
             global_ai_metrics().observe_ttft_ms(ttft_ms);
-            ai_rt
-                .ledger
-                .charge_tokens(key_idx, usage.total_tokens, now_unix);
+            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
         }
 
         global_ai_metrics().record_request(status);
@@ -1020,9 +958,7 @@ where
             {
                 global_ai_metrics().observe_tpot_ms(tpot);
             }
-            ai_rt
-                .ledger
-                .charge_tokens(key_idx, usage.total_tokens, now_unix);
+            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
         } else {
             global_ai_metrics().inc_missing_usage();
             tracing::warn!(
