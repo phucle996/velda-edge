@@ -74,7 +74,7 @@ mod tests {
     use super::error::OpenAiErrorKind;
     use super::quota::{AiQuotaLedger, SyncBatchItem, WindowKind, bucket_for};
     use super::router::{
-        AiListenerRouter, LlmEndpointSpec, LlmUpstreamPool, LlmUpstreamSpec, ModelMappingSpec,
+        AiModelTable, LlmEndpointSpec, LlmUpstreamPool, LlmUpstreamSpec, ModelMappingSpec,
     };
     use super::scanner::{
         AiEndpointKind, SseUsageScanner, TokenUsage, ensure_include_usage, match_openai_path,
@@ -299,29 +299,29 @@ mod tests {
             max_inflight_per_endpoint: 1,
             ttft_timeout_ms: 5_000,
         });
-        let router = AiListenerRouter::build(
+        let models = AiModelTable::build(
             &[ModelMappingSpec {
                 model: "llama-3.3-70b".into(),
                 upstream_idx: 0,
             }],
-            vec![pool],
+            1,
         );
 
-        assert_eq!(router.resolve_model(b"llama-3.3-70b"), Ok(0));
+        assert_eq!(models.resolve_model(b"llama-3.3-70b"), Ok(0));
         assert_eq!(
-            router.resolve_model(b"gpt-4o"),
+            models.resolve_model(b"gpt-4o"),
             Err(OpenAiErrorKind::ModelNotFound)
         );
 
-        let ep1 = router.select_endpoint(0, 0xdead_beef).unwrap();
-        let ep2 = router.select_endpoint(0, 0xdead_beef).unwrap();
+        let ep1 = pool.select_endpoint(0xdead_beef).unwrap();
+        let ep2 = pool.select_endpoint(0xdead_beef).unwrap();
         assert_ne!(ep1, ep2);
         assert_eq!(
-            router.select_endpoint(0, 0xdead_beef),
+            pool.select_endpoint(0xdead_beef),
             Err(OpenAiErrorKind::ModelUnavailable)
         );
 
-        router.upstream(0).unwrap().release_endpoint(ep1);
-        assert_eq!(router.select_endpoint(0, 0xdead_beef), Ok(ep1));
+        pool.release_endpoint(ep1);
+        assert_eq!(pool.select_endpoint(0xdead_beef), Ok(ep1));
     }
 }
