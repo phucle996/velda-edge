@@ -132,6 +132,7 @@ const ROUTE_TITLE_KEYS: Record<string, string> = {
   '/obs/metrics': 'nav.metrics',
   '/obs/logs': 'nav.logs',
   '/obs/tracing': 'nav.tracing',
+  '/obs/alerts': 'nav.alerts',
   '/obs/connections': 'nav.connections',
 };
 

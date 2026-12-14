@@ -206,6 +206,7 @@ function ThemedToaster() {
       theme={resolvedTheme}
       position="bottom-right"
       richColors
+      closeButton
       toastOptions={{ className: 'velda-toast' }}
     />
   );

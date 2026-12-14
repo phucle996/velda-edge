@@ -235,7 +235,7 @@ func (s *Service) sampleTLSCertExpiry(ctx context.Context, now time.Time) (float
 		return 0, "", false, err
 	}
 	if !found {
-		return 0, "No enabled TLS profiles configured", true, nil
+		return 0, "No published enabled TLS profiles configured", true, nil
 	}
 	rounded := math.Round(minDays*10) / 10
 	return rounded, fmt.Sprintf("TLS profile %q expires in %.1f days", minID, rounded), false, nil

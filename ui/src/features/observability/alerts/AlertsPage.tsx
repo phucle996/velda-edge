@@ -196,7 +196,7 @@ export function AlertsPage() {
     setRForSec('60');
     setRCooldownSec('300');
     setRSeverity('warning');
-    setRChannels(channels.filter((c) => c.enabled).map((c) => c.id));
+    setRChannels([]);
     setREnabled(true);
     setRuleFormOpen(true);
     setTab('rules');
@@ -425,7 +425,7 @@ export function AlertsPage() {
   const filteredConnections = connections.filter((c) => c.enabled && c.signal === rSource);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-16">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-semibold text-[#24292E] dark:text-[#F0F2F5] flex items-center gap-2">
