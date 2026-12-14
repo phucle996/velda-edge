@@ -18,6 +18,7 @@ use velda_ai::scanner::{
     AiEndpointKind, SseUsageScanner, ensure_include_usage, match_openai_path, scan_openai_request,
     scan_usage,
 };
+use velda_core::clock::{fast_elapsed_ns, fast_now};
 use velda_core::{Body, L7Request, L7Response};
 use velda_http2::proto::frame::H2ErrorCode;
 use velda_sock::{Datagram, UdpSocket};
@@ -274,7 +275,7 @@ async fn handle_ai_h3_request(
     if endpoint_kind.requires_streaming()
         && let Some(ref cache_rt) = listener.cache
     {
-        let cache_start = Instant::now();
+        let cache_start = fast_now();
         let (hit, state) = lookup_ai_cache(
             cache_rt,
             key_idx,
@@ -286,7 +287,7 @@ async fn handle_ai_h3_request(
         .await;
         if let Some(hit) = hit {
             global_ai_metrics().record_request(200);
-            global_ai_metrics().observe_ttft_ms(cache_start.elapsed().as_millis() as u64);
+            global_ai_metrics().observe_ttft_ms(fast_elapsed_ns(cache_start) / 1_000_000);
             global_ai_metrics()
                 .record_cache_hit(hit.tier == CacheHitTier::L2Semantic, hit.total_tokens);
             if cache_rt.cache.charge_quota_on_hit && hit.total_tokens > 0 {
@@ -387,7 +388,7 @@ async fn forward_h3_to_h2(
         .await
         .map_err(UpstreamForwardErr::BeforeHeaders)?;
 
-    let start = Instant::now();
+    let start = fast_now();
     let (mut response, mut send_stream) = loop {
         let (uri, headers) = build_h2_upstream_request(upstream, req_path, endpoint_kind)
             .map_err(UpstreamForwardErr::BeforeHeaders)?;
@@ -454,7 +455,7 @@ async fn forward_h3_to_h2(
         }
     };
 
-    let ttft_ms = start.elapsed().as_millis() as u64;
+    let ttft_ms = fast_elapsed_ns(start) / 1_000_000;
     let status = response.status.as_u16();
     let sc = response.status;
 
@@ -556,7 +557,7 @@ async fn forward_h3_to_h2(
     if status == 200 {
         if let Some(usage) = scanner.finish() {
             global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
-            let total_ms = start.elapsed().as_millis() as u64;
+            let total_ms = fast_elapsed_ns(start) / 1_000_000;
             if let Some(tpot) = total_ms
                 .saturating_sub(ttft_ms)
                 .checked_div(usage.output_tokens)
@@ -603,7 +604,7 @@ async fn forward_h3_to_h1(
         .await
         .map_err(UpstreamForwardErr::BeforeHeaders)?;
 
-    let start = Instant::now();
+    let start = fast_now();
     let mut hdr_buf = Vec::with_capacity(512);
     hdr_buf.extend_from_slice(b"POST ");
     if !upstream.base_path.is_empty() {
@@ -701,7 +702,7 @@ async fn forward_h3_to_h1(
         break found_end.expect("header_end must be set");
     };
 
-    let ttft_ms = start.elapsed().as_millis() as u64;
+    let ttft_ms = fast_elapsed_ns(start) / 1_000_000;
     let head = &resp_buf[..header_end];
     let status = parse_status_code(head).unwrap_or(502);
     let sc = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -957,7 +958,7 @@ async fn forward_h3_to_h1(
     if status == 200 {
         if let Some(usage) = scanner.finish() {
             global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
-            let total_ms = start.elapsed().as_millis() as u64;
+            let total_ms = fast_elapsed_ns(start) / 1_000_000;
             if let Some(tpot) = total_ms
                 .saturating_sub(ttft_ms)
                 .checked_div(usage.output_tokens)
