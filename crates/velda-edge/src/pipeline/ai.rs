@@ -1,13 +1,12 @@
+use std::io::IoSlice;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 use velda_ai::auth::extract_bearer;
 use velda_ai::error::OpenAiErrorKind;
 use velda_ai::metrics::global_ai_metrics;
 use velda_ai::quota::AiQuotaLedger;
-use velda_ai::router::AiListenerRouter;
 use velda_ai::scanner::{
     AiEndpointKind, SseUsageScanner, ensure_include_usage, match_openai_path, scan_openai_request,
     scan_usage,
@@ -15,10 +14,13 @@ use velda_ai::scanner::{
 use velda_sock::Connection;
 
 use crate::runtime::SharedRuntime;
-use crate::runtime::ai::{AiGatewayRuntime, AiListenerRuntime, LlmUpstreamMeta};
+use crate::runtime::ai::{AiGatewayRuntime, AiListenerRuntime};
+use crate::upstream::ai::AiUpstream;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_EMBEDDING_RESP_BYTES: usize = 16 * 1024 * 1024;
+const SCRATCH_SHRINK_THRESHOLD: usize = 64 * 1024;
+const SCRATCH_IDLE_CAP: usize = 8 * 1024;
 
 struct KeyInflightGuard<'a> {
     ledger: &'a AiQuotaLedger,
@@ -32,18 +34,45 @@ impl Drop for KeyInflightGuard<'_> {
     }
 }
 
-struct EndpointInflightGuard<'a> {
-    router: &'a AiListenerRouter,
-    upstream_idx: u16,
-    ep_idx: usize,
+#[inline(always)]
+fn shrink_scratch(buf: &mut Vec<u8>) {
+    buf.clear();
+    if buf.capacity() > SCRATCH_SHRINK_THRESHOLD {
+        buf.shrink_to(SCRATCH_IDLE_CAP);
+    }
 }
 
-impl Drop for EndpointInflightGuard<'_> {
-    fn drop(&mut self) {
-        if let Some(pool) = self.router.upstream(self.upstream_idx) {
-            pool.release_endpoint(self.ep_idx);
+async fn write_vectored_all<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    mut bufs: &mut [IoSlice<'_>],
+) -> std::io::Result<()> {
+    while !bufs.is_empty() {
+        while !bufs.is_empty() && bufs[0].is_empty() {
+            bufs = &mut bufs[1..];
+        }
+        if bufs.is_empty() {
+            break;
+        }
+        let n = writer.write_vectored(bufs).await?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "write_vectored returned 0",
+            ));
+        }
+        let mut advance = n;
+        while !bufs.is_empty() && advance > 0 {
+            let len = bufs[0].len();
+            if advance >= len {
+                advance -= len;
+                bufs = &mut bufs[1..];
+            } else {
+                bufs[0].advance(advance);
+                advance = 0;
+            }
         }
     }
+    Ok(())
 }
 
 pub async fn handle_ai_tcp(
@@ -95,6 +124,7 @@ pub async fn handle_ai_tcp(
 
 async fn write_openai_error<S: AsyncWrite + Unpin>(
     stream: &mut S,
+    hdr_buf: &mut Vec<u8>,
     err: OpenAiErrorKind,
     keep_alive: bool,
 ) -> std::io::Result<()> {
@@ -102,19 +132,19 @@ async fn write_openai_error<S: AsyncWrite + Unpin>(
     global_ai_metrics().record_request(status);
     let body = err.body_json();
     let conn = if keep_alive { "keep-alive" } else { "close" };
-    let mut hdr = Vec::with_capacity(192 + body.len());
-    hdr.extend_from_slice(b"HTTP/1.1 ");
+    hdr_buf.clear();
     let mut ibuf = itoa::Buffer::new();
-    hdr.extend_from_slice(ibuf.format(status).as_bytes());
-    hdr.extend_from_slice(b" ");
-    hdr.extend_from_slice(reason_phrase(status));
-    hdr.extend_from_slice(b"\r\nContent-Type: application/json\r\nContent-Length: ");
-    hdr.extend_from_slice(ibuf.format(body.len()).as_bytes());
-    hdr.extend_from_slice(b"\r\nConnection: ");
-    hdr.extend_from_slice(conn.as_bytes());
-    hdr.extend_from_slice(b"\r\n\r\n");
-    hdr.extend_from_slice(body);
-    stream.write_all(&hdr).await?;
+    hdr_buf.extend_from_slice(b"HTTP/1.1 ");
+    hdr_buf.extend_from_slice(ibuf.format(status).as_bytes());
+    hdr_buf.extend_from_slice(b" ");
+    hdr_buf.extend_from_slice(reason_phrase(status));
+    hdr_buf.extend_from_slice(b"\r\nContent-Type: application/json\r\nContent-Length: ");
+    hdr_buf.extend_from_slice(ibuf.format(body.len()).as_bytes());
+    hdr_buf.extend_from_slice(b"\r\nConnection: ");
+    hdr_buf.extend_from_slice(conn.as_bytes());
+    hdr_buf.extend_from_slice(b"\r\n\r\n");
+    let mut slices = [IoSlice::new(hdr_buf), IoSlice::new(body)];
+    write_vectored_all(stream, &mut slices).await?;
     stream.flush().await
 }
 
@@ -138,59 +168,77 @@ const fn reason_phrase(status: u16) -> &'static [u8] {
 
 async fn write_models_list<S: AsyncWrite + Unpin>(
     stream: &mut S,
+    hdr_buf: &mut Vec<u8>,
+    body_buf: &mut Vec<u8>,
     ai_rt: &AiGatewayRuntime,
     listener: &AiListenerRuntime,
     key_idx: u32,
     keep_alive: bool,
 ) -> std::io::Result<()> {
-    let mut body = Vec::with_capacity(512);
-    body.extend_from_slice(b"{\"object\":\"list\",\"data\":[");
+    body_buf.clear();
+    body_buf.extend_from_slice(b"{\"object\":\"list\",\"data\":[");
     let mut first = true;
-    for (model_bytes, _) in listener.router.mappings() {
+    for (model_bytes, _) in listener.models.mappings() {
         if !ai_rt.keys.is_model_allowed(key_idx, model_bytes) {
             continue;
         }
         if !first {
-            body.push(b',');
+            body_buf.push(b',');
         }
         first = false;
-        body.extend_from_slice(b"{\"id\":\"");
-        body.extend_from_slice(model_bytes);
-        body.extend_from_slice(
+        body_buf.extend_from_slice(b"{\"id\":\"");
+        body_buf.extend_from_slice(model_bytes);
+        body_buf.extend_from_slice(
             b"\",\"object\":\"model\",\"created\":0,\"owned_by\":\"velda-edge\"}",
         );
     }
-    body.extend_from_slice(b"]}");
+    body_buf.extend_from_slice(b"]}");
 
     global_ai_metrics().record_request(200);
-    let mut hdr = Vec::with_capacity(160 + body.len());
+    hdr_buf.clear();
     let mut ibuf = itoa::Buffer::new();
-    hdr.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ");
-    hdr.extend_from_slice(ibuf.format(body.len()).as_bytes());
-    hdr.extend_from_slice(if keep_alive {
+    hdr_buf.extend_from_slice(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ",
+    );
+    hdr_buf.extend_from_slice(ibuf.format(body_buf.len()).as_bytes());
+    hdr_buf.extend_from_slice(if keep_alive {
         b"\r\nConnection: keep-alive\r\n\r\n"
     } else {
         b"\r\nConnection: close\r\n\r\n"
     });
-    hdr.extend_from_slice(&body);
-    stream.write_all(&hdr).await?;
+    let mut slices = [IoSlice::new(hdr_buf), IoSlice::new(body_buf)];
+    write_vectored_all(stream, &mut slices).await?;
     stream.flush().await
 }
 
-struct ParsedHttpReq {
-    method: Vec<u8>,
-    path: Vec<u8>,
-    auth_header: Option<Vec<u8>>,
+#[derive(Clone, Copy)]
+struct Span {
+    start: usize,
+    end: usize,
+}
+
+impl Span {
+    #[inline(always)]
+    fn slice(self, buf: &[u8]) -> &[u8] {
+        &buf[self.start..self.end]
+    }
+}
+
+struct ParsedHttpHead {
+    method: Span,
+    path: Span,
+    auth: Option<Span>,
     content_length: Option<usize>,
     chunked: bool,
     keep_alive: bool,
+    header_end: usize,
 }
 
 async fn read_http_head<S: AsyncRead + Unpin>(
     stream: &mut S,
     buf: &mut Vec<u8>,
     idle_timeout: Duration,
-) -> Result<Option<(ParsedHttpReq, usize)>, OpenAiErrorKind> {
+) -> Result<Option<ParsedHttpHead>, OpenAiErrorKind> {
     let mut tmp = [0u8; 4096];
     let header_end = loop {
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -209,41 +257,72 @@ async fn read_http_head<S: AsyncRead + Unpin>(
         buf.extend_from_slice(&tmp[..n]);
     };
 
-    let head_bytes = &buf[..header_end - 4];
-    let mut lines = head_bytes.split(|&b| b == b'\n');
-    let Some(req_line_raw) = lines.next() else {
+    let head = &buf[..header_end - 4];
+    let first_nl = head.iter().position(|&b| b == b'\n').unwrap_or(head.len());
+    let req_line_end = if first_nl > 0 && head[first_nl - 1] == b'\r' {
+        first_nl - 1
+    } else {
+        first_nl
+    };
+    let req_line = &head[..req_line_end];
+    let Some(sp1) = req_line.iter().position(|&b| b == b' ') else {
         return Err(OpenAiErrorKind::InvalidJson);
     };
-    let req_line = req_line_raw.strip_suffix(b"\r").unwrap_or(req_line_raw);
-    let mut parts = req_line.splitn(3, |&b| b == b' ');
-    let Some(method) = parts.next() else {
-        return Err(OpenAiErrorKind::InvalidJson);
+    let method = Span { start: 0, end: sp1 };
+    let rest_after_m = &req_line[sp1 + 1..];
+    let sp2 = rest_after_m
+        .iter()
+        .position(|&b| b == b' ')
+        .unwrap_or(rest_after_m.len());
+    let path = Span {
+        start: sp1 + 1,
+        end: sp1 + 1 + sp2,
     };
-    let Some(path) = parts.next() else {
-        return Err(OpenAiErrorKind::InvalidJson);
+    let version = if sp2 < rest_after_m.len() {
+        &rest_after_m[sp2 + 1..]
+    } else {
+        b"HTTP/1.1"
     };
-    let version = parts.next().unwrap_or(b"HTTP/1.1");
     let mut keep_alive = !version.eq_ignore_ascii_case(b"HTTP/1.0");
-    let mut auth_header = None;
+    let mut auth = None;
     let mut content_length = None;
     let mut chunked = false;
 
-    for raw_line in lines {
-        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+    let mut cursor = if first_nl < head.len() {
+        first_nl + 1
+    } else {
+        head.len()
+    };
+    while cursor < head.len() {
+        let rel_nl = head[cursor..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(head.len() - cursor);
+        let line_start = cursor;
+        let mut line_end = cursor + rel_nl;
+        cursor = if line_end < head.len() {
+            line_end + 1
+        } else {
+            head.len()
+        };
+        if line_end > line_start && head[line_end - 1] == b'\r' {
+            line_end -= 1;
+        }
+        let line = &head[line_start..line_end];
         let Some(colon) = line.iter().position(|&b| b == b':') else {
             continue;
         };
         let name = &line[..colon];
-        let mut val = &line[colon + 1..];
-        while let Some(&b) = val.first() {
-            if b == b' ' || b == b'\t' {
-                val = &val[1..];
-            } else {
-                break;
-            }
+        let mut v_start = line_start + colon + 1;
+        while v_start < line_end && (head[v_start] == b' ' || head[v_start] == b'\t') {
+            v_start += 1;
         }
+        let val = &head[v_start..line_end];
         if name.eq_ignore_ascii_case(b"authorization") {
-            auth_header = Some(val.to_vec());
+            auth = Some(Span {
+                start: v_start,
+                end: line_end,
+            });
         } else if name.eq_ignore_ascii_case(b"content-length") {
             content_length = std::str::from_utf8(val)
                 .ok()
@@ -261,28 +340,27 @@ async fn read_http_head<S: AsyncRead + Unpin>(
         }
     }
 
-    Ok(Some((
-        ParsedHttpReq {
-            method: method.to_vec(),
-            path: path.to_vec(),
-            auth_header,
-            content_length,
-            chunked,
-            keep_alive,
-        },
+    Ok(Some(ParsedHttpHead {
+        method,
+        path,
+        auth,
+        content_length,
+        chunked,
+        keep_alive,
         header_end,
-    )))
+    }))
 }
 
 async fn read_bounded_body<S: AsyncRead + Unpin>(
     stream: &mut S,
     read_buf: &mut Vec<u8>,
-    req: &ParsedHttpReq,
+    chunked: bool,
+    content_length: Option<usize>,
     max_body_bytes: usize,
     out: &mut Vec<u8>,
 ) -> Result<(), OpenAiErrorKind> {
     out.clear();
-    if req.chunked {
+    if chunked {
         let mut tmp = [0u8; 4096];
         loop {
             let line_end = loop {
@@ -342,7 +420,7 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
         }
     }
 
-    let cl = req.content_length.unwrap_or(0);
+    let cl = content_length.unwrap_or(0);
     if cl > max_body_bytes {
         return Err(OpenAiErrorKind::PayloadTooLarge);
     }
@@ -379,15 +457,25 @@ async fn serve_ai_http1<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut read_buf = Vec::with_capacity(8192);
+    let mut read_buf = Vec::with_capacity(SCRATCH_IDLE_CAP);
     let mut body_buf = Vec::with_capacity(4096);
     let mut inject_buf = Vec::with_capacity(4096);
+    let mut hdr_buf = Vec::with_capacity(512);
+    let mut resp_buf = Vec::with_capacity(4096);
+    let mut plain_buf = Vec::with_capacity(8192);
+    let mut path_buf = [0u8; 256];
 
     loop {
         let rt = shared_runtime.load();
         let ai_rt = Arc::clone(&rt.ai);
         let Some(listener) = ai_rt.listener(listener_hash).cloned() else {
-            let _ = write_openai_error(&mut stream, OpenAiErrorKind::ModelUnavailable, false).await;
+            let _ = write_openai_error(
+                &mut stream,
+                &mut hdr_buf,
+                OpenAiErrorKind::ModelUnavailable,
+                false,
+            )
+            .await;
             return;
         };
         drop(rt);
@@ -395,53 +483,69 @@ async fn serve_ai_http1<S>(
         let idle_timeout = listener.idle_timeout.max(default_idle);
         let max_body = listener.max_body_bytes.min(default_max_body).max(1024);
 
-        let (req, header_end) = match read_http_head(&mut stream, &mut read_buf, idle_timeout).await
-        {
+        let req = match read_http_head(&mut stream, &mut read_buf, idle_timeout).await {
             Ok(Some(v)) => v,
             Ok(None) => return,
             Err(err) => {
-                let _ = write_openai_error(&mut stream, err, false).await;
+                let _ = write_openai_error(&mut stream, &mut hdr_buf, err, false).await;
                 return;
             }
         };
-        read_buf.drain(..header_end);
-        let keep_alive = req.keep_alive;
 
-        let endpoint_kind = match match_openai_path(&req.method, &req.path) {
+        let keep_alive = req.keep_alive;
+        let path_slice = req.path.slice(&read_buf);
+        let path_len = path_slice.len().min(path_buf.len());
+        path_buf[..path_len].copy_from_slice(&path_slice[..path_len]);
+
+        let endpoint_kind_res = match_openai_path(req.method.slice(&read_buf), path_slice);
+        let now_unix = velda_core::clock::coarse_sec();
+        let auth_res = match req.auth.and_then(|s| extract_bearer(s.slice(&read_buf))) {
+            Some(token) => ai_rt.keys.authenticate(token, now_unix),
+            None => Err(OpenAiErrorKind::Unauthorized),
+        };
+        read_buf.drain(..req.header_end);
+
+        let endpoint_kind = match endpoint_kind_res {
             Ok(k) => k,
             Err(err) => {
-                let _ =
-                    read_bounded_body(&mut stream, &mut read_buf, &req, max_body, &mut body_buf)
-                        .await;
-                let _ = write_openai_error(&mut stream, err, keep_alive).await;
+                let _ = read_bounded_body(
+                    &mut stream,
+                    &mut read_buf,
+                    req.chunked,
+                    req.content_length,
+                    max_body,
+                    &mut body_buf,
+                )
+                .await;
+                let _ = write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive).await;
                 if !keep_alive {
                     return;
                 }
+                shrink_scratch(&mut body_buf);
                 continue;
             }
         };
 
-        let now_unix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-
-        let Some(token) = req.auth_header.as_deref().and_then(extract_bearer) else {
-            let _ = write_openai_error(&mut stream, OpenAiErrorKind::Unauthorized, false).await;
-            return;
-        };
-        let key_idx = match ai_rt.keys.authenticate(token, now_unix) {
+        let key_idx = match auth_res {
             Ok(idx) => idx,
             Err(err) => {
-                let _ = write_openai_error(&mut stream, err, false).await;
+                let _ = write_openai_error(&mut stream, &mut hdr_buf, err, false).await;
                 return;
             }
         };
 
         if endpoint_kind == AiEndpointKind::ListModels {
-            if write_models_list(&mut stream, &ai_rt, &listener, key_idx, keep_alive)
-                .await
-                .is_err()
+            if write_models_list(
+                &mut stream,
+                &mut hdr_buf,
+                &mut body_buf,
+                &ai_rt,
+                &listener,
+                key_idx,
+                keep_alive,
+            )
+            .await
+            .is_err()
                 || !keep_alive
             {
                 return;
@@ -449,84 +553,124 @@ async fn serve_ai_http1<S>(
             continue;
         }
 
-        if let Err(err) =
-            read_bounded_body(&mut stream, &mut read_buf, &req, max_body, &mut body_buf).await
+        if let Err(err) = read_bounded_body(
+            &mut stream,
+            &mut read_buf,
+            req.chunked,
+            req.content_length,
+            max_body,
+            &mut body_buf,
+        )
+        .await
         {
-            let _ = write_openai_error(&mut stream, err, false).await;
+            let _ = write_openai_error(&mut stream, &mut hdr_buf, err, false).await;
             return;
         }
 
         let scan = match scan_openai_request(&body_buf) {
             Ok(s) => s,
             Err(err) => {
-                if write_openai_error(&mut stream, err, keep_alive)
+                if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
                     .await
                     .is_err()
                     || !keep_alive
                 {
                     return;
                 }
+                shrink_scratch(&mut body_buf);
                 continue;
             }
         };
 
         if scan.model.is_empty() {
-            if write_openai_error(&mut stream, OpenAiErrorKind::MissingModel, keep_alive)
-                .await
-                .is_err()
+            if write_openai_error(
+                &mut stream,
+                &mut hdr_buf,
+                OpenAiErrorKind::MissingModel,
+                keep_alive,
+            )
+            .await
+            .is_err()
                 || !keep_alive
             {
                 return;
             }
+            shrink_scratch(&mut body_buf);
             continue;
         }
 
         if endpoint_kind.requires_streaming() && scan.stream != Some(true) {
-            if write_openai_error(&mut stream, OpenAiErrorKind::StreamingRequired, keep_alive)
-                .await
-                .is_err()
+            if write_openai_error(
+                &mut stream,
+                &mut hdr_buf,
+                OpenAiErrorKind::StreamingRequired,
+                keep_alive,
+            )
+            .await
+            .is_err()
                 || !keep_alive
             {
                 return;
             }
+            shrink_scratch(&mut body_buf);
             continue;
         }
 
         if !ai_rt.keys.is_model_allowed(key_idx, scan.model) {
-            if write_openai_error(&mut stream, OpenAiErrorKind::ModelNotAllowed, keep_alive)
-                .await
-                .is_err()
+            if write_openai_error(
+                &mut stream,
+                &mut hdr_buf,
+                OpenAiErrorKind::ModelNotAllowed,
+                keep_alive,
+            )
+            .await
+            .is_err()
                 || !keep_alive
             {
                 return;
             }
+            shrink_scratch(&mut body_buf);
             continue;
         }
 
-        let upstream_idx = match listener.router.resolve_model(scan.model) {
+        let upstream_idx = match listener.models.resolve_model(scan.model) {
             Ok(u) => u,
             Err(err) => {
-                if write_openai_error(&mut stream, err, keep_alive)
+                if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
                     .await
                     .is_err()
                     || !keep_alive
                 {
                     return;
                 }
+                shrink_scratch(&mut body_buf);
                 continue;
             }
+        };
+
+        let Some(upstream) = listener.upstreams.get(upstream_idx as usize) else {
+            let _ = write_openai_error(
+                &mut stream,
+                &mut hdr_buf,
+                OpenAiErrorKind::ModelUnavailable,
+                keep_alive,
+            )
+            .await;
+            shrink_scratch(&mut body_buf);
+            continue;
         };
 
         let core_lane = velda_core::worker::current_core_lane();
         if let Err(err) = listener.ledger.try_acquire_inflight(key_idx) {
             global_ai_metrics().inc_quota_rejected();
-            if write_openai_error(&mut stream, err, keep_alive)
+            if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
                 .await
                 .is_err()
                 || !keep_alive
             {
                 return;
             }
+            shrink_scratch(&mut body_buf);
             continue;
         }
         global_ai_metrics().inc_inflight();
@@ -541,46 +685,16 @@ async fn serve_ai_http1<S>(
             } else {
                 global_ai_metrics().inc_quota_rejected();
             }
-            if write_openai_error(&mut stream, err, keep_alive)
+            if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
                 .await
                 .is_err()
                 || !keep_alive
             {
                 return;
             }
+            shrink_scratch(&mut body_buf);
             continue;
         }
-
-        let ep_idx = match listener
-            .router
-            .select_endpoint(upstream_idx, scan.prefix_hash)
-        {
-            Ok(idx) => idx,
-            Err(err) => {
-                global_ai_metrics().inc_model_unavailable();
-                if write_openai_error(&mut stream, err, keep_alive)
-                    .await
-                    .is_err()
-                    || !keep_alive
-                {
-                    return;
-                }
-                continue;
-            }
-        };
-        let _ep_guard = EndpointInflightGuard {
-            router: &listener.router,
-            upstream_idx,
-            ep_idx,
-        };
-
-        let Some(pool) = listener.router.upstream(upstream_idx) else {
-            let _ = write_openai_error(&mut stream, OpenAiErrorKind::ModelUnavailable, keep_alive)
-                .await;
-            continue;
-        };
-        let ep_addr = pool.endpoints[ep_idx].addr;
-        let meta = &listener.upstream_meta[upstream_idx as usize];
 
         let forward_body: &[u8] = if endpoint_kind.needs_stream_options_usage()
             && ensure_include_usage(&body_buf, &scan, &mut inject_buf)
@@ -592,9 +706,10 @@ async fn serve_ai_http1<S>(
 
         let upstream_res = forward_to_llm(
             &mut stream,
-            ep_addr,
-            meta,
-            &req.path,
+            &mut read_buf,
+            upstream,
+            scan.prefix_hash,
+            &path_buf[..path_len],
             forward_body,
             endpoint_kind,
             keep_alive,
@@ -602,8 +717,19 @@ async fn serve_ai_http1<S>(
             core_lane,
             key_idx,
             now_unix,
+            &mut hdr_buf,
+            &mut resp_buf,
+            &mut plain_buf,
         )
         .await;
+
+        shrink_scratch(&mut body_buf);
+        shrink_scratch(&mut inject_buf);
+        shrink_scratch(&mut resp_buf);
+        shrink_scratch(&mut plain_buf);
+        if read_buf.is_empty() && read_buf.capacity() > SCRATCH_SHRINK_THRESHOLD {
+            read_buf.shrink_to(SCRATCH_IDLE_CAP);
+        }
 
         match upstream_res {
             Ok(can_keep_alive) => {
@@ -612,13 +738,10 @@ async fn serve_ai_http1<S>(
                 }
             }
             Err(UpstreamForwardErr::BeforeHeaders(err)) => {
-                if matches!(
-                    err,
-                    OpenAiErrorKind::UpstreamBadGateway | OpenAiErrorKind::UpstreamTimeout
-                ) {
-                    pool.endpoints[ep_idx].set_healthy(false);
+                if matches!(err, OpenAiErrorKind::ModelUnavailable) {
+                    global_ai_metrics().inc_model_unavailable();
                 }
-                if write_openai_error(&mut stream, err, keep_alive)
+                if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
                     .await
                     .is_err()
                     || !keep_alive
@@ -636,76 +759,26 @@ enum UpstreamForwardErr {
     MidStreamIo,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn forward_to_llm<S: AsyncWrite + Unpin>(
-    downstream: &mut S,
-    ep_addr: std::net::SocketAddr,
-    meta: &LlmUpstreamMeta,
-    req_path: &[u8],
-    body: &[u8],
-    endpoint_kind: AiEndpointKind,
-    keep_alive: bool,
-    ledger: &AiQuotaLedger,
-    core_lane: usize,
-    key_idx: u32,
-    now_unix: u64,
-) -> Result<bool, UpstreamForwardErr> {
-    let tcp = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(ep_addr))
-        .await
-        .map_err(|_| UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamTimeout))?
-        .map_err(|_| UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway))?;
-    let _ = tcp.set_nodelay(true);
-
-    if meta.tls_enabled {
-        let Some(ref tls_client) = meta.tls_client else {
-            return Err(UpstreamForwardErr::BeforeHeaders(
-                OpenAiErrorKind::UpstreamBadGateway,
-            ));
-        };
-        let tls_stream = tokio::time::timeout(
-            Duration::from_secs(5),
-            tls_client.connect(&meta.tls_sni, tcp),
-        )
-        .await
-        .map_err(|_| UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamTimeout))?
-        .map_err(|_| UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway))?;
-        drive_upstream_http1(
-            downstream,
-            tls_stream,
-            meta,
-            req_path,
-            body,
-            endpoint_kind,
-            keep_alive,
-            ledger,
-            core_lane,
-            key_idx,
-            now_unix,
-        )
-        .await
-    } else {
-        drive_upstream_http1(
-            downstream,
-            tcp,
-            meta,
-            req_path,
-            body,
-            endpoint_kind,
-            keep_alive,
-            ledger,
-            core_lane,
-            key_idx,
-            now_unix,
-        )
-        .await
+async fn wait_downstream_eof<D: AsyncRead + Unpin>(downstream: &mut D, read_buf: &mut Vec<u8>) {
+    let mut peek = [0u8; 64];
+    loop {
+        match downstream.read(&mut peek).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                if read_buf.len() + n <= MAX_HEADER_BYTES {
+                    read_buf.extend_from_slice(&peek[..n]);
+                }
+            }
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn drive_upstream_http1<D, U>(
-    downstream: &mut D,
-    mut upstream: U,
-    meta: &LlmUpstreamMeta,
+async fn forward_to_llm<S: AsyncRead + AsyncWrite + Unpin>(
+    downstream: &mut S,
+    downstream_read_buf: &mut Vec<u8>,
+    upstream: &AiUpstream,
+    prefix_hash: u64,
     req_path: &[u8],
     body: &[u8],
     endpoint_kind: AiEndpointKind,
@@ -714,115 +787,179 @@ async fn drive_upstream_http1<D, U>(
     core_lane: usize,
     key_idx: u32,
     now_unix: u64,
-) -> Result<bool, UpstreamForwardErr>
-where
-    D: AsyncWrite + Unpin,
-    U: AsyncRead + AsyncWrite + Unpin,
-{
+    hdr_buf: &mut Vec<u8>,
+    resp_buf: &mut Vec<u8>,
+    plain_buf: &mut Vec<u8>,
+) -> Result<bool, UpstreamForwardErr> {
+    let mut lease = upstream
+        .acquire(prefix_hash)
+        .await
+        .map_err(UpstreamForwardErr::BeforeHeaders)?;
+
     let start = Instant::now();
-    let mut out = Vec::with_capacity(256 + body.len());
-    out.extend_from_slice(b"POST ");
-    if !meta.base_path.is_empty() {
-        out.extend_from_slice(meta.base_path.as_bytes());
+    hdr_buf.clear();
+    hdr_buf.extend_from_slice(b"POST ");
+    if !upstream.base_path.is_empty() {
+        hdr_buf.extend_from_slice(upstream.base_path.as_bytes());
     }
-    out.extend_from_slice(req_path);
-    out.extend_from_slice(b" HTTP/1.1\r\nHost: ");
-    out.extend_from_slice(meta.host_header.as_bytes());
-    out.extend_from_slice(b"\r\nContent-Type: application/json\r\nAccept: ");
+    hdr_buf.extend_from_slice(req_path);
+    hdr_buf.extend_from_slice(b" HTTP/1.1\r\nHost: ");
+    hdr_buf.extend_from_slice(upstream.host_header.as_bytes());
+    hdr_buf.extend_from_slice(b"\r\nContent-Type: application/json\r\nAccept: ");
     if endpoint_kind.requires_streaming() {
-        out.extend_from_slice(b"text/event-stream");
+        hdr_buf.extend_from_slice(b"text/event-stream");
     } else {
-        out.extend_from_slice(b"application/json");
+        hdr_buf.extend_from_slice(b"application/json");
     }
-    if let Some(key) = meta.provider_api_key() {
-        out.extend_from_slice(b"\r\nAuthorization: Bearer ");
-        out.extend_from_slice(key);
+    if let Some(key) = upstream.provider_api_key() {
+        hdr_buf.extend_from_slice(b"\r\nAuthorization: Bearer ");
+        hdr_buf.extend_from_slice(key);
     }
     let mut ibuf = itoa::Buffer::new();
-    out.extend_from_slice(b"\r\nContent-Length: ");
-    out.extend_from_slice(ibuf.format(body.len()).as_bytes());
-    out.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
-    out.extend_from_slice(body);
+    hdr_buf.extend_from_slice(b"\r\nContent-Length: ");
+    hdr_buf.extend_from_slice(ibuf.format(body.len()).as_bytes());
+    hdr_buf.extend_from_slice(b"\r\nConnection: keep-alive\r\n\r\n");
 
-    upstream
-        .write_all(&out)
-        .await
-        .map_err(|_| UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway))?;
-    upstream
-        .flush()
-        .await
-        .map_err(|_| UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway))?;
-
-    let mut resp_buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 8192];
     let header_end = loop {
-        if let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-        if resp_buf.len() > MAX_HEADER_BYTES {
+        resp_buf.clear();
+        let write_ok = {
+            let mut slices = [IoSlice::new(hdr_buf), IoSlice::new(body)];
+            write_vectored_all(&mut *lease, &mut slices).await.is_ok()
+                && lease.flush().await.is_ok()
+        };
+        if !write_ok {
+            if lease.is_reused {
+                lease
+                    .reconnect_fresh()
+                    .await
+                    .map_err(UpstreamForwardErr::BeforeHeaders)?;
+                continue;
+            }
+            lease.mark_endpoint_unhealthy();
             return Err(UpstreamForwardErr::BeforeHeaders(
                 OpenAiErrorKind::UpstreamBadGateway,
             ));
         }
-        let n = tokio::time::timeout(meta.ttft_timeout, upstream.read(&mut tmp))
-            .await
-            .map_err(|_| UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamTimeout))?
-            .map_err(|_| UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway))?;
-        if n == 0 {
-            return Err(UpstreamForwardErr::BeforeHeaders(
-                OpenAiErrorKind::UpstreamBadGateway,
-            ));
+
+        let mut stale_eof = false;
+        let found_end = loop {
+            if let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break Some(pos + 4);
+            }
+            if resp_buf.len() > MAX_HEADER_BYTES {
+                lease.mark_closed();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamBadGateway,
+                ));
+            }
+            let read_res = tokio::select! {
+                biased;
+                res = tokio::time::timeout(upstream.ttft_timeout, lease.read(&mut tmp)) => res,
+                _ = wait_downstream_eof(downstream, downstream_read_buf) => {
+                    lease.mark_closed();
+                    return Err(UpstreamForwardErr::MidStreamIo);
+                }
+            };
+            let n = match read_res {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) => {
+                    if lease.is_reused && resp_buf.is_empty() {
+                        stale_eof = true;
+                        break None;
+                    }
+                    lease.mark_endpoint_unhealthy();
+                    return Err(UpstreamForwardErr::BeforeHeaders(
+                        OpenAiErrorKind::UpstreamBadGateway,
+                    ));
+                }
+                Err(_) => {
+                    lease.mark_endpoint_unhealthy();
+                    return Err(UpstreamForwardErr::BeforeHeaders(
+                        OpenAiErrorKind::UpstreamTimeout,
+                    ));
+                }
+            };
+            if n == 0 {
+                if lease.is_reused && resp_buf.is_empty() {
+                    stale_eof = true;
+                    break None;
+                }
+                lease.mark_endpoint_unhealthy();
+                return Err(UpstreamForwardErr::BeforeHeaders(
+                    OpenAiErrorKind::UpstreamBadGateway,
+                ));
+            }
+            resp_buf.extend_from_slice(&tmp[..n]);
+        };
+
+        if stale_eof {
+            lease
+                .reconnect_fresh()
+                .await
+                .map_err(UpstreamForwardErr::BeforeHeaders)?;
+            continue;
         }
-        resp_buf.extend_from_slice(&tmp[..n]);
+        break found_end.expect("header_end must be set");
     };
 
     let ttft_ms = start.elapsed().as_millis() as u64;
     let head = &resp_buf[..header_end];
     let status = parse_status_code(head).unwrap_or(502);
     let is_chunked = header_has_chunked(head);
+    let upstream_close = header_has_close(head);
     let content_length = parse_content_length(head);
+    if upstream_close || (!is_chunked && content_length.is_none()) {
+        lease.mark_closed();
+    }
 
     if endpoint_kind == AiEndpointKind::Embeddings {
-        let mut full_body = Vec::with_capacity(content_length.unwrap_or(2048));
+        plain_buf.clear();
         let initial = &resp_buf[header_end..];
         if is_chunked {
-            let mut raw = initial.to_vec();
-            loop {
-                let n = upstream.read(&mut tmp).await.map_err(|_| {
+            let mut decoder = StreamChunkDecoder::new();
+            decoder.push(initial, plain_buf);
+            while !decoder.done {
+                let n = lease.read(&mut tmp).await.map_err(|_| {
+                    lease.mark_closed();
                     UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway)
                 })?;
                 if n == 0 {
+                    lease.mark_closed();
                     break;
                 }
-                if raw.len() + n > MAX_EMBEDDING_RESP_BYTES {
+                if plain_buf.len() + n > MAX_EMBEDDING_RESP_BYTES {
+                    lease.mark_closed();
                     return Err(UpstreamForwardErr::BeforeHeaders(
                         OpenAiErrorKind::UpstreamBadGateway,
                     ));
                 }
-                raw.extend_from_slice(&tmp[..n]);
+                decoder.push(&tmp[..n], plain_buf);
             }
-            decode_chunked_into(&raw, &mut full_body);
         } else {
-            full_body.extend_from_slice(initial);
+            plain_buf.extend_from_slice(initial);
             let target = content_length.unwrap_or(MAX_EMBEDDING_RESP_BYTES);
-            while full_body.len() < target {
-                let n = upstream.read(&mut tmp).await.map_err(|_| {
+            while plain_buf.len() < target {
+                let n = lease.read(&mut tmp).await.map_err(|_| {
+                    lease.mark_closed();
                     UpstreamForwardErr::BeforeHeaders(OpenAiErrorKind::UpstreamBadGateway)
                 })?;
                 if n == 0 {
+                    lease.mark_closed();
                     break;
                 }
-                if full_body.len() + n > MAX_EMBEDDING_RESP_BYTES {
+                if plain_buf.len() + n > MAX_EMBEDDING_RESP_BYTES {
+                    lease.mark_closed();
                     return Err(UpstreamForwardErr::BeforeHeaders(
                         OpenAiErrorKind::UpstreamBadGateway,
                     ));
                 }
-                full_body.extend_from_slice(&tmp[..n]);
+                plain_buf.extend_from_slice(&tmp[..n]);
             }
         }
 
         if status == 200 {
-            let Some(usage) = scan_usage(&full_body) else {
+            let Some(usage) = scan_usage(plain_buf) else {
                 global_ai_metrics().inc_missing_usage();
                 return Err(UpstreamForwardErr::BeforeHeaders(
                     OpenAiErrorKind::UpstreamMissingUsage,
@@ -834,21 +971,20 @@ where
         }
 
         global_ai_metrics().record_request(status);
-        let mut hdr = Vec::with_capacity(192 + full_body.len());
-        hdr.extend_from_slice(b"HTTP/1.1 ");
-        hdr.extend_from_slice(ibuf.format(status).as_bytes());
-        hdr.extend_from_slice(b" ");
-        hdr.extend_from_slice(reason_phrase(status));
-        hdr.extend_from_slice(b"\r\nContent-Type: application/json\r\nContent-Length: ");
-        hdr.extend_from_slice(ibuf.format(full_body.len()).as_bytes());
-        hdr.extend_from_slice(if keep_alive {
+        hdr_buf.clear();
+        hdr_buf.extend_from_slice(b"HTTP/1.1 ");
+        hdr_buf.extend_from_slice(ibuf.format(status).as_bytes());
+        hdr_buf.extend_from_slice(b" ");
+        hdr_buf.extend_from_slice(reason_phrase(status));
+        hdr_buf.extend_from_slice(b"\r\nContent-Type: application/json\r\nContent-Length: ");
+        hdr_buf.extend_from_slice(ibuf.format(plain_buf.len()).as_bytes());
+        hdr_buf.extend_from_slice(if keep_alive {
             b"\r\nConnection: keep-alive\r\n\r\n"
         } else {
             b"\r\nConnection: close\r\n\r\n"
         });
-        hdr.extend_from_slice(&full_body);
-        downstream
-            .write_all(&hdr)
+        let mut slices = [IoSlice::new(hdr_buf), IoSlice::new(plain_buf)];
+        write_vectored_all(downstream, &mut slices)
             .await
             .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
         downstream
@@ -863,53 +999,71 @@ where
         global_ai_metrics().observe_ttft_ms(ttft_ms);
     }
 
-    let mut down_hdr = Vec::with_capacity(256);
-    down_hdr.extend_from_slice(b"HTTP/1.1 ");
-    down_hdr.extend_from_slice(ibuf.format(status).as_bytes());
-    down_hdr.extend_from_slice(b" ");
-    down_hdr.extend_from_slice(reason_phrase(status));
+    hdr_buf.clear();
+    hdr_buf.extend_from_slice(b"HTTP/1.1 ");
+    hdr_buf.extend_from_slice(ibuf.format(status).as_bytes());
+    hdr_buf.extend_from_slice(b" ");
+    hdr_buf.extend_from_slice(reason_phrase(status));
     if status == 200 {
-        down_hdr.extend_from_slice(
-            b"\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        hdr_buf.extend_from_slice(
+            b"\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: ",
         );
     } else {
-        down_hdr.extend_from_slice(
-            b"\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        hdr_buf.extend_from_slice(
+            b"\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: ",
         );
     }
-    downstream
-        .write_all(&down_hdr)
-        .await
-        .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+    hdr_buf.extend_from_slice(if keep_alive {
+        b"keep-alive\r\n\r\n"
+    } else {
+        b"close\r\n\r\n"
+    });
+    downstream.write_all(hdr_buf).await.map_err(|_| {
+        lease.mark_closed();
+        UpstreamForwardErr::MidStreamIo
+    })?;
 
     let mut scanner = SseUsageScanner::new();
     let initial = &resp_buf[header_end..];
     if is_chunked {
         let mut decoder = StreamChunkDecoder::new();
-        let mut plain = Vec::with_capacity(8192);
-        decoder.push(initial, &mut plain);
-        if !plain.is_empty() {
-            scanner.feed(&plain);
-            write_http_chunk(downstream, &plain)
-                .await
-                .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
-            plain.clear();
+        plain_buf.clear();
+        decoder.push(initial, plain_buf);
+        if !plain_buf.is_empty() {
+            scanner.feed(plain_buf);
+            if write_http_chunk(downstream, plain_buf).await.is_err() {
+                lease.mark_closed();
+                return Err(UpstreamForwardErr::MidStreamIo);
+            }
+            plain_buf.clear();
         }
         while !decoder.done {
-            let n = upstream
-                .read(&mut tmp)
-                .await
-                .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+            let n = tokio::select! {
+                biased;
+                res = lease.read(&mut tmp) => match res {
+                    Ok(n) => n,
+                    Err(_) => {
+                        lease.mark_closed();
+                        return Err(UpstreamForwardErr::MidStreamIo);
+                    }
+                },
+                _ = wait_downstream_eof(downstream, downstream_read_buf) => {
+                    lease.mark_closed();
+                    return Err(UpstreamForwardErr::MidStreamIo);
+                }
+            };
             if n == 0 {
+                lease.mark_closed();
                 break;
             }
-            decoder.push(&tmp[..n], &mut plain);
-            if !plain.is_empty() {
-                scanner.feed(&plain);
-                write_http_chunk(downstream, &plain)
-                    .await
-                    .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
-                plain.clear();
+            decoder.push(&tmp[..n], plain_buf);
+            if !plain_buf.is_empty() {
+                scanner.feed(plain_buf);
+                if write_http_chunk(downstream, plain_buf).await.is_err() {
+                    lease.mark_closed();
+                    return Err(UpstreamForwardErr::MidStreamIo);
+                }
+                plain_buf.clear();
             }
         }
     } else {
@@ -917,24 +1071,40 @@ where
         if !initial.is_empty() {
             let take = initial.len().min(rem);
             scanner.feed(&initial[..take]);
-            write_http_chunk(downstream, &initial[..take])
+            if write_http_chunk(downstream, &initial[..take])
                 .await
-                .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+                .is_err()
+            {
+                lease.mark_closed();
+                return Err(UpstreamForwardErr::MidStreamIo);
+            }
             rem = rem.saturating_sub(take);
         }
         while rem > 0 {
             let to_read = tmp.len().min(rem);
-            let n = upstream
-                .read(&mut tmp[..to_read])
-                .await
-                .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+            let n = tokio::select! {
+                biased;
+                res = lease.read(&mut tmp[..to_read]) => match res {
+                    Ok(n) => n,
+                    Err(_) => {
+                        lease.mark_closed();
+                        return Err(UpstreamForwardErr::MidStreamIo);
+                    }
+                },
+                _ = wait_downstream_eof(downstream, downstream_read_buf) => {
+                    lease.mark_closed();
+                    return Err(UpstreamForwardErr::MidStreamIo);
+                }
+            };
             if n == 0 {
+                lease.mark_closed();
                 break;
             }
             scanner.feed(&tmp[..n]);
-            write_http_chunk(downstream, &tmp[..n])
-                .await
-                .map_err(|_| UpstreamForwardErr::MidStreamIo)?;
+            if write_http_chunk(downstream, &tmp[..n]).await.is_err() {
+                lease.mark_closed();
+                return Err(UpstreamForwardErr::MidStreamIo);
+            }
             rem = rem.saturating_sub(n);
         }
     }
@@ -962,13 +1132,13 @@ where
         } else {
             global_ai_metrics().inc_missing_usage();
             tracing::warn!(
-                upstream = %meta.id,
+                upstream = %upstream.id,
                 "Upstream LLM SSE stream completed without OpenAI usage object"
             );
         }
     }
 
-    Ok(false)
+    Ok(keep_alive)
 }
 
 async fn write_http_chunk<D: AsyncWrite + Unpin>(
@@ -991,22 +1161,26 @@ async fn write_http_chunk<D: AsyncWrite + Unpin>(
             n >>= 4;
         }
     }
-    downstream.write_all(&hdr[pos..]).await?;
-    downstream.write_all(data).await?;
-    downstream.write_all(b"\r\n").await?;
+    let mut slices = [
+        IoSlice::new(&hdr[pos..]),
+        IoSlice::new(data),
+        IoSlice::new(b"\r\n"),
+    ];
+    write_vectored_all(downstream, &mut slices).await?;
     downstream.flush().await
 }
 
 fn parse_status_code(head: &[u8]) -> Option<u16> {
-    let first_line = head.split(|&b| b == b'\n').next()?;
-    let mut parts = first_line.split(|&b| b == b' ');
+    let line = head.split(|&b| b == b'\n').next()?;
+    let mut parts = line.split(|&b| b == b' ');
     let _ver = parts.next()?;
     let code = parts.next()?;
     std::str::from_utf8(code).ok()?.trim().parse::<u16>().ok()
 }
 
 fn header_has_chunked(head: &[u8]) -> bool {
-    for line in head.split(|&b| b == b'\n').skip(1) {
+    for raw in head.split(|&b| b == b'\n').skip(1) {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
         let Some(colon) = line.iter().position(|&b| b == b':') else {
             continue;
         };
@@ -1021,123 +1195,121 @@ fn header_has_chunked(head: &[u8]) -> bool {
     false
 }
 
+fn header_has_close(head: &[u8]) -> bool {
+    for raw in head.split(|&b| b == b'\n').skip(1) {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        let Some(colon) = line.iter().position(|&b| b == b':') else {
+            continue;
+        };
+        if line[..colon].eq_ignore_ascii_case(b"connection")
+            && line[colon + 1..]
+                .windows(5)
+                .any(|w| w.eq_ignore_ascii_case(b"close"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_content_length(head: &[u8]) -> Option<usize> {
-    for line in head.split(|&b| b == b'\n').skip(1) {
+    for raw in head.split(|&b| b == b'\n').skip(1) {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
         let Some(colon) = line.iter().position(|&b| b == b':') else {
             continue;
         };
         if line[..colon].eq_ignore_ascii_case(b"content-length") {
             return std::str::from_utf8(&line[colon + 1..])
-                .ok()
-                .and_then(|s| s.trim().parse::<usize>().ok());
+                .ok()?
+                .trim()
+                .parse::<usize>()
+                .ok();
         }
     }
     None
 }
 
-fn decode_chunked_into(raw: &[u8], out: &mut Vec<u8>) {
-    let mut dec = StreamChunkDecoder::new();
-    dec.push(raw, out);
+enum ChunkState {
+    SizeLine,
+    Data(usize),
+    DataCrLf(usize),
+    Trailer,
 }
 
 struct StreamChunkDecoder {
-    size_acc: usize,
-    size_digits: u8,
-    ignore_ext: bool,
-    rem_in_chunk: usize,
-    state: u8,
+    state: ChunkState,
+    line_buf: Vec<u8>,
     done: bool,
 }
 
-const DEC_SIZE: u8 = 0;
-const DEC_SIZE_LF: u8 = 1;
-const DEC_DATA: u8 = 2;
-const DEC_DATA_CR: u8 = 3;
-const DEC_DATA_LF: u8 = 4;
-
 impl StreamChunkDecoder {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
-            size_acc: 0,
-            size_digits: 0,
-            ignore_ext: false,
-            rem_in_chunk: 0,
-            state: DEC_SIZE,
+            state: ChunkState::SizeLine,
+            line_buf: Vec::with_capacity(32),
             done: false,
         }
     }
 
-    fn push(&mut self, input: &[u8], out: &mut Vec<u8>) {
-        let mut i = 0usize;
-        while i < input.len() && !self.done {
+    fn push(&mut self, mut src: &[u8], out: &mut Vec<u8>) {
+        while !src.is_empty() && !self.done {
             match self.state {
-                DEC_DATA => {
-                    let take = self.rem_in_chunk.min(input.len() - i);
-                    out.extend_from_slice(&input[i..i + take]);
-                    i += take;
-                    self.rem_in_chunk -= take;
-                    if self.rem_in_chunk == 0 {
-                        self.state = DEC_DATA_CR;
+                ChunkState::SizeLine => {
+                    if let Some(pos) = src.iter().position(|&b| b == b'\n') {
+                        self.line_buf.extend_from_slice(&src[..pos]);
+                        src = &src[pos + 1..];
+                        let trimmed = self.line_buf.strip_suffix(b"\r").unwrap_or(&self.line_buf);
+                        let size = std::str::from_utf8(trimmed)
+                            .ok()
+                            .and_then(|s| s.split(';').next())
+                            .and_then(|s| usize::from_str_radix(s.trim(), 16).ok())
+                            .unwrap_or(0);
+                        self.line_buf.clear();
+                        if size == 0 {
+                            self.state = ChunkState::Trailer;
+                        } else {
+                            self.state = ChunkState::Data(size);
+                        }
+                    } else {
+                        self.line_buf.extend_from_slice(src);
+                        src = &[];
                     }
                 }
-                DEC_DATA_CR => {
-                    if input[i] == b'\r' {
-                        self.state = DEC_DATA_LF;
-                    } else if input[i] == b'\n' {
-                        self.state = DEC_SIZE;
-                    }
-                    i += 1;
-                }
-                DEC_DATA_LF => {
-                    if input[i] == b'\n' {
-                        self.state = DEC_SIZE;
-                    }
-                    i += 1;
-                }
-                DEC_SIZE => {
-                    let b = input[i];
-                    i += 1;
-                    if b == b'\r' {
-                        self.state = DEC_SIZE_LF;
-                    } else if b == b'\n' {
-                        self.finish_size_line();
-                    } else if b == b';' {
-                        self.ignore_ext = true;
-                    } else if !self.ignore_ext {
-                        let d = match b {
-                            b'0'..=b'9' => (b - b'0') as usize,
-                            b'a'..=b'f' => (b - b'a' + 10) as usize,
-                            b'A'..=b'F' => (b - b'A' + 10) as usize,
-                            b' ' | b'\t' => continue,
-                            _ => {
-                                self.done = true;
-                                return;
-                            }
-                        };
-                        self.size_acc = self.size_acc.saturating_mul(16).saturating_add(d);
-                        self.size_digits = self.size_digits.saturating_add(1);
+                ChunkState::Data(rem) => {
+                    let take = rem.min(src.len());
+                    out.extend_from_slice(&src[..take]);
+                    src = &src[take..];
+                    if take == rem {
+                        self.state = ChunkState::DataCrLf(2);
+                    } else {
+                        self.state = ChunkState::Data(rem - take);
                     }
                 }
-                _ => {
-                    if input[i] == b'\n' {
-                        self.finish_size_line();
+                ChunkState::DataCrLf(rem) => {
+                    let take = rem.min(src.len());
+                    src = &src[take..];
+                    if take == rem {
+                        self.state = ChunkState::SizeLine;
+                    } else {
+                        self.state = ChunkState::DataCrLf(rem - take);
                     }
-                    i += 1;
+                }
+                ChunkState::Trailer => {
+                    if let Some(pos) = src.iter().position(|&b| b == b'\n') {
+                        let before = &src[..pos];
+                        let empty =
+                            self.line_buf.is_empty() && (before.is_empty() || before == b"\r");
+                        self.line_buf.clear();
+                        src = &src[pos + 1..];
+                        if empty {
+                            self.done = true;
+                        }
+                    } else {
+                        self.line_buf.extend_from_slice(src);
+                        src = &[];
+                    }
                 }
             }
         }
-    }
-
-    #[inline(always)]
-    fn finish_size_line(&mut self) {
-        if self.size_digits == 0 || self.size_acc == 0 {
-            self.done = true;
-        } else {
-            self.rem_in_chunk = self.size_acc;
-            self.state = DEC_DATA;
-        }
-        self.size_acc = 0;
-        self.size_digits = 0;
-        self.ignore_ext = false;
     }
 }

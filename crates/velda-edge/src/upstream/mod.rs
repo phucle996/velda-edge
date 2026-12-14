@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod builder;
 pub mod grpc;
 pub mod http;
@@ -6,6 +7,7 @@ pub mod raw;
 pub mod rdma;
 pub mod table;
 
+pub use ai::{AiLease, AiUpstream, AiUpstreamConfig};
 pub use builder::{build_upstreams, build_upstreams_default};
 pub use grpc::{GrpcTcpUpstream, GrpcUdpUpstream};
 pub use http::{

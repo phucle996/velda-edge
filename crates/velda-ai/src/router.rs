@@ -223,6 +223,49 @@ pub struct ModelMappingSpec {
     pub upstream_idx: u16,
 }
 
+pub struct AiModelTable {
+    mappings: Box<[(Box<[u8]>, u16)]>,
+}
+
+impl AiModelTable {
+    pub fn build(mappings_spec: &[ModelMappingSpec], upstream_count: usize) -> Self {
+        let mut entries: Vec<(Box<[u8]>, u16)> = mappings_spec
+            .iter()
+            .filter(|m| !m.model.trim().is_empty() && (m.upstream_idx as usize) < upstream_count)
+            .map(|m| {
+                (
+                    m.model.trim().as_bytes().to_vec().into_boxed_slice(),
+                    m.upstream_idx,
+                )
+            })
+            .collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        entries.dedup_by(|a, b| a.0 == b.0);
+        Self {
+            mappings: entries.into_boxed_slice(),
+        }
+    }
+
+    #[inline]
+    pub fn resolve_model(&self, model: &[u8]) -> Result<u16, OpenAiErrorKind> {
+        if model.is_empty() {
+            return Err(OpenAiErrorKind::MissingModel);
+        }
+        match self
+            .mappings
+            .binary_search_by(|(m, _)| m.as_ref().cmp(model))
+        {
+            Ok(pos) => Ok(self.mappings[pos].1),
+            Err(_) => Err(OpenAiErrorKind::ModelNotFound),
+        }
+    }
+
+    #[inline(always)]
+    pub fn mappings(&self) -> &[(Box<[u8]>, u16)] {
+        &self.mappings
+    }
+}
+
 pub struct AiListenerRouter {
     mappings: Box<[(Box<[u8]>, u16)]>,
     upstreams: Box<[LlmUpstreamPool]>,

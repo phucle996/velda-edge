@@ -2,77 +2,33 @@ use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use rustc_hash::FxHashMap;
 use velda_ai::auth::{AiKeySpec, AiKeyTable};
 use velda_ai::etp_store::{AiQuotaStore, QuotaSyncOp};
 use velda_ai::quota::{AiQuotaLedger, SyncBatchItem};
-use velda_ai::router::{
-    AiListenerRouter, LlmEndpointSpec, LlmUpstreamPool, LlmUpstreamSpec, ModelMappingSpec,
-};
+use velda_ai::router::{AiModelTable, LlmEndpointSpec, LlmUpstreamSpec, ModelMappingSpec};
 use velda_etp::EtpRegistry;
+use velda_rdma::RdmaConfig;
 use velda_sync::domain::ai::{AiGatewaySyncConfig, decode_hex_32};
 use velda_sync::domain::listener::ListenerConfig;
 use velda_tls::{ClientTlsConfig, TlsClientEngine};
 
 use crate::error::EdgeError;
+use crate::upstream::ai::{AiUpstream, AiUpstreamConfig};
 
 const QUOTA_COALESCE_MS: u64 = 5;
 const QUOTA_RECONCILE_MS: u64 = 1_000;
+const QUOTA_FULL_RECONCILE_EVERY: u32 = 10;
 const LLM_HEALTH_PROBE_SECS: u64 = 2;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LlmTransport {
-    Http1,
-    Http2,
-    Rdma,
-}
-
-pub struct LlmUpstreamMeta {
-    pub id: Box<str>,
-    pub transport: LlmTransport,
-    pub tls_enabled: bool,
-    pub tls_sni: Box<str>,
-    pub tls_client: Option<TlsClientEngine>,
-    pub host_header: Box<str>,
-    pub base_path: Box<str>,
-    pub ttft_timeout: Duration,
-    provider_api_key: Option<Vec<u8>>,
-}
-
-impl LlmUpstreamMeta {
-    #[inline(always)]
-    pub fn provider_api_key(&self) -> Option<&[u8]> {
-        self.provider_api_key.as_deref()
-    }
-}
-
-impl Drop for LlmUpstreamMeta {
-    fn drop(&mut self) {
-        if let Some(ref mut key) = self.provider_api_key {
-            velda_seal::wipe_bytes(key);
-        }
-    }
-}
-
-impl std::fmt::Debug for LlmUpstreamMeta {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LlmUpstreamMeta")
-            .field("id", &self.id)
-            .field("transport", &self.transport)
-            .field("tls_enabled", &self.tls_enabled)
-            .field("has_provider_api_key", &self.provider_api_key.is_some())
-            .finish()
-    }
-}
 
 pub struct AiListenerRuntime {
     pub listener_id: Box<str>,
     pub quota_etp_id: Box<str>,
-    pub router: AiListenerRouter,
+    pub models: AiModelTable,
+    pub upstreams: Box<[Arc<AiUpstream>]>,
     pub ledger: Arc<AiQuotaLedger>,
-    pub upstream_meta: Box<[LlmUpstreamMeta]>,
     pub max_body_bytes: usize,
     pub idle_timeout: Duration,
 }
@@ -81,7 +37,8 @@ impl std::fmt::Debug for AiListenerRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AiListenerRuntime")
             .field("listener_id", &self.listener_id)
-            .field("mappings_count", &self.router.mappings().len())
+            .field("mappings_count", &self.models.mappings().len())
+            .field("upstreams_count", &self.upstreams.len())
             .field("quota_etp_id", &self.quota_etp_id)
             .field("quota_lanes", &self.ledger.num_lanes())
             .finish()
@@ -91,6 +48,7 @@ impl std::fmt::Debug for AiListenerRuntime {
 pub struct AiGatewayRuntime {
     pub keys: Arc<AiKeyTable>,
     pub listeners: FxHashMap<u32, Arc<AiListenerRuntime>>,
+    all_upstreams: Box<[Arc<AiUpstream>]>,
     bg_alive: Arc<AtomicBool>,
 }
 
@@ -99,6 +57,7 @@ impl Default for AiGatewayRuntime {
         Self {
             keys: Arc::new(AiKeyTable::build(&[])),
             listeners: FxHashMap::default(),
+            all_upstreams: Box::new([]),
             bg_alive: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -115,6 +74,7 @@ impl std::fmt::Debug for AiGatewayRuntime {
         f.debug_struct("AiGatewayRuntime")
             .field("keys_count", &self.keys.len())
             .field("listeners_count", &self.listeners.len())
+            .field("upstreams_count", &self.all_upstreams.len())
             .finish()
     }
 }
@@ -180,6 +140,7 @@ impl AiGatewayRuntime {
             .map(|(idx, u)| (u.id.as_str(), idx))
             .collect();
 
+        let mut built_upstreams: HashMap<usize, Arc<AiUpstream>> = HashMap::new();
         let mut etp_groups: HashMap<String, (Arc<AiQuotaStore>, Arc<AiQuotaLedger>)> =
             HashMap::new();
         let mut listeners = FxHashMap::default();
@@ -215,8 +176,7 @@ impl AiGatewayRuntime {
             };
 
             let mut local_upstream_map: HashMap<usize, u16> = HashMap::new();
-            let mut pools: Vec<LlmUpstreamPool> = Vec::new();
-            let mut metas: Vec<LlmUpstreamMeta> = Vec::new();
+            let mut listener_upstreams: Vec<Arc<AiUpstream>> = Vec::new();
             let mut mappings: Vec<ModelMappingSpec> = Vec::with_capacity(l_ai.model_mappings.len());
 
             for m in &l_ai.model_mappings {
@@ -231,100 +191,105 @@ impl AiGatewayRuntime {
                 let local_idx = if let Some(&existing) = local_upstream_map.get(&global_idx) {
                     existing
                 } else {
-                    let u = &ai_cfg.llm_upstreams[global_idx];
-                    let mut ep_specs = Vec::with_capacity(u.endpoints.len());
-                    for ep in &u.endpoints {
-                        ep_specs.push(LlmEndpointSpec {
-                            addr: resolve_endpoint_addr(&ep.address)?,
-                            weight: ep.weight.max(1),
-                        });
-                    }
-                    let pool = LlmUpstreamPool::build(&LlmUpstreamSpec {
-                        id: u.id.clone(),
-                        endpoints: ep_specs,
-                        kv_cache_affinity: u.kv_cache_affinity,
-                        max_inflight_per_endpoint: u.max_inflight_per_endpoint,
-                        ttft_timeout_ms: u.ttft_timeout_ms,
-                    });
-
-                    let provider_api_key = match u.provider_api_key_sealed.as_deref() {
-                        Some(v) if !v.trim().is_empty() => {
-                            let mut plain = if velda_seal::is_sealed(v) {
-                                let aad = velda_seal::aad_llm_upstream(&u.id);
-                                keyring.unseal_string(v, aad.as_bytes()).map_err(|e| {
-                                    EdgeError::InvalidConfig {
-                                        detail: format!(
-                                            "Failed to unseal llm_upstream '{}' provider_api_key: {e}",
-                                            u.id
-                                        ),
-                                    }
-                                })?
-                            } else {
-                                v.to_string()
-                            };
-                            let bytes = plain.as_bytes().to_vec();
-                            // SAFETY: zeroize temporary unsealed String before drop.
-                            unsafe { velda_seal::wipe_bytes(plain.as_bytes_mut()) };
-                            Some(bytes)
+                    let ai_up = if let Some(existing_arc) = built_upstreams.get(&global_idx) {
+                        Arc::clone(existing_arc)
+                    } else {
+                        let u = &ai_cfg.llm_upstreams[global_idx];
+                        let mut ep_specs = Vec::with_capacity(u.endpoints.len());
+                        for ep in &u.endpoints {
+                            ep_specs.push(LlmEndpointSpec {
+                                addr: resolve_endpoint_addr(&ep.address)?,
+                                weight: ep.weight.max(1),
+                            });
                         }
-                        _ => None,
+
+                        let provider_api_key = match u.provider_api_key_sealed.as_deref() {
+                            Some(v) if !v.trim().is_empty() => {
+                                let mut plain = if velda_seal::is_sealed(v) {
+                                    let aad = velda_seal::aad_llm_upstream(&u.id);
+                                    keyring.unseal_string(v, aad.as_bytes()).map_err(|e| {
+                                        EdgeError::InvalidConfig {
+                                            detail: format!(
+                                                "Failed to unseal llm_upstream '{}' provider_api_key: {e}",
+                                                u.id
+                                            ),
+                                        }
+                                    })?
+                                } else {
+                                    v.to_string()
+                                };
+                                let bytes = plain.as_bytes().to_vec();
+                                // SAFETY: zeroize temporary unsealed String before drop.
+                                unsafe { velda_seal::wipe_bytes(plain.as_bytes_mut()) };
+                                Some(bytes)
+                            }
+                            _ => None,
+                        };
+
+                        let first_addr = u
+                            .endpoints
+                            .first()
+                            .map(|e| e.address.as_str())
+                            .unwrap_or("");
+                        let sni = u
+                            .tls_sni
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| host_part(first_addr))
+                            .to_string();
+                        let host_header = if !sni.is_empty() && u.tls_enabled {
+                            sni.clone()
+                        } else {
+                            first_addr.to_string()
+                        };
+                        let tls = if u.tls_enabled {
+                            let engine = TlsClientEngine::new(&[ClientTlsConfig {
+                                sni: vec![sni.clone()],
+                                versions: vec!["1.3".into(), "1.2".into()],
+                                alpn: vec!["http/1.1".into()],
+                                ca_pem: None,
+                                client_cert_pem: None,
+                                client_key_pem: None,
+                                insecure_skip_verify: u.tls_insecure_skip_verify,
+                            }])
+                            .map_err(EdgeError::Tls)?;
+                            Some((Arc::new(engine), Arc::<str>::from(sni)))
+                        } else {
+                            None
+                        };
+                        let rdma = if u.transport.eq_ignore_ascii_case("rdma") {
+                            Some(RdmaConfig::default())
+                        } else {
+                            None
+                        };
+
+                        let built = Arc::new(AiUpstream::new(AiUpstreamConfig {
+                            pool_spec: LlmUpstreamSpec {
+                                id: u.id.clone(),
+                                endpoints: ep_specs,
+                                kv_cache_affinity: u.kv_cache_affinity,
+                                max_inflight_per_endpoint: u.max_inflight_per_endpoint,
+                                ttft_timeout_ms: u.ttft_timeout_ms,
+                            },
+                            tls,
+                            rdma,
+                            host_header: host_header.into_boxed_str(),
+                            base_path: u
+                                .base_path
+                                .trim_end_matches('/')
+                                .to_string()
+                                .into_boxed_str(),
+                            ttft_timeout: Duration::from_millis(u.ttft_timeout_ms.max(1_000)),
+                            provider_api_key,
+                            shard_count: num_lanes,
+                        }));
+                        built_upstreams.insert(global_idx, Arc::clone(&built));
+                        built
                     };
 
-                    let first_addr = u
-                        .endpoints
-                        .first()
-                        .map(|e| e.address.as_str())
-                        .unwrap_or("");
-                    let sni = u
-                        .tls_sni
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| host_part(first_addr))
-                        .to_string();
-                    let host_header = if !sni.is_empty() && u.tls_enabled {
-                        sni.clone()
-                    } else {
-                        first_addr.to_string()
-                    };
-                    let tls_client = if u.tls_enabled {
-                        let engine = TlsClientEngine::new(&[ClientTlsConfig {
-                            sni: vec![sni.clone()],
-                            versions: vec!["1.3".into(), "1.2".into()],
-                            alpn: vec!["http/1.1".into()],
-                            ca_pem: None,
-                            client_cert_pem: None,
-                            client_key_pem: None,
-                            insecure_skip_verify: u.tls_insecure_skip_verify,
-                        }])
-                        .map_err(EdgeError::Tls)?;
-                        Some(engine)
-                    } else {
-                        None
-                    };
-                    let transport = match u.transport.as_str() {
-                        "http2" => LlmTransport::Http2,
-                        "rdma" => LlmTransport::Rdma,
-                        _ => LlmTransport::Http1,
-                    };
-
-                    let idx_u16 = pools.len() as u16;
-                    pools.push(pool);
-                    metas.push(LlmUpstreamMeta {
-                        id: u.id.clone().into_boxed_str(),
-                        transport,
-                        tls_enabled: u.tls_enabled,
-                        tls_sni: sni.into_boxed_str(),
-                        tls_client,
-                        host_header: host_header.into_boxed_str(),
-                        base_path: u
-                            .base_path
-                            .trim_end_matches('/')
-                            .to_string()
-                            .into_boxed_str(),
-                        ttft_timeout: Duration::from_millis(u.ttft_timeout_ms.max(1_000)),
-                        provider_api_key,
-                    });
+                    let idx_u16 = listener_upstreams.len() as u16;
+                    listener_upstreams.push(ai_up);
                     local_upstream_map.insert(global_idx, idx_u16);
                     idx_u16
                 };
@@ -335,7 +300,7 @@ impl AiGatewayRuntime {
                 });
             }
 
-            let router = AiListenerRouter::build(&mappings, pools);
+            let models = AiModelTable::build(&mappings, listener_upstreams.len());
             let max_body_bytes = l_ai
                 .max_body_bytes
                 .unwrap_or(velda_ai::DEFAULT_MAX_BODY_BYTES)
@@ -348,15 +313,16 @@ impl AiGatewayRuntime {
                 Arc::new(AiListenerRuntime {
                     listener_id: l.id.clone().into_boxed_str(),
                     quota_etp_id: etp_id_trimmed.to_string().into_boxed_str(),
-                    router,
+                    models,
+                    upstreams: listener_upstreams.into_boxed_slice(),
                     ledger,
-                    upstream_meta: metas.into_boxed_slice(),
                     max_body_bytes,
                     idle_timeout,
                 }),
             );
         }
 
+        let all_upstreams: Box<[Arc<AiUpstream>]> = built_upstreams.into_values().collect();
         let bg_alive = Arc::new(AtomicBool::new(!listeners.is_empty()));
         if !listeners.is_empty()
             && let Ok(handle) = tokio::runtime::Handle::try_current()
@@ -370,15 +336,16 @@ impl AiGatewayRuntime {
             }
 
             let bg_flag = Arc::clone(&bg_alive);
-            let bg_listeners: Vec<Arc<AiListenerRuntime>> = listeners.values().cloned().collect();
+            let bg_upstreams: Vec<Arc<AiUpstream>> = all_upstreams.to_vec();
             handle.spawn(async move {
-                run_llm_health_probe_loop(bg_flag, bg_listeners).await;
+                run_llm_health_probe_loop(bg_flag, bg_upstreams).await;
             });
         }
 
         Ok(Self {
             keys,
             listeners,
+            all_upstreams,
             bg_alive,
         })
     }
@@ -387,14 +354,18 @@ impl AiGatewayRuntime {
     pub fn listener(&self, listener_hash: u32) -> Option<&Arc<AiListenerRuntime>> {
         self.listeners.get(&listener_hash)
     }
-}
 
-#[inline(always)]
-fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    pub async fn prewarm_lane(&self, lane: usize) {
+        for up in self.all_upstreams.iter() {
+            up.prewarm_lane(lane).await;
+        }
+    }
+
+    pub fn reclaim_lane(&self, lane: usize) {
+        for up in self.all_upstreams.iter() {
+            up.reclaim_lane(lane);
+        }
+    }
 }
 
 async fn sync_ledger_once(
@@ -402,12 +373,17 @@ async fn sync_ledger_once(
     store: &AiQuotaStore,
     ledger: &AiQuotaLedger,
     force_all: bool,
+    allow_idle_ping: bool,
     batch: &mut Vec<SyncBatchItem>,
     used_out: &mut Vec<i64>,
 ) {
-    let now_unix = now_unix_secs();
+    let now_unix = velda_core::clock::coarse_sec();
     ledger.collect_sync_batch(now_unix, force_all, batch);
     if batch.is_empty() {
+        if allow_idle_ping {
+            let ok = store.ping().await.is_ok();
+            ledger.mark_ping_result(ok);
+        }
         return;
     }
 
@@ -419,6 +395,7 @@ async fn sync_ledger_once(
             window: item.kind,
             bucket_id: item.bucket_id,
             delta: item.delta,
+            set_expire: item.set_expire,
         })
         .collect();
 
@@ -443,28 +420,51 @@ async fn run_quota_ledger_sync_loop(
     let mut batch = Vec::with_capacity(keys.len() * 2);
     let mut used_out = Vec::with_capacity(keys.len() * 2);
 
-    sync_ledger_once(&keys, &store, &ledger, true, &mut batch, &mut used_out).await;
+    sync_ledger_once(
+        &keys,
+        &store,
+        &ledger,
+        true,
+        false,
+        &mut batch,
+        &mut used_out,
+    )
+    .await;
 
     let mut reconcile = tokio::time::interval(Duration::from_millis(QUOTA_RECONCILE_MS));
     reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     reconcile.tick().await;
+    let mut periodic_ticks: u32 = 0;
 
     while alive.load(Ordering::Acquire) {
-        let force_all = tokio::select! {
+        let (force_all, allow_idle_ping) = tokio::select! {
             _ = ledger.wait_sync_signal() => {
                 tokio::time::sleep(Duration::from_millis(QUOTA_COALESCE_MS)).await;
-                false
+                (false, false)
             }
-            _ = reconcile.tick() => true,
+            _ = reconcile.tick() => {
+                periodic_ticks = periodic_ticks.wrapping_add(1);
+                let full = periodic_ticks.is_multiple_of(QUOTA_FULL_RECONCILE_EVERY);
+                (full, true)
+            }
         };
         if !alive.load(Ordering::Acquire) {
             break;
         }
-        sync_ledger_once(&keys, &store, &ledger, force_all, &mut batch, &mut used_out).await;
+        sync_ledger_once(
+            &keys,
+            &store,
+            &ledger,
+            force_all,
+            allow_idle_ping,
+            &mut batch,
+            &mut used_out,
+        )
+        .await;
     }
 }
 
-async fn run_llm_health_probe_loop(alive: Arc<AtomicBool>, listeners: Vec<Arc<AiListenerRuntime>>) {
+async fn run_llm_health_probe_loop(alive: Arc<AtomicBool>, upstreams: Vec<Arc<AiUpstream>>) {
     let mut interval = tokio::time::interval(Duration::from_secs(LLM_HEALTH_PROBE_SECS));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -473,20 +473,15 @@ async fn run_llm_health_probe_loop(alive: Arc<AtomicBool>, listeners: Vec<Arc<Ai
         if !alive.load(Ordering::Acquire) {
             break;
         }
-        for listener in &listeners {
-            for u_idx in 0..listener.upstream_meta.len() {
-                let Some(pool) = listener.router.upstream(u_idx as u16) else {
-                    continue;
-                };
-                for ep in pool.endpoints.iter() {
-                    let ok = tokio::time::timeout(
-                        Duration::from_secs(LLM_HEALTH_PROBE_SECS),
-                        tokio::net::TcpStream::connect(ep.addr),
-                    )
-                    .await
-                    .is_ok_and(|r| r.is_ok());
-                    ep.set_healthy(ok);
-                }
+        for up in &upstreams {
+            for ep in up.selector.endpoints.iter() {
+                let ok = tokio::time::timeout(
+                    Duration::from_secs(LLM_HEALTH_PROBE_SECS),
+                    tokio::net::TcpStream::connect(ep.addr),
+                )
+                .await
+                .is_ok_and(|r| r.is_ok());
+                ep.set_healthy(ok);
             }
         }
     }

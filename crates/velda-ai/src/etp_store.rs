@@ -9,6 +9,7 @@ use crate::is_allowed_quota_etp_kind;
 use crate::quota::WindowKind;
 
 const ETP_OP_TIMEOUT: Duration = Duration::from_secs(3);
+const ETP_PING_TIMEOUT: Duration = Duration::from_millis(800);
 
 #[derive(Debug, Clone, Copy)]
 pub struct QuotaSyncOp<'a> {
@@ -16,6 +17,7 @@ pub struct QuotaSyncOp<'a> {
     pub window: WindowKind,
     pub bucket_id: u64,
     pub delta: i64,
+    pub set_expire: bool,
 }
 
 pub struct AiQuotaStore {
@@ -56,11 +58,102 @@ impl AiQuotaStore {
                 window,
                 bucket_id,
                 delta,
+                set_expire: true,
             }],
             &mut out,
         )
         .await?;
         out.first().copied().ok_or("missing batch sync result")
+    }
+
+    pub async fn ping(&self) -> Result<(), &'static str> {
+        match tokio::time::timeout(ETP_PING_TIMEOUT, self.ping_inner()).await {
+            Ok(res) => res,
+            Err(_) => Err("quota etp ping timeout"),
+        }
+    }
+
+    async fn ping_inner(&self) -> Result<(), &'static str> {
+        match &self.etp.backend {
+            EtpBackend::Valkey(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "valkey acquire failed")?;
+                let res = exec_resp2_ping(&mut lease).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::Redis(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "redis acquire failed")?;
+                let res = exec_resp2_ping(&mut lease).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::Dragonfly(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "dragonfly acquire failed")?;
+                let res = exec_resp2_ping(&mut lease).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::AwsElastiCache(p) => {
+                let mut lease = p
+                    .acquire()
+                    .await
+                    .map_err(|_| "elasticache acquire failed")?;
+                let res = exec_resp2_ping(&mut lease).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::GcpMemorystore(p) => {
+                let mut lease = p
+                    .acquire()
+                    .await
+                    .map_err(|_| "memorystore acquire failed")?;
+                let res = exec_resp2_ping(&mut lease).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::Upstash(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "upstash acquire failed")?;
+                let res = exec_upstash_ping(
+                    &mut lease,
+                    &p.config.host_header,
+                    &p.config.base_path,
+                    &p.config.token,
+                )
+                .await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::Postgres(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "postgres acquire failed")?;
+                let mut sink = Vec::new();
+                let res = pg_simple_query_rows(&mut lease, "SELECT 1", &mut sink).await;
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            EtpBackend::MySql(p) => {
+                let mut lease = p.acquire().await.map_err(|_| "mysql acquire failed")?;
+                let res = mysql_com_query(&mut lease, "SELECT 1").await.map(|_| ());
+                if res.is_err() {
+                    lease.recreate_in_background();
+                }
+                res
+            }
+            _ => Err("unsupported quota etp kind"),
+        }
     }
 
     /// Pipelined asynchronous batch sync against Tier-1 ETP storage.
@@ -248,21 +341,38 @@ async fn read_resp_line(
     }
 }
 
+async fn exec_resp2_ping(stream: &mut EtpStream) -> Result<(), &'static str> {
+    stream
+        .write_all(b"*1\r\n$4\r\nPING\r\n")
+        .await
+        .map_err(|_| "resp ping write error")?;
+    stream.flush().await.map_err(|_| "resp ping flush error")?;
+    let mut rbuf = Vec::with_capacity(32);
+    let line = read_resp_line(stream, &mut rbuf).await?;
+    if line.first() == Some(&b'+') || line.first() == Some(&b'$') {
+        Ok(())
+    } else {
+        Err("resp ping unexpected reply")
+    }
+}
+
 async fn exec_resp2_batch(
     stream: &mut EtpStream,
     ops: &[QuotaSyncOp<'_>],
     out_used: &mut Vec<i64>,
 ) -> Result<(), &'static str> {
-    let mut wire = Vec::with_capacity(ops.len() * 160);
+    let mut wire = Vec::with_capacity(ops.len() * 128);
     let mut d_buf = itoa::Buffer::new();
     let mut t_buf = itoa::Buffer::new();
 
     for op in ops {
         let key = format_kv_key(None, op.key_id, op.window, op.bucket_id);
         let d_str = d_buf.format(op.delta);
-        let t_str = t_buf.format(op.window.ttl_secs());
         push_resp_cmd(&mut wire, &[b"INCRBY", key.as_bytes(), d_str.as_bytes()]);
-        push_resp_cmd(&mut wire, &[b"EXPIRE", key.as_bytes(), t_str.as_bytes()]);
+        if op.set_expire {
+            let t_str = t_buf.format(op.window.ttl_secs());
+            push_resp_cmd(&mut wire, &[b"EXPIRE", key.as_bytes(), t_str.as_bytes()]);
+        }
     }
 
     stream
@@ -272,9 +382,11 @@ async fn exec_resp2_batch(
     stream.flush().await.map_err(|_| "resp flush error")?;
 
     let mut rbuf = Vec::with_capacity(ops.len() * 24 + 64);
-    for _ in ops {
+    for op in ops {
         let l1 = read_resp_line(stream, &mut rbuf).await?;
-        let _l2 = read_resp_line(stream, &mut rbuf).await?;
+        if op.set_expire {
+            let _l2 = read_resp_line(stream, &mut rbuf).await?;
+        }
         if l1.first() != Some(&b':') {
             return Err("resp unexpected reply");
         }
@@ -283,6 +395,74 @@ async fn exec_resp2_batch(
             .and_then(|s| s.parse::<i64>().ok())
             .ok_or("resp parse integer failed")?;
         out_used.push(used);
+    }
+    Ok(())
+}
+
+async fn exec_upstash_ping(
+    stream: &mut EtpStream,
+    host_header: &str,
+    base_path: &str,
+    token: &str,
+) -> Result<(), &'static str> {
+    let body = r#"[["PING"]]"#;
+    let base = base_path.trim_end_matches('/');
+    let path = format!("{base}/pipeline");
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|_| "upstash ping write error")?;
+    stream
+        .flush()
+        .await
+        .map_err(|_| "upstash ping flush error")?;
+
+    let mut resp = Vec::with_capacity(256);
+    let mut tmp = [0u8; 256];
+    let header_end = loop {
+        if let Some(pos) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if resp.len() > 16 * 1024 {
+            return Err("upstash header overflow");
+        }
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|_| "upstash read error")?;
+        if n == 0 {
+            return Err("upstash eof");
+        }
+        resp.extend_from_slice(&tmp[..n]);
+    };
+    let head = std::str::from_utf8(&resp[..header_end]).map_err(|_| "upstash bad utf8")?;
+    if !(head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")) {
+        return Err("upstash ping non-200 status");
+    }
+    let content_len = head
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            if k.eq_ignore_ascii_case("content-length") {
+                v.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    while resp.len() < header_end + content_len {
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|_| "upstash body read error")?;
+        if n == 0 {
+            break;
+        }
+        resp.extend_from_slice(&tmp[..n]);
     }
     Ok(())
 }
@@ -296,18 +476,20 @@ async fn exec_upstash_batch(
     ops: &[QuotaSyncOp<'_>],
     out_used: &mut Vec<i64>,
 ) -> Result<(), &'static str> {
-    let mut body = String::with_capacity(ops.len() * 96 + 2);
+    let mut body = String::with_capacity(ops.len() * 80 + 2);
     body.push('[');
-    for (idx, op) in ops.iter().enumerate() {
-        if idx > 0 {
+    let mut first = true;
+    for op in ops {
+        if !first {
             body.push(',');
         }
+        first = false;
         let key = format_kv_key(key_prefix, op.key_id, op.window, op.bucket_id);
-        let ttl = op.window.ttl_secs();
-        body.push_str(&format!(
-            r#"["INCRBY","{key}",{}],["EXPIRE","{key}",{ttl}]"#,
-            op.delta
-        ));
+        body.push_str(&format!(r#"["INCRBY","{key}",{}]"#, op.delta));
+        if op.set_expire {
+            let ttl = op.window.ttl_secs();
+            body.push_str(&format!(r#",["EXPIRE","{key}",{ttl}]"#));
+        }
     }
     body.push(']');
 
@@ -369,15 +551,18 @@ async fn exec_upstash_batch(
         resp.extend_from_slice(&tmp[..n]);
     }
     let payload = &resp[header_end..];
-    parse_even_json_results_i64(payload, ops.len(), out_used)
+    parse_upstash_batch_results_i64(payload, ops, out_used)
         .ok_or("upstash batch result parse failed")
 }
 
-fn parse_even_json_results_i64(bytes: &[u8], expected: usize, out: &mut Vec<i64>) -> Option<()> {
+fn parse_upstash_batch_results_i64(
+    bytes: &[u8],
+    ops: &[QuotaSyncOp<'_>],
+    out: &mut Vec<i64>,
+) -> Option<()> {
     let needle = b"\"result\":";
     let mut cursor = 0usize;
-    let mut elem_idx = 0usize;
-    while elem_idx < expected * 2 {
+    for op in ops {
         let rel = bytes[cursor..]
             .windows(needle.len())
             .position(|w| w == needle)?;
@@ -402,11 +587,15 @@ fn parse_even_json_results_i64(bytes: &[u8], expected: usize, out: &mut Vec<i64>
             .ok()?
             .parse::<i64>()
             .ok()?;
-        if elem_idx.is_multiple_of(2) {
-            out.push(if neg { -v } else { v });
-        }
+        out.push(if neg { -v } else { v });
         cursor = i;
-        elem_idx += 1;
+
+        if op.set_expire {
+            let skip = bytes[cursor..]
+                .windows(needle.len())
+                .position(|w| w == needle)?;
+            cursor += skip + needle.len();
+        }
     }
     Some(())
 }

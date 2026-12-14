@@ -147,6 +147,7 @@ pub struct NodeWindowBatch {
     micro_slice: AtomicI64,
     limit: TokenLimit,
     overdraft_floor: i64,
+    last_expired_bucket: AtomicU64,
     flags: AtomicU8,
 }
 
@@ -164,6 +165,7 @@ impl NodeWindowBatch {
             micro_slice: AtomicI64::new(1),
             limit,
             overdraft_floor: -limit.overdraft_cap(),
+            last_expired_bucket: AtomicU64::new(UNINITIALIZED_BUCKET),
             flags: AtomicU8::new(0),
         }
     }
@@ -234,6 +236,7 @@ pub struct SyncBatchItem {
     pub kind: WindowKind,
     pub bucket_id: u64,
     pub delta: i64,
+    pub set_expire: bool,
 }
 
 pub struct AiQuotaLedger {
@@ -549,11 +552,13 @@ impl AiQuotaLedger {
                     batch
                         .flags
                         .fetch_and(!FLAG_REFILL_REQUESTED, Ordering::AcqRel);
+                    let set_expire = batch.last_expired_bucket.load(Ordering::Relaxed) != bucket;
                     out.push(SyncBatchItem {
                         key_idx: idx as u32,
                         kind,
                         bucket_id: bucket,
                         delta,
+                        set_expire,
                     });
                 }
             }
@@ -572,6 +577,11 @@ impl AiQuotaLedger {
         let Some(limit_i64) = batch.limit.limit_i64() else {
             return;
         };
+        if item.set_expire {
+            batch
+                .last_expired_bucket
+                .store(item.bucket_id, Ordering::Release);
+        }
 
         let mut inflight_spent: i64 = batch.unflushed_delta.load(Ordering::Acquire).max(0);
         for lane in self.lanes.iter() {
@@ -673,6 +683,28 @@ impl AiQuotaLedger {
                 !(FLAG_GLOBAL_EXHAUSTED | FLAG_EXHAUSTED_ON_EMPTY),
                 Ordering::AcqRel,
             );
+        }
+    }
+
+    /// Updates ETP health from an idle `PING` probe without touching Tier-1 keys.
+    /// When unhealthy, zeroes all Tier-2 reserves so draining cores fail closed.
+    pub fn mark_ping_result(&self, healthy: bool) {
+        self.etp_healthy.store(healthy, Ordering::Release);
+        if healthy {
+            return;
+        }
+        for k in self.keys.iter() {
+            for kind in [WindowKind::FiveHour, WindowKind::SevenDay] {
+                let batch = k.batch(kind);
+                if batch.limit.is_unlimited() {
+                    continue;
+                }
+                batch.batch_rem.store(0, Ordering::Release);
+                batch.flags.fetch_and(
+                    !(FLAG_GLOBAL_EXHAUSTED | FLAG_EXHAUSTED_ON_EMPTY),
+                    Ordering::AcqRel,
+                );
+            }
         }
     }
 }

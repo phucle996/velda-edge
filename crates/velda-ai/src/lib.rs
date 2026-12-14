@@ -275,6 +275,7 @@ mod tests {
                 kind: WindowKind::FiveHour,
                 bucket_id: b5,
                 delta: 20,
+                set_expire: false,
             }
         );
         assert_eq!(TokenLimit::from_raw(1_000).overdraft_cap(), 50);
