@@ -33,6 +33,7 @@ pub(super) const TRAP_OUT_OF_MEMORY: u32 = 13;
 #[repr(C)]
 pub(crate) struct NativeExecCtx {
     trampoline_rsp: usize,
+    host_call_rsp: usize,
     guest_rsp: usize,
     mem_base: *mut u8,
     mem_len: u64,
@@ -65,6 +66,7 @@ pub(crate) struct NativeExecCtx {
 }
 
 pub(super) const OFF_TRAMPOLINE_RSP: i32 = offset_of!(NativeExecCtx, trampoline_rsp) as i32;
+pub(super) const OFF_HOST_CALL_RSP: i32 = offset_of!(NativeExecCtx, host_call_rsp) as i32;
 pub(super) const OFF_GUEST_RSP: i32 = offset_of!(NativeExecCtx, guest_rsp) as i32;
 pub(super) const OFF_MEM_BASE: i32 = offset_of!(NativeExecCtx, mem_base) as i32;
 pub(super) const OFF_CURRENT_LINEAR_LEN: i32 = offset_of!(NativeExecCtx, current_linear_len) as i32;
@@ -755,6 +757,7 @@ impl NativeModule {
 
         let mut ctx = NativeExecCtx {
             trampoline_rsp: 0,
+            host_call_rsp: 0,
             guest_rsp: 0,
             mem_base,
             mem_len,
@@ -863,6 +866,7 @@ impl NativeModule {
         let mut state = NativeSliceState {
             ctx: NativeExecCtx {
                 trampoline_rsp: 0,
+                host_call_rsp: 0,
                 guest_rsp,
                 mem_base,
                 mem_len,

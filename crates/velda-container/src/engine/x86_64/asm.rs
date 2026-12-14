@@ -1,4 +1,7 @@
-use super::{OFF_SLOW_TRAMPOLINE, OFF_TRAP_ARG0, OFF_TRAP_FUNC, OFF_TRAP_KIND, OFF_VSP, SlowOp};
+use super::{
+    OFF_GUEST_RSP, OFF_HOST_CALL_RSP, OFF_SLOW_TRAMPOLINE, OFF_TRAP_ARG0, OFF_TRAP_FUNC,
+    OFF_TRAP_KIND, OFF_VSP, SlowOp,
+};
 use crate::wasm::validate::BranchTarget;
 
 pub(super) struct CodeBuf {
@@ -175,8 +178,34 @@ impl CodeBuf {
         }
     }
 
+    pub(super) fn emit_call_via_host_stack(&mut self, fn_ptr_off: i32) {
+        // mov r10, [rbx + OFF_HOST_CALL_RSP]; test r10, r10; jz on_host
+        self.emit(&[0x4C, 0x8B, 0x93]);
+        self.emit_i32(OFF_HOST_CALL_RSP);
+        self.emit(&[0x4D, 0x85, 0xD2]);
+        let j_on_host = self.jcc_rel32(0x84);
+        // mov [rbx + OFF_GUEST_RSP], rsp; mov rsp, r10
+        self.emit(&[0x48, 0x89, 0xA3]);
+        self.emit_i32(OFF_GUEST_RSP);
+        self.emit(&[0x4C, 0x89, 0xD4]);
+        let on_host = self.pos();
+        self.patch_rel32(j_on_host, on_host);
+        // call [rbx + fn_ptr_off]
+        self.emit(&[0xFF, 0x93]);
+        self.emit_i32(fn_ptr_off);
+        // mov r10, [rbx + OFF_HOST_CALL_RSP]; test r10, r10; jz done
+        self.emit(&[0x4C, 0x8B, 0x93]);
+        self.emit_i32(OFF_HOST_CALL_RSP);
+        self.emit(&[0x4D, 0x85, 0xD2]);
+        let j_done = self.jcc_rel32(0x84);
+        // mov rsp, [rbx + OFF_GUEST_RSP]
+        self.emit(&[0x48, 0x8B, 0xA3]);
+        self.emit_i32(OFF_GUEST_RSP);
+        let done = self.pos();
+        self.patch_rel32(j_done, done);
+    }
+
     pub(super) fn emit_slow_call(&mut self, op: SlowOp, imm: u32, func_idx: u32, trap_exit: usize) {
-        // Save r13/r15 to ctx, call slow_trampoline(rbx, op, imm, func_idx), reload r13
         // mov [rbx + OFF_VSP], r13
         self.emit(&[0x4C, 0x89, 0xAB]);
         self.emit_i32(OFF_VSP);
@@ -191,9 +220,7 @@ impl CodeBuf {
         // mov ecx, func_idx
         self.bytes.push(0xB9);
         self.emit_u32(func_idx);
-        // call [rbx + OFF_SLOW_TRAMPOLINE]
-        self.emit(&[0xFF, 0x93]);
-        self.emit_i32(OFF_SLOW_TRAMPOLINE);
+        self.emit_call_via_host_stack(OFF_SLOW_TRAMPOLINE);
         // mov r13, [rbx + OFF_VSP]
         self.emit(&[0x4C, 0x8B, 0xAB]);
         self.emit_i32(OFF_VSP);

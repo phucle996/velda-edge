@@ -1,13 +1,13 @@
 use super::asm::CodeBuf;
 use super::{
     NativeModule, OFF_CALL_DEPTH, OFF_CURRENT_LINEAR_LEN, OFF_DIRTY_BITMAP, OFF_FUEL,
-    OFF_GLOBALS_PTR, OFF_GUEST_RSP, OFF_HOST_TRAMPOLINE, OFF_LBASE, OFF_LOG_BUF_END,
-    OFF_LOG_BUF_OFF, OFF_MAX_CALL_DEPTH, OFF_MEM_BASE, OFF_RO_TAIL_END, OFF_RODATA_END,
-    OFF_STACK_LIMIT, OFF_TABLE_LEN, OFF_TABLE_PTRS, OFF_TABLE_TYPES, OFF_TOTAL_FUEL_REM,
-    OFF_TRAMPOLINE_RSP, OFF_TRAP_ARG0, OFF_TRAP_ARG1, OFF_TRAP_FUNC, OFF_TRAP_KIND, OFF_VSP,
-    SlowOp, TRAP_CALL_DEPTH, TRAP_DIV_BY_ZERO, TRAP_INDIRECT_TYPE, TRAP_INDIRECT_UNDEF,
-    TRAP_INT_OVERFLOW, TRAP_OOB_MEMORY, TRAP_OUT_OF_FUEL, TRAP_RODATA_WRITE, TRAP_STACK_OVERFLOW,
-    TRAP_UNREACHABLE,
+    OFF_GLOBALS_PTR, OFF_GUEST_RSP, OFF_HOST_CALL_RSP, OFF_HOST_TRAMPOLINE, OFF_LBASE,
+    OFF_LOG_BUF_END, OFF_LOG_BUF_OFF, OFF_MAX_CALL_DEPTH, OFF_MEM_BASE, OFF_RO_TAIL_END,
+    OFF_RODATA_END, OFF_STACK_LIMIT, OFF_TABLE_LEN, OFF_TABLE_PTRS, OFF_TABLE_TYPES,
+    OFF_TOTAL_FUEL_REM, OFF_TRAMPOLINE_RSP, OFF_TRAP_ARG0, OFF_TRAP_ARG1, OFF_TRAP_FUNC,
+    OFF_TRAP_KIND, OFF_VSP, SlowOp, TRAP_CALL_DEPTH, TRAP_DIV_BY_ZERO, TRAP_INDIRECT_TYPE,
+    TRAP_INDIRECT_UNDEF, TRAP_INT_OVERFLOW, TRAP_OOB_MEMORY, TRAP_OUT_OF_FUEL, TRAP_RODATA_WRITE,
+    TRAP_STACK_OVERFLOW, TRAP_UNREACHABLE,
 };
 use crate::error::ContainerError;
 use crate::wasm::decode::HostFuncId;
@@ -92,6 +92,8 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
     cb.emit(&[0x48, 0x89, 0xFB]); // mov rbx, rdi
     cb.emit(&[0x48, 0x89, 0xA3]); // mov [rbx + OFF_TRAMPOLINE_RSP], rsp
     cb.emit_i32(OFF_TRAMPOLINE_RSP);
+    cb.emit(&[0x48, 0x89, 0xA3]); // mov [rbx + OFF_HOST_CALL_RSP], rsp
+    cb.emit_i32(OFF_HOST_CALL_RSP);
     cb.emit(&[0x4C, 0x8B, 0xA3]); // mov r12, [rbx + OFF_MEM_BASE]
     cb.emit_i32(OFF_MEM_BASE);
     cb.emit(&[0x4C, 0x8B, 0xAB]); // mov r13, [rbx + OFF_VSP]
@@ -123,6 +125,8 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
     cb.emit(&[0x48, 0x89, 0xFB]); // mov rbx, rdi
     cb.emit(&[0x48, 0x89, 0xA3]); // mov [rbx + OFF_TRAMPOLINE_RSP], rsp
     cb.emit_i32(OFF_TRAMPOLINE_RSP);
+    cb.emit(&[0x48, 0x89, 0xA3]); // mov [rbx + OFF_HOST_CALL_RSP], rsp
+    cb.emit_i32(OFF_HOST_CALL_RSP);
     cb.emit(&[0x4C, 0x8B, 0xA3]); // mov r12, [rbx + OFF_MEM_BASE]
     cb.emit_i32(OFF_MEM_BASE);
     cb.emit(&[0x4C, 0x8B, 0xAB]); // mov r13, [rbx + OFF_VSP]
@@ -207,9 +211,7 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
         cb.emit_u32(hid_raw);
         cb.bytes.push(0xBA);
         cb.emit_u32(nparams);
-        // call [rbx + OFF_HOST_TRAMPOLINE]
-        cb.emit(&[0xFF, 0x93]);
-        cb.emit_i32(OFF_HOST_TRAMPOLINE);
+        cb.emit_call_via_host_stack(OFF_HOST_TRAMPOLINE);
         // mov r13, [rbx + OFF_VSP]
         cb.emit(&[0x4C, 0x8B, 0xAB]);
         cb.emit_i32(OFF_VSP);

@@ -655,3 +655,73 @@ fn pool_evicts_uncompleted_lease() {
     }
     assert_eq!(creates, 2);
 }
+
+#[test]
+fn reset_wipes_prior_request_pages() {
+    // arg0 == 0: memory.grow(1), store 0x1357_9BDF at 65536, return 0 (succeeds)
+    // arg0 == 1: OOB load at 0xFFFF_FFF0 -> traps
+    // arg0 == 2: memory.grow(1), load i32 at 65536 (must be 0 after reset)
+    let body: &[u8] = &[
+        0x00, 0x20, 0, 0x45, 0x04, 0x7F, // if arg0 == 0
+        0x41, 1, 0x40, 0x00, 0x1A, // drop(memory.grow(1))
+        0x41, 0x80, 0x80, 0x04, // i32.const 65536
+        0x41, 0xDF, 0xB7, 0xDC, 0x9A, 0x01, // i32.const 0x1357_9BDF
+        0x36, 0x00, 0x00, // i32.store
+        0x41, 0, 0x05, // return 0; else
+        0x20, 0, 0x41, 1, 0x46, 0x04, 0x7F, // if arg0 == 1
+        0x41, 0x70, 0x28, 0x00, 0x00, // load [-16] -> OOB trap
+        0x05, // else (arg0 == 2)
+        0x41, 1, 0x40, 0x00, 0x1A, // drop(memory.grow(1))
+        0x41, 0x80, 0x80, 0x04, // i32.const 65536
+        0x28, 0x00, 0x00, // i32.load
+        0x0B, 0x0B, 0x0B,
+    ];
+    let wasm = build_minimal_module(body, Some(4096), None);
+    let limits = ContainerLimits {
+        max_memory_bytes: (2 * WASM_PAGE_SIZE) as u32,
+        ..ContainerLimits::default()
+    };
+    let img = ContainerImage::from_wasm(&wasm, limits).unwrap();
+    let mut inst = img.instantiate().unwrap();
+    let mut headers = HeaderWorkspace::new(8);
+    let mut host = ContainerHostCtx::new(img.module.meta, &mut headers as *mut HeaderWorkspace);
+    let mut fuel = 1_000_000u64;
+
+    // Req 1: grows + writes page 16, succeeds.
+    assert_eq!(
+        img.exec_raw(
+            &mut inst.arena,
+            &mut host,
+            img.module.export_handle,
+            &[0],
+            &mut fuel
+        )
+        .unwrap(),
+        Some(0)
+    );
+    // Req 2 starts (clears per-request dirty bitmap), then traps without touching page 16.
+    inst.arena.clear_dirty_tracking();
+    assert!(matches!(
+        img.exec_raw(
+            &mut inst.arena,
+            &mut host,
+            img.module.export_handle,
+            &[1],
+            &mut fuel
+        ),
+        Err(ContainerTrap::OutOfBoundsMemory { .. })
+    ));
+    inst.abort_http_slice();
+    // Req 3: grows again; page 16 must be 0 (ever_dirty_bitmap caught Req 1's write).
+    assert_eq!(
+        img.exec_raw(
+            &mut inst.arena,
+            &mut host,
+            img.module.export_handle,
+            &[2],
+            &mut fuel
+        )
+        .unwrap(),
+        Some(0)
+    );
+}

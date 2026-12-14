@@ -17,7 +17,7 @@ fn fiber_owner_id() -> OwnerId {
 
 use crate::abi::env::wipe_bytes;
 use crate::error::{ContainerError, ContainerTrap};
-use crate::limits::{ContainerLimits, VALUE_STACK_SLOTS, WASM_PAGE_SIZE};
+use crate::limits::{ContainerLimits, MAX_CALL_DEPTH, VALUE_STACK_SLOTS, WASM_PAGE_SIZE};
 use crate::wasm::decode::{DataSegment, GlobalDef};
 
 pub struct ContainerArena {
@@ -43,6 +43,7 @@ pub struct ContainerArena {
     pub value_stack_slots: usize,
     fiber_stack: Option<ArenaRegion>,
     dirty_bitmap: Box<[u64]>,
+    ever_dirty_bitmap: Box<[u64]>,
     init_dirty_bitmap: Box<[u64]>,
     pub globals: Box<[u64]>,
     initial_globals: Box<[u64]>,
@@ -70,6 +71,11 @@ impl ContainerArena {
         let module_linear_len = (initial_pages as usize)
             .checked_mul(WASM_PAGE_SIZE)
             .ok_or_else(|| ContainerError::Memory("linear memory byte size overflow".into()))?;
+        if rodata_end as usize > module_linear_len {
+            return Err(ContainerError::Validation(format!(
+                "rodata_end {rodata_end} exceeds initial linear memory {module_linear_len}"
+            )));
+        }
         let max_linear_len = (effective_max_pages as usize)
             .checked_mul(WASM_PAGE_SIZE)
             .ok_or_else(|| ContainerError::Memory("max linear memory byte size overflow".into()))?;
@@ -180,6 +186,7 @@ impl ContainerArena {
             value_stack_slots,
             fiber_stack: None,
             dirty_bitmap: vec![0u64; bitmap_words].into_boxed_slice(),
+            ever_dirty_bitmap: vec![0u64; bitmap_words].into_boxed_slice(),
             init_dirty_bitmap: vec![0u64; bitmap_words].into_boxed_slice(),
             globals: live_globals,
             initial_globals,
@@ -238,9 +245,10 @@ impl ContainerArena {
         }
     }
 
-    /// Lazily allocates a 64 KiB 16-byte-aligned native call stack on `ArenaRegion` for cooperative fuel-slice fibers.
     pub fn ensure_fiber_stack_top(&mut self) -> usize {
-        const FIBER_STACK_BYTES: usize = 64 * 1024;
+        const MAX_FIBER_FRAME_BYTES: usize = (MAX_CALL_DEPTH as usize + 2) * 16;
+        const FIBER_STACK_BYTES: usize = 16 * 1024;
+        const _: () = assert!(MAX_FIBER_FRAME_BYTES <= FIBER_STACK_BYTES);
         let region = self.fiber_stack.get_or_insert_with(|| {
             acquire_or_dedicated(
                 fiber_owner_id(),
@@ -287,14 +295,16 @@ impl ContainerArena {
         let ro_end = self.rodata_end as usize;
         let log_buf_end = self.log_buf_end;
         let mem = &mut self.region.as_mut_slice()[..log_buf_end];
-        for (word_idx, (word, init_word)) in self
+        for (word_idx, ((word, ever_word), init_word)) in self
             .dirty_bitmap
             .iter_mut()
+            .zip(self.ever_dirty_bitmap.iter_mut())
             .zip(self.init_dirty_bitmap.iter())
             .enumerate()
         {
-            let mut bits = *word | *init_word;
+            let mut bits = *word | *ever_word | *init_word;
             *word = 0;
+            *ever_word = 0;
             while bits != 0 {
                 let tz = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
@@ -323,7 +333,14 @@ impl ContainerArena {
 
     #[inline]
     pub fn clear_dirty_tracking(&mut self) {
-        self.dirty_bitmap.fill(0);
+        for (ever, cur) in self
+            .ever_dirty_bitmap
+            .iter_mut()
+            .zip(self.dirty_bitmap.iter_mut())
+        {
+            *ever |= *cur;
+            *cur = 0;
+        }
     }
 }
 
@@ -332,14 +349,16 @@ impl Drop for ContainerArena {
         let ro_end = self.rodata_end as usize;
         let log_buf_end = self.log_buf_end;
         let mem = self.region.as_mut_slice();
-        for (word_idx, (word, init_word)) in self
+        for (word_idx, ((word, ever_word), init_word)) in self
             .dirty_bitmap
             .iter_mut()
+            .zip(self.ever_dirty_bitmap.iter_mut())
             .zip(self.init_dirty_bitmap.iter())
             .enumerate()
         {
-            let mut bits = *word | *init_word;
+            let mut bits = *word | *ever_word | *init_word;
             *word = 0;
+            *ever_word = 0;
             while bits != 0 {
                 let tz = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
@@ -358,6 +377,14 @@ impl Drop for ContainerArena {
         if self.etp_buf_len > 0 {
             let end = self.etp_buf_off + self.etp_buf_len;
             wipe_bytes(&mut mem[self.etp_buf_off..end]);
+        }
+        let vstack_end = self.value_stack_off + self.value_stack_slots * 8;
+        if vstack_end <= mem.len() {
+            wipe_bytes(&mut mem[self.value_stack_off..vstack_end]);
+        }
+        for g in &mut self.globals {
+            // SAFETY: volatile write prevents dead-store elimination of guest global state on drop.
+            unsafe { std::ptr::write_volatile(g as *mut u64, 0) };
         }
     }
 }
