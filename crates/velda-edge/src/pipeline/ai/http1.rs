@@ -1033,7 +1033,7 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
             if let (Some(crt), Some(st), Some(payload)) =
                 (cache_rt, cache_state, capture.and_then(|c| c.finish()))
             {
-                store_ai_cache_miss(crt, st, payload, usage.total_tokens, now_unix);
+                store_ai_cache_miss(crt, core_lane, st, payload, usage.total_tokens, now_unix);
             }
         } else {
             global_ai_metrics().inc_missing_usage();
@@ -1515,7 +1515,7 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
             if let (Some(crt), Some(st), Some(payload)) =
                 (cache_rt, cache_state, capture.and_then(|c| c.finish()))
             {
-                store_ai_cache_miss(crt, st, payload, usage.total_tokens, now_unix);
+                store_ai_cache_miss(crt, core_lane, st, payload, usage.total_tokens, now_unix);
             }
         } else {
             global_ai_metrics().inc_missing_usage();

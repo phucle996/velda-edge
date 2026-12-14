@@ -11,8 +11,8 @@ use http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderNam
 use http::{HeaderValue, Uri};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use velda_ai::cache::{
-    CACHE_MAX_SSE_CAPTURE_BYTES, CacheHit, ExtractedCacheQuery, SemanticRecord,
-    build_embedding_request_json, extract_cache_query, parse_embedding_vector,
+    CACHE_MAX_SSE_CAPTURE_BYTES, CacheHit, SemanticRecord, build_embedding_request_json,
+    extract_cache_query, parse_embedding_vector,
 };
 use velda_ai::error::OpenAiErrorKind;
 use velda_ai::metrics::global_ai_metrics;
@@ -205,7 +205,8 @@ pub(super) fn build_sse_headers(
 }
 
 pub(super) struct CacheLookupState {
-    pub(super) query: ExtractedCacheQuery,
+    pub(super) namespace_hash: u128,
+    pub(super) exact_hash: u128,
     pub(super) unit_vec: Option<Box<[f32]>>,
 }
 
@@ -275,7 +276,8 @@ pub(super) async fn lookup_ai_cache(
         return (
             None,
             Some(CacheLookupState {
-                query,
+                namespace_hash: query.namespace_hash,
+                exact_hash: query.exact_hash,
                 unit_vec: None,
             }),
         );
@@ -285,19 +287,21 @@ pub(super) async fn lookup_ai_cache(
         return (
             None,
             Some(CacheLookupState {
-                query,
+                namespace_hash: query.namespace_hash,
+                exact_hash: query.exact_hash,
                 unit_vec: None,
             }),
         );
     };
 
     let Some(unit_vec) =
-        fetch_embedding_vector(emb_up, &cache_rt.embedding_model, &query.query_text).await
+        fetch_embedding_vector(emb_up, &cache_rt.embedding_model, query.query_text).await
     else {
         return (
             None,
             Some(CacheLookupState {
-                query,
+                namespace_hash: query.namespace_hash,
+                exact_hash: query.exact_hash,
                 unit_vec: None,
             }),
         );
@@ -336,7 +340,8 @@ pub(super) async fn lookup_ai_cache(
     (
         None,
         Some(CacheLookupState {
-            query,
+            namespace_hash: query.namespace_hash,
+            exact_hash: query.exact_hash,
             unit_vec: Some(unit_vec),
         }),
     )
@@ -344,6 +349,7 @@ pub(super) async fn lookup_ai_cache(
 
 pub(super) fn store_ai_cache_miss(
     cache_rt: &Arc<AiCacheRuntime>,
+    core_lane: usize,
     state: CacheLookupState,
     payload: Vec<u8>,
     total_tokens: u64,
@@ -351,7 +357,7 @@ pub(super) fn store_ai_cache_miss(
 ) {
     let payload_arc: Arc<[u8]> = Arc::from(payload);
     cache_rt.cache.put_l1(
-        state.query.exact_hash,
+        state.exact_hash,
         Arc::clone(&payload_arc),
         total_tokens,
         now_sec,
@@ -359,7 +365,7 @@ pub(super) fn store_ai_cache_miss(
 
     if let Some(unit_vec) = state.unit_vec {
         let rec = SemanticRecord {
-            exact_hash: state.query.exact_hash,
+            exact_hash: state.exact_hash,
             expires_at_sec: now_sec.saturating_add(cache_rt.cache.ttl_secs),
             total_tokens,
             unit_vec,
@@ -367,14 +373,9 @@ pub(super) fn store_ai_cache_miss(
         };
         cache_rt
             .cache
-            .put_l2(state.query.namespace_hash, rec.clone(), now_sec);
-        if let Some(store) = cache_rt.store.clone() {
-            let ns = state.query.namespace_hash;
-            let max_cands = cache_rt.cache.max_l2_candidates();
-            let ttl = cache_rt.cache.ttl_secs;
-            tokio::spawn(async move {
-                let _ = store.put_semantic_record(ns, &rec, max_cands, ttl).await;
-            });
+            .put_l2(state.namespace_hash, rec.clone(), now_sec);
+        if let Some(ref wq) = cache_rt.write_queue {
+            wq.enqueue(core_lane, state.namespace_hash, rec);
         }
     }
 }

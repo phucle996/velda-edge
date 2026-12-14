@@ -64,11 +64,11 @@ impl Default for AiCacheSpec {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ExtractedCacheQuery {
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractedCacheQuery<'a> {
     pub namespace_hash: u128,
     pub exact_hash: u128,
-    pub query_text: String,
+    pub query_text: &'a str,
 }
 
 #[derive(Debug, Clone)]
@@ -106,9 +106,117 @@ pub struct SemanticRecord {
     pub payload: Arc<[u8]>,
 }
 
+struct L2Entry {
+    record: SemanticRecord,
+    referenced: AtomicBool,
+}
+
 struct L2Bucket {
-    entries: Vec<SemanticRecord>,
+    entries: Vec<L2Entry>,
+    clock_hand: usize,
     hydrated_at_sec: u64,
+}
+
+impl L2Bucket {
+    fn insert_or_evict(
+        &mut self,
+        record: SemanticRecord,
+        max_candidates: usize,
+        now_sec: u64,
+        initial_ref: bool,
+    ) {
+        for e in &mut self.entries {
+            if e.record.exact_hash == record.exact_hash {
+                e.record = record;
+                if initial_ref {
+                    e.referenced.store(true, Ordering::Relaxed);
+                }
+                return;
+            }
+        }
+        if self.entries.len() < max_candidates {
+            self.entries.push(L2Entry {
+                record,
+                referenced: AtomicBool::new(initial_ref),
+            });
+            return;
+        }
+        let len = self.entries.len();
+        if len == 0 {
+            return;
+        }
+        let mut hand = self.clock_hand % len;
+        let max_spins = len.saturating_mul(2).saturating_add(1);
+        for _ in 0..max_spins {
+            let expired = self.entries[hand].record.expires_at_sec <= now_sec;
+            if expired || !self.entries[hand].referenced.swap(false, Ordering::Relaxed) {
+                self.entries[hand] = L2Entry {
+                    record,
+                    referenced: AtomicBool::new(initial_ref),
+                };
+                self.clock_hand = (hand + 1) % len;
+                return;
+            }
+            hand = (hand + 1) % len;
+        }
+        self.entries[hand] = L2Entry {
+            record,
+            referenced: AtomicBool::new(initial_ref),
+        };
+        self.clock_hand = (hand + 1) % len;
+    }
+}
+
+const CACHE_WRITE_LANE_CAP: usize = 64;
+
+#[repr(C, align(64))]
+struct CacheWriteLane {
+    items: parking_lot::Mutex<Vec<(u128, SemanticRecord)>>,
+}
+
+#[repr(C, align(64))]
+pub struct AiCacheWriteQueue {
+    lanes: Box<[CacheWriteLane]>,
+    mask: usize,
+}
+
+const _: () = {
+    assert!(std::mem::align_of::<CacheWriteLane>() == 64);
+    assert!(std::mem::align_of::<AiCacheWriteQueue>() == 64);
+};
+
+impl AiCacheWriteQueue {
+    pub fn new(num_cores: usize) -> Self {
+        let count = num_cores.clamp(1, CACHE_NUM_SHARDS).next_power_of_two();
+        let mut lanes = Vec::with_capacity(count);
+        for _ in 0..count {
+            lanes.push(CacheWriteLane {
+                items: parking_lot::Mutex::new(Vec::with_capacity(16)),
+            });
+        }
+        Self {
+            lanes: lanes.into_boxed_slice(),
+            mask: count - 1,
+        }
+    }
+
+    #[inline]
+    pub fn enqueue(&self, core_lane: usize, namespace_hash: u128, record: SemanticRecord) {
+        let mut guard = self.lanes[core_lane & self.mask].items.lock();
+        if guard.len() < CACHE_WRITE_LANE_CAP {
+            guard.push((namespace_hash, record));
+        }
+    }
+
+    pub fn drain_all(&self, out: &mut Vec<(u128, SemanticRecord)>) {
+        out.clear();
+        for lane in &self.lanes {
+            let mut guard = lane.items.lock();
+            if !guard.is_empty() {
+                out.append(&mut *guard);
+            }
+        }
+    }
 }
 
 #[repr(C, align(64))]
@@ -285,25 +393,21 @@ impl AiPromptCache {
         let mut guard = shard.buckets.write();
         let bucket = guard.entry(namespace_hash).or_insert_with(|| L2Bucket {
             entries: Vec::new(),
+            clock_hand: 0,
             hydrated_at_sec: now_sec,
         });
         bucket.hydrated_at_sec = now_sec;
-        bucket.entries.retain(|e| e.expires_at_sec > now_sec);
+        bucket.entries.retain(|e| e.record.expires_at_sec > now_sec);
+        if !bucket.entries.is_empty() {
+            bucket.clock_hand %= bucket.entries.len();
+        } else {
+            bucket.clock_hand = 0;
+        }
         for rec in records {
             if rec.expires_at_sec <= now_sec || rec.unit_vec.is_empty() {
                 continue;
             }
-            if !bucket
-                .entries
-                .iter()
-                .any(|e| e.exact_hash == rec.exact_hash)
-            {
-                bucket.entries.push(rec);
-            }
-        }
-        if bucket.entries.len() > self.max_l2_candidates {
-            let drain = bucket.entries.len() - self.max_l2_candidates;
-            bucket.entries.drain(..drain);
+            bucket.insert_or_evict(rec, self.max_l2_candidates, now_sec, true);
         }
     }
 
@@ -323,10 +427,12 @@ impl AiPromptCache {
         let mut best_idx: Option<usize> = None;
 
         for (idx, entry) in bucket.entries.iter().enumerate() {
-            if entry.expires_at_sec <= now_sec || entry.unit_vec.len() != query_unit_vec.len() {
+            if entry.record.expires_at_sec <= now_sec
+                || entry.record.unit_vec.len() != query_unit_vec.len()
+            {
                 continue;
             }
-            let sim = dot_f32(&entry.unit_vec, query_unit_vec);
+            let sim = dot_f32(&entry.record.unit_vec, query_unit_vec);
             if sim >= best_sim {
                 best_sim = sim;
                 best_idx = Some(idx);
@@ -335,10 +441,11 @@ impl AiPromptCache {
 
         let idx = best_idx?;
         let hit = &bucket.entries[idx];
+        hit.referenced.store(true, Ordering::Relaxed);
         Some(CacheHit {
             tier: CacheHitTier::L2Semantic,
-            payload: Arc::clone(&hit.payload),
-            total_tokens: hit.total_tokens,
+            payload: Arc::clone(&hit.record.payload),
+            total_tokens: hit.record.total_tokens,
             similarity: best_sim,
         })
     }
@@ -351,23 +458,82 @@ impl AiPromptCache {
         let mut guard = shard.buckets.write();
         let bucket = guard.entry(namespace_hash).or_insert_with(|| L2Bucket {
             entries: Vec::with_capacity(16),
+            clock_hand: 0,
             hydrated_at_sec: now_sec,
         });
-        bucket
-            .entries
-            .retain(|e| e.expires_at_sec > now_sec && e.exact_hash != record.exact_hash);
-        bucket.entries.push(record);
-        if bucket.entries.len() > self.max_l2_candidates {
-            let drain = bucket.entries.len() - self.max_l2_candidates;
-            bucket.entries.drain(..drain);
-        }
+        bucket.insert_or_evict(record, self.max_l2_candidates, now_sec, false);
     }
 }
 
-/// 4-way unrolled dot product over unit-normalized f32 vectors.
-/// Auto-vectorizes cleanly to AVX2 `vfmadd231ps` on x86-64.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_f32_avx2_fma(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::x86_64::*;
+
+    let n = a.len().min(b.len());
+    let pa = a.as_ptr();
+    let pb = b.as_ptr();
+    let mut v0 = _mm256_setzero_ps();
+    let mut v1 = _mm256_setzero_ps();
+    let mut v2 = _mm256_setzero_ps();
+    let mut v3 = _mm256_setzero_ps();
+    let mut i = 0usize;
+
+    while i + 32 <= n {
+        // SAFETY: i + 32 <= n <= min(a.len(), b.len()), so all four 8-float unaligned loads are in bounds.
+        unsafe {
+            v0 = _mm256_fmadd_ps(_mm256_loadu_ps(pa.add(i)), _mm256_loadu_ps(pb.add(i)), v0);
+            v1 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(pa.add(i + 8)),
+                _mm256_loadu_ps(pb.add(i + 8)),
+                v1,
+            );
+            v2 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(pa.add(i + 16)),
+                _mm256_loadu_ps(pb.add(i + 16)),
+                v2,
+            );
+            v3 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(pa.add(i + 24)),
+                _mm256_loadu_ps(pb.add(i + 24)),
+                v3,
+            );
+        }
+        i += 32;
+    }
+
+    let mut acc = _mm256_add_ps(_mm256_add_ps(v0, v1), _mm256_add_ps(v2, v3));
+    while i + 8 <= n {
+        // SAFETY: i + 8 <= n <= min(a.len(), b.len()).
+        unsafe {
+            acc = _mm256_fmadd_ps(_mm256_loadu_ps(pa.add(i)), _mm256_loadu_ps(pb.add(i)), acc);
+        }
+        i += 8;
+    }
+
+    let hi = _mm256_extractf128_ps::<1>(acc);
+    let lo = _mm256_castps256_ps128(acc);
+    let sum128 = _mm_add_ps(lo, hi);
+    let shuf = _mm_movehl_ps(sum128, sum128);
+    let sum64 = _mm_add_ps(sum128, shuf);
+    let shuf2 = _mm_shuffle_ps::<0x55>(sum64, sum64);
+    let mut sum = _mm_cvtss_f32(_mm_add_ss(sum64, shuf2));
+
+    while i < n {
+        // SAFETY: i < n <= min(a.len(), b.len()).
+        sum += unsafe { *pa.add(i) * *pb.add(i) };
+        i += 1;
+    }
+    sum
+}
+
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    target_feature = "fma"
+)))]
 #[inline]
-pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
+fn dot_f32_scalar(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     let mut s0 = 0.0f32;
     let mut s1 = 0.0f32;
@@ -387,6 +553,35 @@ pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
         i += 1;
     }
     sum
+}
+
+#[inline]
+pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "fma"
+    ))]
+    {
+        // SAFETY: compile-time target_feature guarantees AVX2 and FMA support.
+        unsafe { dot_f32_avx2_fma(a, b) }
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(all(target_feature = "avx2", target_feature = "fma"))
+    ))]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        {
+            // SAFETY: runtime CPUID check confirmed AVX2 and FMA support.
+            return unsafe { dot_f32_avx2_fma(a, b) };
+        }
+        dot_f32_scalar(a, b)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        dot_f32_scalar(a, b)
+    }
 }
 
 pub fn normalize_unit_vec(vec: &mut [f32]) -> bool {
@@ -538,7 +733,11 @@ fn push_json_escaped(src: &[u8], out: &mut Vec<u8>) {
 /// user prompt text from an OpenAI chat/completions JSON request body.
 /// Returns `None` if the request is ineligible (has tools/functions, non-user final
 /// turn, multimodal content, or exceeds `CACHE_MAX_QUERY_BYTES`).
-pub fn extract_cache_query(key_idx: u32, model: &[u8], body: &[u8]) -> Option<ExtractedCacheQuery> {
+pub fn extract_cache_query<'a>(
+    key_idx: u32,
+    model: &[u8],
+    body: &'a [u8],
+) -> Option<ExtractedCacheQuery<'a>> {
     let mut i = skip_ws(body, 0);
     if i >= body.len() || body[i] != b'{' {
         return None;
@@ -612,7 +811,7 @@ pub fn extract_cache_query(key_idx: u32, model: &[u8], body: &[u8]) -> Option<Ex
     let query_raw: &[u8];
 
     if let Some((ms, me)) = messages_span {
-        let mut msgs: Vec<(&[u8], &[u8])> = Vec::with_capacity(8);
+        let mut prev: Option<(&[u8], &[u8])> = None;
         let mut p = skip_ws(body, ms + 1);
         while p < me && body[p] != b']' {
             if body[p] != b'{' {
@@ -651,21 +850,22 @@ pub fn extract_cache_query(key_idx: u32, model: &[u8], body: &[u8]) -> Option<Ex
                     q = skip_ws(body, q + 1);
                 }
             }
-            msgs.push((role?, content?));
+            let cur = (role?, content?);
+            if let Some((pr, pc)) = prev {
+                ctx_hasher.update(pr);
+                ctx_hasher.update(&[0x1f]);
+                ctx_hasher.update(pc);
+                ctx_hasher.update(&[0x1e]);
+            }
+            prev = Some(cur);
             p = skip_ws(body, obj_end);
             if p < me && body[p] == b',' {
                 p = skip_ws(body, p + 1);
             }
         }
-        let &(last_role, last_content) = msgs.last()?;
+        let (last_role, last_content) = prev?;
         if last_role != b"user" {
             return None;
-        }
-        for &(r, c) in &msgs[..msgs.len() - 1] {
-            ctx_hasher.update(r);
-            ctx_hasher.update(&[0x1f]);
-            ctx_hasher.update(c);
-            ctx_hasher.update(&[0x1e]);
         }
         query_raw = last_content;
     } else if let Some((ps, pe)) = prompt_span {
@@ -678,7 +878,7 @@ pub fn extract_cache_query(key_idx: u32, model: &[u8], body: &[u8]) -> Option<Ex
         return None;
     }
 
-    let query_text = std::str::from_utf8(query_raw).ok()?.trim().to_string();
+    let query_text = std::str::from_utf8(query_raw).ok()?.trim();
     if query_text.is_empty() {
         return None;
     }

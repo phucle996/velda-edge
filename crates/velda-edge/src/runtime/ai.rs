@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rustc_hash::FxHashMap;
 use velda_ai::auth::{AiKeySpec, AiKeyTable};
-use velda_ai::cache::{AiCacheSpec, AiPromptCache};
+use velda_ai::cache::{AiCacheSpec, AiCacheWriteQueue, AiPromptCache};
 use velda_ai::etp_store::{AiCacheStore, AiQuotaStore, QuotaSyncOp};
 use velda_ai::guardrail::{AiGuardrailEngine, AiGuardrailSpec, GuardrailAction};
 use velda_ai::quota::{AiQuotaLedger, SyncBatchItem};
@@ -21,6 +21,7 @@ use crate::error::EdgeError;
 use crate::upstream::ai::{AiTransportKind, AiUpstream, AiUpstreamConfig};
 
 const QUOTA_COALESCE_MS: u64 = 5;
+const CACHE_WRITE_COALESCE_MS: u64 = 5;
 const QUOTA_RECONCILE_MS: u64 = 1_000;
 const QUOTA_FULL_RECONCILE_EVERY: u32 = 10;
 const LLM_HEALTH_PROBE_SECS: u64 = 2;
@@ -30,6 +31,7 @@ pub struct AiCacheRuntime {
     pub embedding_upstream: Option<Arc<AiUpstream>>,
     pub embedding_model: Box<str>,
     pub store: Option<Arc<AiCacheStore>>,
+    pub write_queue: Option<Arc<AiCacheWriteQueue>>,
 }
 
 #[repr(C, align(64))]
@@ -269,6 +271,8 @@ impl AiGatewayRuntime {
         let mut built_upstreams: HashMap<usize, Arc<AiUpstream>> = HashMap::new();
         let mut etp_groups: HashMap<String, (Arc<AiQuotaStore>, Arc<AiQuotaLedger>)> =
             HashMap::new();
+        let mut cache_writers: Vec<(Arc<AiCacheStore>, Arc<AiCacheWriteQueue>, usize, u64)> =
+            Vec::new();
         let mut listeners = FxHashMap::default();
 
         for l in listeners_cfg {
@@ -426,6 +430,18 @@ impl AiGatewayRuntime {
                     (None, String::new().into_boxed_str(), None)
                 };
 
+                let write_queue = store.as_ref().map(|s| {
+                    let q = Arc::new(AiCacheWriteQueue::new(num_lanes));
+                    cache_writers.push((
+                        Arc::clone(s),
+                        Arc::clone(&q),
+                        c.max_l2_candidates
+                            .clamp(8, velda_ai::cache::CACHE_MAX_L2_CANDIDATES),
+                        c.ttl_secs.clamp(1, velda_ai::cache::CACHE_MAX_TTL_SECS),
+                    ));
+                    q
+                });
+
                 Some(Arc::new(AiCacheRuntime {
                     cache: AiPromptCache::new(&AiCacheSpec {
                         enabled: true,
@@ -439,6 +455,7 @@ impl AiGatewayRuntime {
                     embedding_upstream,
                     embedding_model,
                     store,
+                    write_queue,
                 }))
             } else {
                 None
@@ -478,6 +495,13 @@ impl AiGatewayRuntime {
             handle.spawn(async move {
                 run_llm_health_probe_loop(bg_flag, bg_upstreams).await;
             });
+
+            for (store, queue, max_cands, ttl_secs) in cache_writers {
+                let bg_flag = Arc::clone(&bg_alive);
+                handle.spawn(async move {
+                    run_cache_write_loop(bg_flag, store, queue, max_cands, ttl_secs).await;
+                });
+            }
         }
 
         Ok(Self {
@@ -621,6 +645,32 @@ async fn run_llm_health_probe_loop(alive: Arc<AtomicBool>, upstreams: Vec<Arc<Ai
                 .is_ok_and(|r| r.is_ok());
                 ep.set_healthy(ok);
             }
+        }
+    }
+}
+
+async fn run_cache_write_loop(
+    alive: Arc<AtomicBool>,
+    store: Arc<AiCacheStore>,
+    queue: Arc<AiCacheWriteQueue>,
+    max_candidates: usize,
+    ttl_secs: u64,
+) {
+    let mut interval = tokio::time::interval(Duration::from_millis(CACHE_WRITE_COALESCE_MS));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut batch = Vec::with_capacity(64);
+
+    while alive.load(Ordering::Acquire) {
+        interval.tick().await;
+        if !alive.load(Ordering::Acquire) {
+            break;
+        }
+        queue.drain_all(&mut batch);
+        if !batch.is_empty() {
+            let _ = store
+                .put_semantic_batch(&batch, max_candidates, ttl_secs)
+                .await;
+            batch.clear();
         }
     }
 }

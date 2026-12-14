@@ -823,19 +823,18 @@ impl AiCacheStore {
         Ok(Self { etp })
     }
 
-    pub async fn put_semantic_record(
+    pub async fn put_semantic_batch(
         &self,
-        namespace_hash: u128,
-        record: &SemanticRecord,
+        items: &[(u128, SemanticRecord)],
         max_candidates: usize,
         ttl_secs: u64,
     ) -> Result<(), &'static str> {
-        let mut wire = Vec::new();
-        encode_semantic_record(record, &mut wire);
-        let key = format!("velda:ai:sc:{namespace_hash:032x}");
+        if items.is_empty() {
+            return Ok(());
+        }
         match tokio::time::timeout(
             ETP_OP_TIMEOUT,
-            self.put_inner(&key, &wire, max_candidates.max(1), ttl_secs.max(1)),
+            self.put_batch_inner(items, max_candidates.max(1), ttl_secs.max(1)),
         )
         .await
         {
@@ -850,10 +849,11 @@ impl AiCacheStore {
         max_candidates: usize,
         now_sec: u64,
     ) -> Result<Vec<SemanticRecord>, &'static str> {
-        let key = format!("velda:ai:sc:{namespace_hash:032x}");
+        let key = format_sc_key(namespace_hash);
+        let key_str = std::str::from_utf8(&key).unwrap_or("");
         match tokio::time::timeout(
             ETP_OP_TIMEOUT,
-            self.fetch_inner(&key, max_candidates.max(1), now_sec),
+            self.fetch_inner(key_str, max_candidates.max(1), now_sec),
         )
         .await
         {
@@ -862,10 +862,9 @@ impl AiCacheStore {
         }
     }
 
-    async fn put_inner(
+    async fn put_batch_inner(
         &self,
-        key: &str,
-        wire: &[u8],
+        items: &[(u128, SemanticRecord)],
         max_candidates: usize,
         ttl_secs: u64,
     ) -> Result<(), &'static str> {
@@ -873,7 +872,7 @@ impl AiCacheStore {
             EtpBackend::Valkey(p) => {
                 let mut lease = p.acquire().await.map_err(|_| "valkey acquire failed")?;
                 let res =
-                    exec_resp2_cache_put(&mut lease, key, wire, max_candidates, ttl_secs).await;
+                    exec_resp2_cache_put_batch(&mut lease, items, max_candidates, ttl_secs).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -882,7 +881,7 @@ impl AiCacheStore {
             EtpBackend::Redis(p) => {
                 let mut lease = p.acquire().await.map_err(|_| "redis acquire failed")?;
                 let res =
-                    exec_resp2_cache_put(&mut lease, key, wire, max_candidates, ttl_secs).await;
+                    exec_resp2_cache_put_batch(&mut lease, items, max_candidates, ttl_secs).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -891,7 +890,7 @@ impl AiCacheStore {
             EtpBackend::Dragonfly(p) => {
                 let mut lease = p.acquire().await.map_err(|_| "dragonfly acquire failed")?;
                 let res =
-                    exec_resp2_cache_put(&mut lease, key, wire, max_candidates, ttl_secs).await;
+                    exec_resp2_cache_put_batch(&mut lease, items, max_candidates, ttl_secs).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -903,7 +902,7 @@ impl AiCacheStore {
                     .await
                     .map_err(|_| "elasticache acquire failed")?;
                 let res =
-                    exec_resp2_cache_put(&mut lease, key, wire, max_candidates, ttl_secs).await;
+                    exec_resp2_cache_put_batch(&mut lease, items, max_candidates, ttl_secs).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -915,7 +914,7 @@ impl AiCacheStore {
                     .await
                     .map_err(|_| "memorystore acquire failed")?;
                 let res =
-                    exec_resp2_cache_put(&mut lease, key, wire, max_candidates, ttl_secs).await;
+                    exec_resp2_cache_put_batch(&mut lease, items, max_candidates, ttl_secs).await;
                 if res.is_err() {
                     lease.recreate_in_background();
                 }
@@ -983,31 +982,48 @@ impl AiCacheStore {
     }
 }
 
-async fn exec_resp2_cache_put(
+#[inline]
+fn format_sc_key(ns: u128) -> [u8; 44] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 44];
+    out[..12].copy_from_slice(b"velda:ai:sc:");
+    let bytes = ns.to_be_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        out[12 + i * 2] = HEX[(b >> 4) as usize];
+        out[12 + i * 2 + 1] = HEX[(b & 0x0f) as usize];
+    }
+    out
+}
+
+async fn exec_resp2_cache_put_batch(
     stream: &mut EtpStream,
-    key: &str,
-    wire: &[u8],
+    items: &[(u128, SemanticRecord)],
     max_candidates: usize,
     ttl_secs: u64,
 ) -> Result<(), &'static str> {
-    let mut cmd = Vec::with_capacity(wire.len() + 192);
+    let mut cmd = Vec::with_capacity(items.len() * 2048);
+    let mut rec_wire = Vec::with_capacity(2048);
+    let mut seen_ns: Vec<u128> = Vec::with_capacity(items.len().min(32));
+
+    for (ns, rec) in items {
+        let key = format_sc_key(*ns);
+        encode_semantic_record(rec, &mut rec_wire);
+        push_resp_cmd(&mut cmd, &[b"LPUSH", &key, &rec_wire]);
+        if !seen_ns.contains(ns) {
+            seen_ns.push(*ns);
+        }
+    }
+
     let mut ibuf1 = itoa::Buffer::new();
     let mut ibuf2 = itoa::Buffer::new();
-    let stop_idx = max_candidates.saturating_sub(1);
-    push_resp_cmd(&mut cmd, &[b"LPUSH", key.as_bytes(), wire]);
-    push_resp_cmd(
-        &mut cmd,
-        &[
-            b"LTRIM",
-            key.as_bytes(),
-            b"0",
-            ibuf1.format(stop_idx).as_bytes(),
-        ],
-    );
-    push_resp_cmd(
-        &mut cmd,
-        &[b"EXPIRE", key.as_bytes(), ibuf2.format(ttl_secs).as_bytes()],
-    );
+    let stop_str = ibuf1.format(max_candidates.saturating_sub(1));
+    let ttl_str = ibuf2.format(ttl_secs);
+    for &ns in &seen_ns {
+        let key = format_sc_key(ns);
+        push_resp_cmd(&mut cmd, &[b"LTRIM", &key, b"0", stop_str.as_bytes()]);
+        push_resp_cmd(&mut cmd, &[b"EXPIRE", &key, ttl_str.as_bytes()]);
+    }
+
     stream
         .write_all(&cmd)
         .await
@@ -1017,15 +1033,21 @@ async fn exec_resp2_cache_put(
         .await
         .map_err(|_| "resp cache put flush error")?;
 
-    let mut rbuf = Vec::with_capacity(64);
-    let l1 = read_resp_line(stream, &mut rbuf).await?;
-    let l2 = read_resp_line(stream, &mut rbuf).await?;
-    let l3 = read_resp_line(stream, &mut rbuf).await?;
-    if l1.first() == Some(&b':') && l2.first() == Some(&b'+') && l3.first() == Some(&b':') {
-        Ok(())
-    } else {
-        Err("resp cache put unexpected reply")
+    let mut rbuf = Vec::with_capacity(items.len() * 16 + seen_ns.len() * 32 + 64);
+    for _ in 0..items.len() {
+        let l = read_resp_line(stream, &mut rbuf).await?;
+        if l.first() != Some(&b':') {
+            return Err("resp cache put unexpected lpush reply");
+        }
     }
+    for _ in 0..seen_ns.len() {
+        let l_trim = read_resp_line(stream, &mut rbuf).await?;
+        let l_exp = read_resp_line(stream, &mut rbuf).await?;
+        if l_trim.first() != Some(&b'+') || l_exp.first() != Some(&b':') {
+            return Err("resp cache put unexpected trim/expire reply");
+        }
+    }
+    Ok(())
 }
 
 async fn read_resp_exact(

@@ -567,7 +567,7 @@ async fn forward_h3_to_h2(
             if let (Some(crt), Some(st), Some(payload)) =
                 (cache_rt, cache_state, capture.and_then(|c| c.finish()))
             {
-                store_ai_cache_miss(crt, st, payload, usage.total_tokens, now_unix);
+                store_ai_cache_miss(crt, core_lane, st, payload, usage.total_tokens, now_unix);
             }
         } else {
             global_ai_metrics().inc_missing_usage();
@@ -968,7 +968,7 @@ async fn forward_h3_to_h1(
             if let (Some(crt), Some(st), Some(payload)) =
                 (cache_rt, cache_state, capture.and_then(|c| c.finish()))
             {
-                store_ai_cache_miss(crt, st, payload, usage.total_tokens, now_unix);
+                store_ai_cache_miss(crt, core_lane, st, payload, usage.total_tokens, now_unix);
             }
         } else {
             global_ai_metrics().inc_missing_usage();

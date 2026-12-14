@@ -389,9 +389,9 @@ mod tests {
         use std::sync::Arc;
 
         use super::cache::{
-            AiCacheSpec, AiPromptCache, CacheHitTier, SemanticRecord, decode_semantic_record,
-            encode_semantic_record, extract_cache_query, normalize_unit_vec,
-            parse_embedding_vector,
+            AiCacheSpec, AiCacheWriteQueue, AiPromptCache, CacheHitTier, SemanticRecord,
+            decode_semantic_record, dot_f32, encode_semantic_record, extract_cache_query,
+            normalize_unit_vec, parse_embedding_vector,
         };
 
         // Tenant & context isolation proof
@@ -450,5 +450,59 @@ mod tests {
                 .search_l2(q_tenant2.namespace_hash, &v2, 1005)
                 .is_none()
         );
+
+        // 384-dim AVX2+FMA dot product accuracy + L2 CLOCK cold-miss resistance + write queue
+        let mut a384 = vec![0.0f32; 384];
+        let mut b384 = vec![0.0f32; 384];
+        for i in 0..384 {
+            a384[i] = ((i % 7) as f32 + 1.0) * 0.1;
+            b384[i] = a384[i];
+        }
+        assert!(normalize_unit_vec(&mut a384));
+        assert!(normalize_unit_vec(&mut b384));
+        assert!((dot_f32(&a384, &b384) - 1.0).abs() < 1e-5);
+
+        let clock_cache = AiPromptCache::new(&AiCacheSpec {
+            enabled: true,
+            semantic_enabled: true,
+            max_l2_candidates: 8,
+            similarity_threshold: 0.95,
+            ..AiCacheSpec::default()
+        });
+        let hot_vec: Box<[f32]> = vec![1.0, 0.0, 0.0].into_boxed_slice();
+        clock_cache.put_l2(
+            77,
+            SemanticRecord {
+                exact_hash: 1,
+                expires_at_sec: 2000,
+                total_tokens: 10,
+                unit_vec: hot_vec.clone(),
+                payload: Arc::clone(&payload),
+            },
+            1000,
+        );
+        for cold_id in 2u128..30 {
+            // Re-reference hot entry periodically while flooding unreferenced cold misses
+            assert!(clock_cache.search_l2(77, &hot_vec, 1005).is_some());
+            clock_cache.put_l2(
+                77,
+                SemanticRecord {
+                    exact_hash: cold_id,
+                    expires_at_sec: 2000,
+                    total_tokens: 5,
+                    unit_vec: vec![0.0, 1.0, 0.0].into_boxed_slice(),
+                    payload: Arc::clone(&payload),
+                },
+                1005,
+            );
+        }
+        assert!(clock_cache.search_l2(77, &hot_vec, 1010).is_some());
+
+        let wq = AiCacheWriteQueue::new(4);
+        wq.enqueue(0, 77, rec.clone());
+        wq.enqueue(2, 78, rec);
+        let mut drained = Vec::new();
+        wq.drain_all(&mut drained);
+        assert_eq!(drained.len(), 2);
     }
 }
