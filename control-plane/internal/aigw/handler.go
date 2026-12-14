@@ -23,24 +23,30 @@ func NewHandler(repo *Repository, onChange OnChangeHook) *Handler {
 	return &Handler{repo: repo, onChange: onChange}
 }
 
-func RegisterRoutes(v1 *gin.RouterGroup, repo *Repository, mw middleware.Set, onChange OnChangeHook) {
+func RegisterRoutes(
+	v1 *gin.RouterGroup,
+	repo *Repository,
+	mw middleware.Set,
+	requireAny func(perms ...string) gin.HandlerFunc,
+	onChange OnChangeHook,
+) {
 	h := NewHandler(repo, onChange)
 	g := v1.Group("/ai", middleware.WithTimeout(15*time.Second), mw.Admin)
 
 	u := g.Group("/upstreams")
 	u.GET("", mw.Perm("upstreams:read"), h.ListUpstreams)
 	u.GET("/:id", mw.Perm("upstreams:read"), h.GetUpstream)
-	u.POST("", mw.Perm("upstreams:create"), h.CreateUpstream)
-	u.PUT("/:id", mw.Perm("upstreams:update"), h.UpdateUpstream)
-	u.DELETE("/:id", mw.Perm("upstreams:delete"), h.DeleteUpstream)
+	u.POST("", mw.Perm("upstreams:write"), h.CreateUpstream)
+	u.PUT("/:id", mw.Perm("upstreams:write"), h.UpdateUpstream)
+	u.DELETE("/:id", mw.Perm("upstreams:write"), h.DeleteUpstream)
 
 	k := g.Group("/keys")
-	k.GET("", mw.Perm("tokens:read"), h.ListKeys)
-	k.GET("/:id", mw.Perm("tokens:read"), h.GetKey)
+	k.GET("", requireAny("tokens:create", "tokens:delete"), h.ListKeys)
+	k.GET("/:id", requireAny("tokens:create", "tokens:delete"), h.GetKey)
 	k.POST("", mw.Perm("tokens:create"), h.CreateKey)
 	k.PUT("/:id", mw.Perm("tokens:create"), h.UpdateKey)
 	k.POST("/:id/rotate", mw.Perm("tokens:create"), h.RotateKey)
-	k.DELETE("/:id", mw.Perm("tokens:revoke"), h.DeleteKey)
+	k.DELETE("/:id", mw.Perm("tokens:delete"), h.DeleteKey)
 }
 
 func (h *Handler) notifyChange(ctx context.Context) {

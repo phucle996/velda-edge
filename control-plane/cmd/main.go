@@ -184,7 +184,7 @@ func main() {
 	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
 	configops.RegisterRoutes(v1, configSvc, mw)
 	changeops.RegisterRoutes(v1, changeSvc, mw)
-	aigw.RegisterRoutes(v1, aigwRepo, mw, syncSvc.TriggerAIRefresh)
+	aigw.RegisterRoutes(v1, aigwRepo, mw, authSvc.RequireAnyPermission, syncSvc.TriggerAIRefresh)
 	obs.RegisterRoutes(v1, obsSvc, mw)
 	copilot.RegisterRoutes(v1, copilotSvc, mw)
 	console.RegisterRoutes(adminRouter)

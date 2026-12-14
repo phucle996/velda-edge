@@ -83,9 +83,10 @@ function fromUpstream(u: LlmUpstream): UpstreamForm {
 
 export function LlmUpstreamsPage() {
   const { can } = useAuth();
-  const canCreate = can('upstreams:create');
-  const canUpdate = can('upstreams:update');
-  const canDelete = can('upstreams:delete');
+  const canWrite = can('upstreams:write');
+  const canCreate = canWrite;
+  const canUpdate = canWrite;
+  const canDelete = canWrite;
 
   const [items, setItems] = useState<LlmUpstream[]>([]);
   const [loading, setLoading] = useState(true);
@@ -165,13 +166,13 @@ export function LlmUpstreamsPage() {
       if (editing) {
         await apiRequest(`/api/v1/ai/upstreams/${encodeURIComponent(editing.id)}`, {
           method: 'PUT',
-          body: JSON.stringify(body),
+          body,
         });
         toast.success(`Updated LLM upstream "${editing.id}"`);
       } else {
         await apiRequest('/api/v1/ai/upstreams', {
           method: 'POST',
-          body: JSON.stringify(body),
+          body,
         });
         toast.success(`Created LLM upstream "${id}"`);
       }

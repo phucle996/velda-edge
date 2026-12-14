@@ -77,7 +77,7 @@ function formatLimit(n: number): string {
 export function AiKeysPage() {
   const { can } = useAuth();
   const canCreate = can('tokens:create');
-  const canDelete = can('tokens:revoke');
+  const canDelete = can('tokens:delete');
 
   const [items, setItems] = useState<AiKey[]>([]);
   const [llmUpstreams, setLlmUpstreams] = useState<LlmUpstream[]>([]);
@@ -176,13 +176,13 @@ export function AiKeysPage() {
       if (editing) {
         await apiRequest(`/api/v1/ai/keys/${encodeURIComponent(editing.id)}`, {
           method: 'PUT',
-          body: JSON.stringify(body),
+          body,
         });
         toast.success(`Updated AI key "${editing.id}"`);
       } else {
         const created = await apiRequest<AiKeySecretResponse>('/api/v1/ai/keys', {
           method: 'POST',
-          body: JSON.stringify(body),
+          body,
         });
         setRevealedSecret({ id: created.key.id, token: created.plaintext_key });
         setCopied(false);
@@ -384,7 +384,7 @@ export function AiKeysPage() {
         onClose={() => setDrawerOpen(false)}
         title={editing ? `Edit AI Key · ${editing.id}` : 'Issue New AI Key'}
         subtitle="Token quotas allow up to 5% in-flight overdraft and fail-closed if quota ETP storage is unreachable."
-        width="max-w-xl"
+        width="max-w-2xl"
         footer={
           <div className="flex items-center justify-end gap-2">
             <Button size="sm" variant="secondary" onClick={() => setDrawerOpen(false)}>
@@ -417,8 +417,8 @@ export function AiKeysPage() {
           </div>
 
           <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] p-3 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
                 <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
                   Model Access Scope (Fail-Closed)
                 </div>
@@ -426,7 +426,7 @@ export function AiKeysPage() {
                   Leave Full off & allowlist empty to block all models (403).
                 </div>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-xs cursor-pointer shrink-0">
                 <Switch
                   checked={form.allow_all_models}
                   onChange={(allow_all_models) => setForm((f) => ({ ...f, allow_all_models }))}

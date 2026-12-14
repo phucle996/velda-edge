@@ -87,7 +87,7 @@ const NAV_GROUPS: NavGroup[] = [
     labelKey: 'nav.group.ai',
     items: [
       { to: '/ai/upstreams', labelKey: 'nav.llmUpstreams', icon: Cpu, perm: 'upstreams:read' },
-      { to: '/ai/keys', labelKey: 'nav.aiKeys', icon: KeyRound, perm: 'tokens:read' },
+      { to: '/ai/keys', labelKey: 'nav.aiKeys', icon: KeyRound, anyPerm: ['tokens:create', 'tokens:delete'] },
     ],
   },
   {
