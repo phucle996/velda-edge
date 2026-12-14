@@ -389,12 +389,11 @@ mod tests {
         use std::sync::Arc;
 
         use super::cache::{
-            AiCacheSpec, AiCacheWriteQueue, AiPromptCache, CacheHitTier, SemanticRecord,
-            decode_semantic_record, dot_f32, encode_semantic_record, extract_cache_query,
-            normalize_unit_vec, parse_embedding_vector,
+            AiCacheSpec, AiCacheWriteQueue, AiPromptCache, CACHE_MIN_L1_BYTES, CacheHitTier,
+            SemanticRecord, decode_semantic_record, dot_i8, encode_semantic_record,
+            extract_cache_query, normalize_unit_vec, parse_embedding_vector, quantize_unit_vec,
         };
 
-        // Tenant & context isolation proof
         let body_a = br#"{"model":"smollm2","stream":true,"messages":[{"role":"system","content":"be brief"},{"role":"user","content":"  What is Rust?!  "}]}"#;
         let body_a_norm = br#"{"model":"smollm2","stream":true,"messages":[{"role":"system","content":"be brief"},{"role":"user","content":"what   is rust"}]}"#;
         let body_diff_sys = br#"{"model":"smollm2","stream":true,"messages":[{"role":"system","content":"be verbose"},{"role":"user","content":"what is rust"}]}"#;
@@ -410,11 +409,11 @@ mod tests {
         assert_ne!(q1.namespace_hash, q_sys2.namespace_hash);
         assert!(extract_cache_query(1, b"smollm2", body_tools).is_none());
 
-        // Embedding parse + L2 semantic hit + binary codec roundtrip
         let emb_resp = br#"{"data":[{"embedding":[0.6,0.8,0.0]}]}"#;
-        let v1 = parse_embedding_vector(emb_resp).unwrap();
+        let qv1 = parse_embedding_vector(emb_resp).unwrap();
         let mut v2 = vec![0.61f32, 0.79, 0.0];
         assert!(normalize_unit_vec(&mut v2));
+        let qv2 = quantize_unit_vec(&v2).unwrap();
 
         let cache = AiPromptCache::new(&AiCacheSpec {
             enabled: true,
@@ -432,7 +431,8 @@ mod tests {
             exact_hash: q1.exact_hash,
             expires_at_sec: 1300,
             total_tokens: 42,
-            unit_vec: v1,
+            scale: qv1.scale,
+            qvec: qv1.data,
             payload: Arc::clone(&payload),
         };
         let mut wire = Vec::new();
@@ -440,63 +440,99 @@ mod tests {
         let decoded = decode_semantic_record(&wire).unwrap();
         assert_eq!(decoded.exact_hash, rec.exact_hash);
         assert_eq!(decoded.total_tokens, 42);
+        assert_eq!(decoded.qvec.len(), 3);
 
         cache.put_l2(q1.namespace_hash, decoded, 1000);
-        let hit_l2 = cache.search_l2(q1.namespace_hash, &v2, 1005).unwrap();
+        let hit_l2 = cache.search_l2(q1.namespace_hash, &qv2, 1005).unwrap();
         assert_eq!(hit_l2.tier, CacheHitTier::L2Semantic);
         assert!(hit_l2.similarity > 0.99);
         assert!(
             cache
-                .search_l2(q_tenant2.namespace_hash, &v2, 1005)
+                .search_l2(q_tenant2.namespace_hash, &qv2, 1005)
                 .is_none()
         );
 
-        // 384-dim AVX2+FMA dot product accuracy + L2 CLOCK cold-miss resistance + write queue
-        let mut a384 = vec![0.0f32; 384];
-        let mut b384 = vec![0.0f32; 384];
-        for i in 0..384 {
-            a384[i] = ((i % 7) as f32 + 1.0) * 0.1;
-            b384[i] = a384[i];
+        // SQ8 AVX2 i8 dot product accuracy across 1536-dim dense unit vectors (< 0.002 error)
+        let mut a1536 = vec![0.0f32; 1536];
+        let mut b1536 = vec![0.0f32; 1536];
+        for i in 0..1536 {
+            let v = (((i * 31 + 7) % 97) as f32) - 48.0;
+            a1536[i] = v;
+            b1536[i] = v + if i % 11 == 0 { 4.0 } else { 0.0 };
         }
-        assert!(normalize_unit_vec(&mut a384));
-        assert!(normalize_unit_vec(&mut b384));
-        assert!((dot_f32(&a384, &b384) - 1.0).abs() < 1e-5);
+        assert!(normalize_unit_vec(&mut a1536));
+        assert!(normalize_unit_vec(&mut b1536));
+        let exact_cos: f32 = a1536.iter().zip(b1536.iter()).map(|(x, y)| x * y).sum();
+        let qa = quantize_unit_vec(&a1536).unwrap();
+        let qb = quantize_unit_vec(&b1536).unwrap();
+        let sq8_cos = (dot_i8(&qa.data, &qb.data) as f32) * (qa.scale * qb.scale);
+        assert!(
+            (sq8_cos - exact_cos).abs() < 0.002,
+            "sq8={sq8_cos} exact={exact_cos}"
+        );
 
+        // L2 CLOCK scan-pollution protection + strict cross-namespace RAM cap proof
         let clock_cache = AiPromptCache::new(&AiCacheSpec {
             enabled: true,
+            l1_max_bytes: CACHE_MIN_L1_BYTES,
             semantic_enabled: true,
             max_l2_candidates: 8,
             similarity_threshold: 0.95,
             ..AiCacheSpec::default()
         });
-        let hot_vec: Box<[f32]> = vec![1.0, 0.0, 0.0].into_boxed_slice();
+        let hot_qv = quantize_unit_vec(&[1.0, 0.0, 0.0]).unwrap();
+        let cold_qv = quantize_unit_vec(&[0.0, 1.0, 0.0]).unwrap();
         clock_cache.put_l2(
             77,
             SemanticRecord {
                 exact_hash: 1,
                 expires_at_sec: 2000,
                 total_tokens: 10,
-                unit_vec: hot_vec.clone(),
+                scale: hot_qv.scale,
+                qvec: hot_qv.data.clone(),
                 payload: Arc::clone(&payload),
             },
             1000,
         );
         for cold_id in 2u128..30 {
-            // Re-reference hot entry periodically while flooding unreferenced cold misses
-            assert!(clock_cache.search_l2(77, &hot_vec, 1005).is_some());
+            assert!(clock_cache.search_l2(77, &hot_qv, 1005).is_some());
             clock_cache.put_l2(
                 77,
                 SemanticRecord {
                     exact_hash: cold_id,
                     expires_at_sec: 2000,
                     total_tokens: 5,
-                    unit_vec: vec![0.0, 1.0, 0.0].into_boxed_slice(),
+                    scale: cold_qv.scale,
+                    qvec: cold_qv.data.clone(),
                     payload: Arc::clone(&payload),
                 },
                 1005,
             );
         }
-        assert!(clock_cache.search_l2(77, &hot_vec, 1010).is_some());
+        assert!(clock_cache.search_l2(77, &hot_qv, 1010).is_some());
+
+        // Flood 2,000 distinct namespaces with 4 KiB payloads (~8 MiB raw) into 1 MiB L2 ceiling
+        let big_payload: Arc<[u8]> = Arc::from(vec![b'x'; 4096]);
+        for ns in 1_000u128..3_000u128 {
+            clock_cache.put_l2(
+                ns,
+                SemanticRecord {
+                    exact_hash: ns,
+                    expires_at_sec: 2000,
+                    total_tokens: 10,
+                    scale: qa.scale,
+                    qvec: qa.data.clone(),
+                    payload: Arc::clone(&big_payload),
+                },
+                1005,
+            );
+        }
+        assert!(
+            clock_cache.l2_bytes_used() <= CACHE_MIN_L1_BYTES,
+            "L2 bytes {} exceeded cap {}",
+            clock_cache.l2_bytes_used(),
+            CACHE_MIN_L1_BYTES
+        );
 
         let wq = AiCacheWriteQueue::new(4);
         wq.enqueue(0, 77, rec.clone());

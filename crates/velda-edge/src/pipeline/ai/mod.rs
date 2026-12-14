@@ -11,8 +11,8 @@ use http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderNam
 use http::{HeaderValue, Uri};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use velda_ai::cache::{
-    CACHE_MAX_SSE_CAPTURE_BYTES, CacheHit, SemanticRecord, build_embedding_request_json,
-    extract_cache_query, parse_embedding_vector,
+    CACHE_MAX_SSE_CAPTURE_BYTES, CacheHit, QuantizedVec, SemanticRecord,
+    build_embedding_request_json, extract_cache_query, parse_embedding_vector,
 };
 use velda_ai::error::OpenAiErrorKind;
 use velda_ai::metrics::global_ai_metrics;
@@ -207,7 +207,7 @@ pub(super) fn build_sse_headers(
 pub(super) struct CacheLookupState {
     pub(super) namespace_hash: u128,
     pub(super) exact_hash: u128,
-    pub(super) unit_vec: Option<Box<[f32]>>,
+    pub(super) qvec: Option<QuantizedVec>,
 }
 
 pub(super) struct SseCaptureBuf {
@@ -278,7 +278,7 @@ pub(super) async fn lookup_ai_cache(
             Some(CacheLookupState {
                 namespace_hash: query.namespace_hash,
                 exact_hash: query.exact_hash,
-                unit_vec: None,
+                qvec: None,
             }),
         );
     }
@@ -289,12 +289,12 @@ pub(super) async fn lookup_ai_cache(
             Some(CacheLookupState {
                 namespace_hash: query.namespace_hash,
                 exact_hash: query.exact_hash,
-                unit_vec: None,
+                qvec: None,
             }),
         );
     };
 
-    let Some(unit_vec) =
+    let Some(qvec) =
         fetch_embedding_vector(emb_up, &cache_rt.embedding_model, query.query_text).await
     else {
         return (
@@ -302,7 +302,7 @@ pub(super) async fn lookup_ai_cache(
             Some(CacheLookupState {
                 namespace_hash: query.namespace_hash,
                 exact_hash: query.exact_hash,
-                unit_vec: None,
+                qvec: None,
             }),
         );
     };
@@ -326,7 +326,7 @@ pub(super) async fn lookup_ai_cache(
 
     if let Some(hit) = cache_rt
         .cache
-        .search_l2(query.namespace_hash, &unit_vec, now_sec)
+        .search_l2(query.namespace_hash, &qvec, now_sec)
     {
         cache_rt.cache.put_l1(
             query.exact_hash,
@@ -342,7 +342,7 @@ pub(super) async fn lookup_ai_cache(
         Some(CacheLookupState {
             namespace_hash: query.namespace_hash,
             exact_hash: query.exact_hash,
-            unit_vec: Some(unit_vec),
+            qvec: Some(qvec),
         }),
     )
 }
@@ -363,12 +363,13 @@ pub(super) fn store_ai_cache_miss(
         now_sec,
     );
 
-    if let Some(unit_vec) = state.unit_vec {
+    if let Some(qvec) = state.qvec {
         let rec = SemanticRecord {
             exact_hash: state.exact_hash,
             expires_at_sec: now_sec.saturating_add(cache_rt.cache.ttl_secs),
             total_tokens,
-            unit_vec,
+            scale: qvec.scale,
+            qvec: qvec.data,
             payload: payload_arc,
         };
         cache_rt
@@ -384,7 +385,7 @@ async fn fetch_embedding_vector(
     upstream: &AiUpstream,
     model: &str,
     query_text: &str,
-) -> Option<Box<[f32]>> {
+) -> Option<QuantizedVec> {
     let mut req_body = Vec::new();
     build_embedding_request_json(model, query_text, &mut req_body);
 

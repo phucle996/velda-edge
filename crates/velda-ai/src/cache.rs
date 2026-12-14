@@ -20,7 +20,9 @@ pub const CACHE_MAX_L2_CANDIDATES: usize = 1024;
 pub const CACHE_MAX_SSE_CAPTURE_BYTES: usize = 512 * 1024;
 pub const CACHE_MAX_QUERY_BYTES: usize = 16 * 1024;
 const L2_HYDRATE_TTL_SECS: u64 = 15;
-const RECORD_MAGIC: [u8; 4] = *b"VSC1";
+const L2_NTA_THRESHOLD_BYTES: usize = 64 * 1024;
+const L2_ENTRY_META_OVERHEAD: usize = 96;
+const RECORD_MAGIC: [u8; 4] = *b"VSC2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -97,73 +99,243 @@ struct L1Shard {
     inner: RwLock<L1ShardInner>,
 }
 
+#[derive(Debug, Clone)]
+pub struct QuantizedVec {
+    pub scale: f32,
+    pub data: Box<[i8]>,
+}
+
 #[derive(Clone)]
 pub struct SemanticRecord {
     pub exact_hash: u128,
     pub expires_at_sec: u64,
     pub total_tokens: u64,
-    pub unit_vec: Box<[f32]>,
+    pub scale: f32,
+    pub qvec: Box<[i8]>,
     pub payload: Arc<[u8]>,
 }
 
-struct L2Entry {
-    record: SemanticRecord,
+struct L2HotMeta {
+    scale: f32,
+    expires_at_sec: u64,
     referenced: AtomicBool,
 }
 
+struct L2ColdMeta {
+    exact_hash: u128,
+    total_tokens: u64,
+    payload: Arc<[u8]>,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<L2HotMeta>() <= 24);
+};
+
 struct L2Bucket {
-    entries: Vec<L2Entry>,
+    dim: usize,
+    vecs: Vec<i8>,
+    hot: Vec<L2HotMeta>,
+    cold: Vec<L2ColdMeta>,
     clock_hand: usize,
     hydrated_at_sec: u64,
+    bytes_used: usize,
+    referenced: AtomicBool,
 }
 
 impl L2Bucket {
+    fn new(now_sec: u64) -> Self {
+        Self {
+            dim: 0,
+            vecs: Vec::new(),
+            hot: Vec::new(),
+            cold: Vec::new(),
+            clock_hand: 0,
+            hydrated_at_sec: now_sec,
+            bytes_used: 0,
+            referenced: AtomicBool::new(true),
+        }
+    }
+
+    #[inline(always)]
+    fn entry_bytes(dim: usize, payload_len: usize) -> usize {
+        dim.saturating_add(payload_len)
+            .saturating_add(L2_ENTRY_META_OVERHEAD)
+    }
+
+    fn reset(&mut self) -> usize {
+        let freed = self.bytes_used;
+        self.dim = 0;
+        self.vecs.clear();
+        self.hot.clear();
+        self.cold.clear();
+        self.clock_hand = 0;
+        self.bytes_used = 0;
+        freed
+    }
+
+    fn prune_expired(&mut self, now_sec: u64) -> usize {
+        if self.hot.is_empty() {
+            return 0;
+        }
+        let dim = self.dim;
+        let mut freed = 0usize;
+        let mut i = 0usize;
+        while i < self.hot.len() {
+            if self.hot[i].expires_at_sec <= now_sec {
+                let last = self.hot.len() - 1;
+                let removed_bytes = Self::entry_bytes(dim, self.cold[i].payload.len());
+                freed = freed.saturating_add(removed_bytes);
+                self.bytes_used = self.bytes_used.saturating_sub(removed_bytes);
+                self.hot.swap_remove(i);
+                self.cold.swap_remove(i);
+                if i < last {
+                    let src_start = last * dim;
+                    let dst_start = i * dim;
+                    self.vecs.copy_within(src_start..src_start + dim, dst_start);
+                }
+                self.vecs.truncate(last * dim);
+            } else {
+                i += 1;
+            }
+        }
+        if self.hot.is_empty() {
+            self.clock_hand = 0;
+        } else {
+            self.clock_hand %= self.hot.len();
+        }
+        freed
+    }
+
+    fn evict_one_clock(&mut self, now_sec: u64) -> usize {
+        let len = self.hot.len();
+        if len == 0 {
+            return 0;
+        }
+        let dim = self.dim;
+        let mut hand = self.clock_hand % len;
+        let max_spins = len.saturating_mul(2).saturating_add(1);
+        let mut victim = hand;
+        for _ in 0..max_spins {
+            if self.hot[hand].expires_at_sec <= now_sec
+                || !self.hot[hand].referenced.swap(false, Ordering::Relaxed)
+            {
+                victim = hand;
+                break;
+            }
+            hand = (hand + 1) % len;
+        }
+        let last = len - 1;
+        let removed_bytes = Self::entry_bytes(dim, self.cold[victim].payload.len());
+        self.bytes_used = self.bytes_used.saturating_sub(removed_bytes);
+        self.hot.swap_remove(victim);
+        self.cold.swap_remove(victim);
+        if victim < last {
+            let src_start = last * dim;
+            let dst_start = victim * dim;
+            self.vecs.copy_within(src_start..src_start + dim, dst_start);
+        }
+        self.vecs.truncate(last * dim);
+        if self.hot.is_empty() {
+            self.clock_hand = 0;
+        } else {
+            self.clock_hand = victim % self.hot.len();
+        }
+        removed_bytes
+    }
+
     fn insert_or_evict(
         &mut self,
         record: SemanticRecord,
         max_candidates: usize,
         now_sec: u64,
         initial_ref: bool,
-    ) {
-        for e in &mut self.entries {
-            if e.record.exact_hash == record.exact_hash {
-                e.record = record;
+    ) -> isize {
+        let dim = record.qvec.len();
+        if dim == 0 {
+            return 0;
+        }
+        let mut delta: isize = 0;
+        if self.dim != 0 && self.dim != dim {
+            delta -= self.reset() as isize;
+        }
+        if self.dim == 0 {
+            self.dim = dim;
+        }
+
+        let new_bytes = Self::entry_bytes(dim, record.payload.len());
+
+        for i in 0..self.cold.len() {
+            if self.cold[i].exact_hash == record.exact_hash {
+                let old_bytes = Self::entry_bytes(dim, self.cold[i].payload.len());
+                self.bytes_used = self
+                    .bytes_used
+                    .saturating_sub(old_bytes)
+                    .saturating_add(new_bytes);
+                let off = i * dim;
+                self.vecs[off..off + dim].copy_from_slice(&record.qvec);
+                self.hot[i].scale = record.scale;
+                self.hot[i].expires_at_sec = record.expires_at_sec;
                 if initial_ref {
-                    e.referenced.store(true, Ordering::Relaxed);
+                    self.hot[i].referenced.store(true, Ordering::Relaxed);
                 }
-                return;
+                self.cold[i].total_tokens = record.total_tokens;
+                self.cold[i].payload = record.payload;
+                return delta + (new_bytes as isize - old_bytes as isize);
             }
         }
-        if self.entries.len() < max_candidates {
-            self.entries.push(L2Entry {
-                record,
+
+        if self.hot.len() < max_candidates {
+            self.vecs.extend_from_slice(&record.qvec);
+            self.hot.push(L2HotMeta {
+                scale: record.scale,
+                expires_at_sec: record.expires_at_sec,
                 referenced: AtomicBool::new(initial_ref),
             });
-            return;
+            self.cold.push(L2ColdMeta {
+                exact_hash: record.exact_hash,
+                total_tokens: record.total_tokens,
+                payload: record.payload,
+            });
+            self.bytes_used = self.bytes_used.saturating_add(new_bytes);
+            return delta + new_bytes as isize;
         }
-        let len = self.entries.len();
+
+        let len = self.hot.len();
         if len == 0 {
-            return;
+            return delta;
         }
         let mut hand = self.clock_hand % len;
         let max_spins = len.saturating_mul(2).saturating_add(1);
+        let mut victim = hand;
         for _ in 0..max_spins {
-            let expired = self.entries[hand].record.expires_at_sec <= now_sec;
-            if expired || !self.entries[hand].referenced.swap(false, Ordering::Relaxed) {
-                self.entries[hand] = L2Entry {
-                    record,
-                    referenced: AtomicBool::new(initial_ref),
-                };
-                self.clock_hand = (hand + 1) % len;
-                return;
+            if self.hot[hand].expires_at_sec <= now_sec
+                || !self.hot[hand].referenced.swap(false, Ordering::Relaxed)
+            {
+                victim = hand;
+                break;
             }
             hand = (hand + 1) % len;
         }
-        self.entries[hand] = L2Entry {
-            record,
+
+        let old_bytes = Self::entry_bytes(dim, self.cold[victim].payload.len());
+        self.bytes_used = self
+            .bytes_used
+            .saturating_sub(old_bytes)
+            .saturating_add(new_bytes);
+        let off = victim * dim;
+        self.vecs[off..off + dim].copy_from_slice(&record.qvec);
+        self.hot[victim] = L2HotMeta {
+            scale: record.scale,
+            expires_at_sec: record.expires_at_sec,
             referenced: AtomicBool::new(initial_ref),
         };
-        self.clock_hand = (hand + 1) % len;
+        self.cold[victim] = L2ColdMeta {
+            exact_hash: record.exact_hash,
+            total_tokens: record.total_tokens,
+            payload: record.payload,
+        };
+        self.clock_hand = (victim + 1) % len;
+        delta + (new_bytes as isize - old_bytes as isize)
     }
 }
 
@@ -219,9 +391,57 @@ impl AiCacheWriteQueue {
     }
 }
 
+struct L2ShardInner {
+    buckets: FxHashMap<u128, L2Bucket>,
+    order: VecDeque<u128>,
+    bytes_used: usize,
+}
+
+impl L2ShardInner {
+    fn enforce_budget(&mut self, keep_ns: u128, max_bytes: usize, now_sec: u64) {
+        let mut spins = self.order.len().saturating_mul(2).max(1);
+        while self.bytes_used > max_bytes && spins > 0 {
+            spins -= 1;
+            let Some(cand_ns) = self.order.pop_front() else {
+                break;
+            };
+            if cand_ns == keep_ns {
+                self.order.push_back(cand_ns);
+                continue;
+            }
+            let evict = match self.buckets.get(&cand_ns) {
+                None => false,
+                Some(b) if b.hot.is_empty() => true,
+                Some(b) => {
+                    if b.referenced.swap(false, Ordering::Relaxed) {
+                        self.order.push_back(cand_ns);
+                        false
+                    } else {
+                        true
+                    }
+                }
+            };
+            if evict && let Some(removed) = self.buckets.remove(&cand_ns) {
+                self.bytes_used = self.bytes_used.saturating_sub(removed.bytes_used);
+            }
+        }
+        if self.bytes_used > max_bytes
+            && let Some(bucket) = self.buckets.get_mut(&keep_ns)
+        {
+            while self.bytes_used > max_bytes && !bucket.hot.is_empty() {
+                let freed = bucket.evict_one_clock(now_sec);
+                if freed == 0 {
+                    break;
+                }
+                self.bytes_used = self.bytes_used.saturating_sub(freed);
+            }
+        }
+    }
+}
+
 #[repr(C, align(64))]
 struct L2Shard {
-    buckets: RwLock<FxHashMap<u128, L2Bucket>>,
+    inner: RwLock<L2ShardInner>,
 }
 
 #[repr(C, align(64))]
@@ -277,7 +497,11 @@ impl AiPromptCache {
                 }),
             });
             l2_shards.push(L2Shard {
-                buckets: RwLock::new(FxHashMap::default()),
+                inner: RwLock::new(L2ShardInner {
+                    buckets: FxHashMap::default(),
+                    order: VecDeque::new(),
+                    bytes_used: 0,
+                }),
             });
         }
 
@@ -374,10 +598,18 @@ impl AiPromptCache {
     }
 
     #[inline]
+    pub fn l2_bytes_used(&self) -> usize {
+        self.l2_shards
+            .iter()
+            .map(|s| s.inner.read().bytes_used)
+            .sum()
+    }
+
+    #[inline]
     pub fn l2_needs_hydrate(&self, namespace_hash: u128, now_sec: u64) -> bool {
         let shard = &self.l2_shards[Self::shard_idx(namespace_hash)];
-        let guard = shard.buckets.read();
-        match guard.get(&namespace_hash) {
+        let guard = shard.inner.read();
+        match guard.buckets.get(&namespace_hash) {
             None => true,
             Some(b) => now_sec.saturating_sub(b.hydrated_at_sec) >= L2_HYDRATE_TTL_SECS,
         }
@@ -390,49 +622,76 @@ impl AiPromptCache {
         now_sec: u64,
     ) {
         let shard = &self.l2_shards[Self::shard_idx(namespace_hash)];
-        let mut guard = shard.buckets.write();
-        let bucket = guard.entry(namespace_hash).or_insert_with(|| L2Bucket {
-            entries: Vec::new(),
-            clock_hand: 0,
-            hydrated_at_sec: now_sec,
-        });
+        let mut guard = shard.inner.write();
+        let is_new = !guard.buckets.contains_key(&namespace_hash);
+        let bucket = guard
+            .buckets
+            .entry(namespace_hash)
+            .or_insert_with(|| L2Bucket::new(now_sec));
         bucket.hydrated_at_sec = now_sec;
-        bucket.entries.retain(|e| e.record.expires_at_sec > now_sec);
-        if !bucket.entries.is_empty() {
-            bucket.clock_hand %= bucket.entries.len();
-        } else {
-            bucket.clock_hand = 0;
-        }
+        bucket.referenced.store(true, Ordering::Relaxed);
+        let freed = bucket.prune_expired(now_sec);
+        let mut total_delta: isize = -(freed as isize);
         for rec in records {
-            if rec.expires_at_sec <= now_sec || rec.unit_vec.is_empty() {
+            if rec.expires_at_sec <= now_sec || rec.qvec.is_empty() {
                 continue;
             }
-            bucket.insert_or_evict(rec, self.max_l2_candidates, now_sec, true);
+            if L2Bucket::entry_bytes(rec.qvec.len(), rec.payload.len()) > self.max_bytes_per_shard {
+                continue;
+            }
+            total_delta += bucket.insert_or_evict(rec, self.max_l2_candidates, now_sec, true);
         }
+        if is_new {
+            guard.order.push_back(namespace_hash);
+        }
+        guard.bytes_used = guard.bytes_used.saturating_add_signed(total_delta);
+        guard.enforce_budget(namespace_hash, self.max_bytes_per_shard, now_sec);
     }
 
     pub fn search_l2(
         &self,
         namespace_hash: u128,
-        query_unit_vec: &[f32],
+        query: &QuantizedVec,
         now_sec: u64,
     ) -> Option<CacheHit> {
-        if !self.semantic_enabled || query_unit_vec.is_empty() {
+        if !self.semantic_enabled || query.data.is_empty() {
             return None;
         }
         let shard = &self.l2_shards[Self::shard_idx(namespace_hash)];
-        let guard = shard.buckets.read();
-        let bucket = guard.get(&namespace_hash)?;
+        let guard = shard.inner.read();
+        let bucket = guard.buckets.get(&namespace_hash)?;
+        let dim = bucket.dim;
+        if dim == 0 || dim != query.data.len() {
+            return None;
+        }
+        let count = bucket.hot.len();
+        let use_nta = bucket.vecs.len() > L2_NTA_THRESHOLD_BYTES;
+        let q_scale = query.scale;
+        let q_slice = &query.data;
         let mut best_sim = self.similarity_threshold;
         let mut best_idx: Option<usize> = None;
 
-        for (idx, entry) in bucket.entries.iter().enumerate() {
-            if entry.record.expires_at_sec <= now_sec
-                || entry.record.unit_vec.len() != query_unit_vec.len()
-            {
+        for idx in 0..count {
+            if use_nta && idx + 2 < count {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let pref_off = (idx + 2) * dim;
+                    // SAFETY: pref_off < bucket.vecs.len(); _mm_prefetch is a non-faulting hint.
+                    unsafe {
+                        std::arch::x86_64::_mm_prefetch(
+                            bucket.vecs.as_ptr().add(pref_off),
+                            std::arch::x86_64::_MM_HINT_NTA,
+                        );
+                    }
+                }
+            }
+            let hot = &bucket.hot[idx];
+            if hot.expires_at_sec <= now_sec {
                 continue;
             }
-            let sim = dot_f32(&entry.record.unit_vec, query_unit_vec);
+            let off = idx * dim;
+            let raw = dot_i8(&bucket.vecs[off..off + dim], q_slice);
+            let sim = (raw as f32) * (hot.scale * q_scale);
             if sim >= best_sim {
                 best_sim = sim;
                 best_idx = Some(idx);
@@ -440,29 +699,173 @@ impl AiPromptCache {
         }
 
         let idx = best_idx?;
-        let hit = &bucket.entries[idx];
-        hit.referenced.store(true, Ordering::Relaxed);
+        bucket.hot[idx].referenced.store(true, Ordering::Relaxed);
+        bucket.referenced.store(true, Ordering::Relaxed);
+        let cold = &bucket.cold[idx];
         Some(CacheHit {
             tier: CacheHitTier::L2Semantic,
-            payload: Arc::clone(&hit.record.payload),
-            total_tokens: hit.record.total_tokens,
+            payload: Arc::clone(&cold.payload),
+            total_tokens: cold.total_tokens,
             similarity: best_sim,
         })
     }
 
     pub fn put_l2(&self, namespace_hash: u128, record: SemanticRecord, now_sec: u64) {
-        if !self.semantic_enabled || record.unit_vec.is_empty() {
+        if !self.semantic_enabled || record.qvec.is_empty() {
+            return;
+        }
+        let entry_bytes = L2Bucket::entry_bytes(record.qvec.len(), record.payload.len());
+        if entry_bytes > self.max_bytes_per_shard {
             return;
         }
         let shard = &self.l2_shards[Self::shard_idx(namespace_hash)];
-        let mut guard = shard.buckets.write();
-        let bucket = guard.entry(namespace_hash).or_insert_with(|| L2Bucket {
-            entries: Vec::with_capacity(16),
-            clock_hand: 0,
-            hydrated_at_sec: now_sec,
-        });
-        bucket.insert_or_evict(record, self.max_l2_candidates, now_sec, false);
+        let mut guard = shard.inner.write();
+        let is_new = !guard.buckets.contains_key(&namespace_hash);
+        let bucket = guard
+            .buckets
+            .entry(namespace_hash)
+            .or_insert_with(|| L2Bucket::new(now_sec));
+        let delta = bucket.insert_or_evict(record, self.max_l2_candidates, now_sec, false);
+        if is_new {
+            guard.order.push_back(namespace_hash);
+        }
+        guard.bytes_used = guard.bytes_used.saturating_add_signed(delta);
+        guard.enforce_budget(namespace_hash, self.max_bytes_per_shard, now_sec);
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot_i8_avx2(a: &[i8], b: &[i8]) -> i32 {
+    use std::arch::x86_64::*;
+
+    let n = a.len().min(b.len());
+    let pa = a.as_ptr();
+    let pb = b.as_ptr();
+    let mut v0 = _mm256_setzero_si256();
+    let mut v1 = _mm256_setzero_si256();
+    let mut v2 = _mm256_setzero_si256();
+    let mut v3 = _mm256_setzero_si256();
+    let mut i = 0usize;
+
+    while i + 64 <= n {
+        // SAFETY: i + 64 <= n <= min(a.len(), b.len()); four 16-byte unaligned loads stay in bounds.
+        unsafe {
+            let a0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(pa.add(i) as *const __m128i));
+            let b0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(pb.add(i) as *const __m128i));
+            v0 = _mm256_add_epi32(v0, _mm256_madd_epi16(a0, b0));
+
+            let a1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(pa.add(i + 16) as *const __m128i));
+            let b1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(pb.add(i + 16) as *const __m128i));
+            v1 = _mm256_add_epi32(v1, _mm256_madd_epi16(a1, b1));
+
+            let a2 = _mm256_cvtepi8_epi16(_mm_loadu_si128(pa.add(i + 32) as *const __m128i));
+            let b2 = _mm256_cvtepi8_epi16(_mm_loadu_si128(pb.add(i + 32) as *const __m128i));
+            v2 = _mm256_add_epi32(v2, _mm256_madd_epi16(a2, b2));
+
+            let a3 = _mm256_cvtepi8_epi16(_mm_loadu_si128(pa.add(i + 48) as *const __m128i));
+            let b3 = _mm256_cvtepi8_epi16(_mm_loadu_si128(pb.add(i + 48) as *const __m128i));
+            v3 = _mm256_add_epi32(v3, _mm256_madd_epi16(a3, b3));
+        }
+        i += 64;
+    }
+
+    let mut acc = _mm256_add_epi32(_mm256_add_epi32(v0, v1), _mm256_add_epi32(v2, v3));
+    while i + 16 <= n {
+        // SAFETY: i + 16 <= n <= min(a.len(), b.len()).
+        unsafe {
+            let av = _mm256_cvtepi8_epi16(_mm_loadu_si128(pa.add(i) as *const __m128i));
+            let bv = _mm256_cvtepi8_epi16(_mm_loadu_si128(pb.add(i) as *const __m128i));
+            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(av, bv));
+        }
+        i += 16;
+    }
+
+    let hi = _mm256_extracti128_si256::<1>(acc);
+    let lo = _mm256_castsi256_si128(acc);
+    let sum128 = _mm_add_epi32(lo, hi);
+    let shuf1 = _mm_shuffle_epi32::<0x4e>(sum128);
+    let sum64 = _mm_add_epi32(sum128, shuf1);
+    let shuf2 = _mm_shuffle_epi32::<0xb1>(sum64);
+    let mut sum = _mm_cvtsi128_si32(_mm_add_epi32(sum64, shuf2));
+
+    while i < n {
+        // SAFETY: i < n <= min(a.len(), b.len()).
+        sum += unsafe { (*pa.add(i) as i32) * (*pb.add(i) as i32) };
+        i += 1;
+    }
+    sum
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+#[inline]
+fn dot_i8_scalar(a: &[i8], b: &[i8]) -> i32 {
+    let n = a.len().min(b.len());
+    let mut s0 = 0i32;
+    let mut s1 = 0i32;
+    let mut s2 = 0i32;
+    let mut s3 = 0i32;
+    let mut i = 0usize;
+    while i + 4 <= n {
+        s0 += (a[i] as i32) * (b[i] as i32);
+        s1 += (a[i + 1] as i32) * (b[i + 1] as i32);
+        s2 += (a[i + 2] as i32) * (b[i + 2] as i32);
+        s3 += (a[i + 3] as i32) * (b[i + 3] as i32);
+        i += 4;
+    }
+    let mut sum = (s0 + s1) + (s2 + s3);
+    while i < n {
+        sum += (a[i] as i32) * (b[i] as i32);
+        i += 1;
+    }
+    sum
+}
+
+#[inline]
+pub fn dot_i8(a: &[i8], b: &[i8]) -> i32 {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        // SAFETY: compile-time target_feature guarantees AVX2 support.
+        unsafe { dot_i8_avx2(a, b) }
+    }
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: runtime CPUID check confirmed AVX2 support.
+            return unsafe { dot_i8_avx2(a, b) };
+        }
+        dot_i8_scalar(a, b)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        dot_i8_scalar(a, b)
+    }
+}
+
+pub fn quantize_unit_vec(unit: &[f32]) -> Option<QuantizedVec> {
+    if unit.is_empty() {
+        return None;
+    }
+    let mut max_abs = 0.0f32;
+    for &x in unit {
+        let a = x.abs();
+        if a > max_abs {
+            max_abs = a;
+        }
+    }
+    if !max_abs.is_finite() || max_abs <= 1e-12 {
+        return None;
+    }
+    let scale = max_abs / 127.0f32;
+    let inv_scale = 127.0f32 / max_abs;
+    let mut data = Vec::with_capacity(unit.len());
+    for &x in unit {
+        data.push((x * inv_scale).round().clamp(-127.0, 127.0) as i8);
+    }
+    Some(QuantizedVec {
+        scale,
+        data: data.into_boxed_slice(),
+    })
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -596,58 +999,62 @@ pub fn normalize_unit_vec(vec: &mut [f32]) -> bool {
     true
 }
 
-/// Encodes a semantic cache record into a compact binary frame for ETP storage.
 pub fn encode_semantic_record(rec: &SemanticRecord, out: &mut Vec<u8>) {
     out.clear();
-    let total_len = 4 + 16 + 8 + 8 + 4 + 4 + rec.unit_vec.len() * 4 + rec.payload.len();
+    let total_len = 48 + rec.qvec.len() + rec.payload.len();
     out.reserve(total_len);
     out.extend_from_slice(&RECORD_MAGIC);
     out.extend_from_slice(&rec.exact_hash.to_le_bytes());
     out.extend_from_slice(&rec.expires_at_sec.to_le_bytes());
     out.extend_from_slice(&rec.total_tokens.to_le_bytes());
-    out.extend_from_slice(&(rec.unit_vec.len() as u32).to_le_bytes());
+    out.extend_from_slice(&rec.scale.to_le_bytes());
+    out.extend_from_slice(&(rec.qvec.len() as u32).to_le_bytes());
     out.extend_from_slice(&(rec.payload.len() as u32).to_le_bytes());
-    for &f in rec.unit_vec.iter() {
-        out.extend_from_slice(&f.to_le_bytes());
+    for &q in rec.qvec.iter() {
+        out.push(q as u8);
     }
     out.extend_from_slice(&rec.payload);
 }
 
 pub fn decode_semantic_record(bytes: &[u8]) -> Option<SemanticRecord> {
-    if bytes.len() < 44 || bytes[..4] != RECORD_MAGIC {
+    if bytes.len() < 48 || bytes[..4] != RECORD_MAGIC {
         return None;
     }
     let exact_hash = u128::from_le_bytes(bytes[4..20].try_into().ok()?);
     let expires_at_sec = u64::from_le_bytes(bytes[20..28].try_into().ok()?);
     let total_tokens = u64::from_le_bytes(bytes[28..36].try_into().ok()?);
-    let dim = u32::from_le_bytes(bytes[36..40].try_into().ok()?) as usize;
-    let payload_len = u32::from_le_bytes(bytes[40..44].try_into().ok()?) as usize;
-    if dim == 0 || dim > 8192 || payload_len > CACHE_MAX_SSE_CAPTURE_BYTES {
+    let scale = f32::from_le_bytes(bytes[36..40].try_into().ok()?);
+    let dim = u32::from_le_bytes(bytes[40..44].try_into().ok()?) as usize;
+    let payload_len = u32::from_le_bytes(bytes[44..48].try_into().ok()?) as usize;
+    if !scale.is_finite()
+        || scale <= 0.0
+        || dim == 0
+        || dim > 8192
+        || payload_len > CACHE_MAX_SSE_CAPTURE_BYTES
+    {
         return None;
     }
-    let vec_bytes = dim.checked_mul(4)?;
-    let payload_start = 44usize.checked_add(vec_bytes)?;
+    let payload_start = 48usize.checked_add(dim)?;
     let expected = payload_start.checked_add(payload_len)?;
     if bytes.len() != expected {
         return None;
     }
-    let mut unit_vec = Vec::with_capacity(dim);
-    for &chunk in bytes[44..payload_start].as_chunks::<4>().0 {
-        unit_vec.push(f32::from_le_bytes(chunk));
+    let mut qvec = Vec::with_capacity(dim);
+    for &b in &bytes[48..payload_start] {
+        qvec.push(b as i8);
     }
     let payload: Arc<[u8]> = Arc::from(&bytes[payload_start..expected]);
     Some(SemanticRecord {
         exact_hash,
         expires_at_sec,
         total_tokens,
-        unit_vec: unit_vec.into_boxed_slice(),
+        scale,
+        qvec: qvec.into_boxed_slice(),
         payload,
     })
 }
 
-/// Parses `"embedding":[f0,f1,...]` from an OpenAI `/v1/embeddings` JSON response
-/// and L2-normalizes it into a unit vector with zero DOM allocation.
-pub fn parse_embedding_vector(body: &[u8]) -> Option<Box<[f32]>> {
+pub fn parse_embedding_vector(body: &[u8]) -> Option<QuantizedVec> {
     const NEEDLE: &[u8] = b"\"embedding\"";
     let mut pos = 0usize;
     let arr_start = loop {
@@ -696,7 +1103,7 @@ pub fn parse_embedding_vector(body: &[u8]) -> Option<Box<[f32]>> {
     if vec.is_empty() || !normalize_unit_vec(&mut vec) {
         return None;
     }
-    Some(vec.into_boxed_slice())
+    quantize_unit_vec(&vec)
 }
 
 /// Builds an OpenAI `/v1/embeddings` JSON body safely escaping `query_text`.
