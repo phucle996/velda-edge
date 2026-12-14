@@ -23,7 +23,6 @@ export const HTTP_ONLY_PLUGIN_KINDS = new Set([
   'http_cache_store',
   'response_header_mutation',
   'response_compression',
-  'openai_token_quota',
   'custom_script',
 ]);
 

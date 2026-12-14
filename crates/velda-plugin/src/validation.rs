@@ -28,7 +28,6 @@ pub fn canonical_protocol_family_for_kind(kind: &str) -> Option<&'static str> {
         | "http_cache_store"
         | "response_header_mutation"
         | "response_compression"
-        | "openai_token_quota"
         | "custom_script" => Some("http"),
         "ip_filter"
         | "api_key_auth"
@@ -247,14 +246,6 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
         }
         "security_headers" => {
             let normalized = crate::post_response::security_headers::validation::validate_security_headers_config(&plugin.id, &plugin.config)?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "openai_token_quota" => {
-            let normalized = crate::post_response::openai_token_quota::validation::validate_openai_token_quota_config(
-                &plugin.id,
-                &plugin.config,
-            )?;
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }

@@ -5,16 +5,12 @@ use crate::capability::{Direction, PluginCapability, SupportedProtocols};
 
 pub mod cors;
 pub mod http_cache_store;
-pub mod openai_token_quota;
 pub mod response_compression;
 pub mod response_header_mutation;
 pub mod security_headers;
 
 pub use cors::{CorsConfig, CorsOriginPattern, CorsResponsePlugin};
 pub use http_cache_store::{HttpCacheStoreConfig, HttpCacheStorePlugin};
-pub use openai_token_quota::{
-    OpenAiTokenQuotaConfig, OpenAiTokenQuotaPlugin, SharedUsageArena, TokenUsage,
-};
 pub use response_compression::{
     CompressionAlgorithm, ResponseCompressionConfig, ResponseCompressionPlugin,
 };
@@ -88,39 +84,16 @@ pub fn owns_kind(kind: &str) -> bool {
             | "http_cache_store"
             | "response_header_mutation"
             | "response_compression"
-            | "openai_token_quota"
     )
 }
 
-pub fn task_descriptor(config: &crate::config::PluginConfig) -> crate::task::PluginTaskDescriptor {
-    use crate::task::{MAX_TASK_WEIGHT, PluginTaskDescriptor, TaskPlane};
-    let obj = config.config.as_object();
-    let code_weight = match config.kind.as_str() {
-        "openai_token_quota" => {
-            let is_dist = obj
-                .and_then(|m| m.get("mode"))
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case("distributed"));
-            if is_dist {
-                obj.and_then(|m| m.get("shadow_weight"))
-                    .and_then(|v| v.as_u64())
-                    .map(|w| w.clamp(1, MAX_TASK_WEIGHT as u64) as u8)
-                    .unwrap_or(25)
-            } else {
-                0
-            }
-        }
-        _ => 0,
-    };
+pub fn task_descriptor(_config: &crate::config::PluginConfig) -> crate::task::PluginTaskDescriptor {
+    use crate::task::{PluginTaskDescriptor, TaskPlane};
     PluginTaskDescriptor {
         is_custom: false,
         is_background_phase: false,
-        plane: if code_weight > 0 {
-            TaskPlane::Shadow
-        } else {
-            TaskPlane::Frontline
-        },
-        code_weight,
+        plane: TaskPlane::Frontline,
+        code_weight: 0,
         input_weight: 0,
     }
 }
@@ -136,7 +109,6 @@ pub fn instantiate(
             Ok(Arc::new(ResponseHeaderMutationPlugin::from_config(config)?))
         }
         "response_compression" => Ok(Arc::new(ResponseCompressionPlugin::from_config(config)?)),
-        "openai_token_quota" => Ok(Arc::new(OpenAiTokenQuotaPlugin::from_config(config)?)),
         other => Err(crate::error::PluginError::Config(format!(
             "Unsupported post_response plugin kind '{other}' for plugin '{}'",
             config.id

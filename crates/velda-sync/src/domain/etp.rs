@@ -250,7 +250,7 @@ pub fn validate_etps(file: &EtpFile) -> Result<(), SyncError> {
 
 fn allowed_etp_kinds_for_plugin(plugin_kind: &str) -> Option<&'static [EtpKind]> {
     match plugin_kind {
-        "openai_token_quota" | "api_metering" => Some(&[
+        "api_metering" => Some(&[
             EtpKind::Redis,
             EtpKind::Valkey,
             EtpKind::Dragonfly,
@@ -982,28 +982,28 @@ mod tests {
             "sot-mysql",
             "sot-ddb",
         ] {
-            for kind in ["api_metering", "openai_token_quota"] {
-                validate_plugin_etp_references(
-                    &[plugin(kind, kind, serde_json::json!({ "etp_id": id }))],
-                    &etps,
-                )
-                .unwrap();
-            }
+            validate_plugin_etp_references(
+                &[plugin(
+                    "api_metering",
+                    "api_metering",
+                    serde_json::json!({ "etp_id": id }),
+                )],
+                &etps,
+            )
+            .unwrap();
         }
         for rejected in ["sot-mc", "sot-ch", "sot-s3", "delta-kafka"] {
-            for kind in ["api_metering", "openai_token_quota"] {
-                assert!(
-                    validate_plugin_etp_references(
-                        &[plugin(
-                            kind,
-                            kind,
-                            serde_json::json!({ "etp_id": rejected })
-                        )],
-                        &etps,
-                    )
-                    .is_err()
-                );
-            }
+            assert!(
+                validate_plugin_etp_references(
+                    &[plugin(
+                        "api_metering",
+                        "api_metering",
+                        serde_json::json!({ "etp_id": rejected })
+                    )],
+                    &etps,
+                )
+                .is_err()
+            );
         }
 
         for id in ["sot-redis", "kv-vault"] {

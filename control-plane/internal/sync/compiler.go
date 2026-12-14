@@ -407,7 +407,7 @@ func normalizeCacheKeyHeaders(raw any) []string {
 
 func allowedEtpKindsForPlugin(pluginKind string) []string {
 	switch pluginKind {
-	case "openai_token_quota", "api_metering":
+	case "api_metering":
 		return []string{"redis", "valkey", "dragonfly", "aws_elasticache", "gcp_memorystore", "upstash", "postgres", "mysql", "dynamodb"}
 	case "rate_limit":
 		return []string{"redis", "valkey", "dragonfly", "aws_elasticache", "gcp_memorystore", "upstash", "memcached", "dynamodb", "postgres", "mysql", "nats", "clickhouse", "elasticsearch", "s3"}
@@ -513,7 +513,6 @@ func isHTTPOnlyPlugin(kind string) bool {
 		"http_cache_store",
 		"response_header_mutation",
 		"response_compression",
-		"openai_token_quota",
 		"custom_script":
 		return true
 	default:

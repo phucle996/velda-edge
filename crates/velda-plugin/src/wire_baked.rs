@@ -301,37 +301,6 @@ impl<'a> BakedWire<'a> {
         self.push_chunk(&tmp);
     }
 
-    #[inline]
-    pub(crate) fn push_json_escaped_str(&mut self, s: &str) {
-        let bytes = s.as_bytes();
-        if !bytes.iter().any(|&b| b == b'"' || b == b'\\' || b < 0x20) {
-            self.push_chunk(bytes);
-            return;
-        }
-        for &b in bytes {
-            match b {
-                b'"' => self.push_chunk(b"\\\""),
-                b'\\' => self.push_chunk(b"\\\\"),
-                b'\n' => self.push_chunk(b"\\n"),
-                b'\r' => self.push_chunk(b"\\r"),
-                b'\t' => self.push_chunk(b"\\t"),
-                c if c < 0x20 => {
-                    const LUT: &[u8; 16] = b"0123456789abcdef";
-                    let hex = [
-                        b'\\',
-                        b'u',
-                        b'0',
-                        b'0',
-                        LUT[(c >> 4) as usize],
-                        LUT[(c & 0x0f) as usize],
-                    ];
-                    self.push_chunk(&hex);
-                }
-                c => self.push_byte(c),
-            }
-        }
-    }
-
     #[inline(always)]
     pub(crate) fn alloc_slot(&mut self, width: usize) -> usize {
         let off = self.buf.len();
@@ -460,9 +429,7 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut w = BakedWire::cleared(&mut buf, 128);
-            w.push_chunk(b"{\"pk\":\"");
-            w.push_json_escaped_str("a\"b\\c");
-            w.push_chunk(b"\",\"hash\":\"");
+            w.push_chunk(b"{\"hash\":\"");
             let hash_slot = w.alloc_slot(16);
             w.push_chunk(b"\",\"delta\":");
             w.push_i64(-42);
@@ -477,7 +444,7 @@ mod tests {
 
         assert_eq!(
             std::str::from_utf8(&buf).unwrap(),
-            r#"{"pk":"a\"b\\c","hash":"0123456789abcdef","delta":-42,"cnt":987654}"#
+            r#"{"hash":"0123456789abcdef","delta":-42,"cnt":987654}"#
         );
 
         const Q_SQL: &str = "SELECT 1";

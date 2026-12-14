@@ -132,7 +132,7 @@ export const PLUGIN_INVARIANTS = [
   { kind: 'resource_limit', rule: 'Strict bounds enforced identically in CP & Rust: max_uri_length (64..65536), max_headers_count (8..1024), max_header_bytes (512..1048576), max_single_header_bytes (64..max_header_bytes).' },
   { kind: 'cors / cors_preflight', rule: 'When allow_credentials=true, wildcard "*" and "null" are strictly forbidden in allowed_origins / allow_origins and expose_headers.' },
   { kind: 'https_redirect', rule: 'status_code must be 301 or 308 (302 is rejected); https_port must be 1..65535.' },
-  { kind: 'jwt_auth / openai_token_quota', rule: 'Mode "external" (jwt_auth) or "distributed" (openai_token_quota) requires a valid etp_id; mode "internal"/"local" forbids etp_id.' },
+  { kind: 'jwt_auth', rule: 'Mode "external" requires a valid etp_id; mode "internal" forbids etp_id.' },
   { kind: 'ip_filter', rule: 'mode must be "allow" or "deny"; every entry in allow_cidrs / deny_cidrs must be a valid IPv4/IPv6 address or CIDR.' },
   { kind: 'csrf', rule: 'safe_methods may only contain idempotent HTTP verbs (GET, HEAD, OPTIONS, TRACE).' },
   { kind: 'background plugins', rule: 'health_probe, log_exporter, metrics_exporter, and trace_exporter run globally on background shadow workers once enabled — never bind them into route.plugins.' },

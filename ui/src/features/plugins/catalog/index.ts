@@ -27,7 +27,6 @@ import { corsPlugin } from './post_response/cors';
 import { httpCacheStorePlugin } from './post_response/http_cache_store';
 import { responseHeaderMutationPlugin } from './post_response/response_header_mutation';
 import { responseCompressionPlugin } from './post_response/response_compression';
-import { openaiTokenQuotaPlugin } from './post_response/openai_token_quota';
 
 import { healthProbePlugin } from './background/health_probe';
 import { logExporterPlugin } from './background/log_exporter';
@@ -71,7 +70,6 @@ export const PLUGIN_CATALOG: PluginDefinition[] = [
   httpCacheStorePlugin,
   responseHeaderMutationPlugin,
   responseCompressionPlugin,
-  openaiTokenQuotaPlugin,
 
   healthProbePlugin,
   logExporterPlugin,

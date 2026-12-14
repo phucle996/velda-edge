@@ -237,20 +237,6 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 		if !nonEmptyString(cfg, "etp_id") {
 			return errx.Validation("invalid_config", "oauth2_introspection requires non-empty 'etp_id'")
 		}
-	case "openai_token_quota":
-		mode, _ := cfg["mode"].(string)
-		mode = strings.ToLower(strings.TrimSpace(mode))
-		if mode == "distributed" {
-			if !nonEmptyString(cfg, "etp_id") {
-				return errx.Validation("invalid_config", "openai_token_quota mode 'distributed' requires non-empty 'etp_id'")
-			}
-		} else if mode == "local" {
-			if hasNonNullField(cfg, "etp_id") {
-				return errx.Validation("invalid_config", "openai_token_quota mode 'local' must not set 'etp_id'")
-			}
-		} else if mode != "" {
-			return errx.Validation("invalid_config", fmt.Sprintf("openai_token_quota mode must be 'local' or 'distributed', got %q", mode))
-		}
 	case "canary":
 		if !nonEmptyString(cfg, "canary_upstream") {
 			return errx.Validation("invalid_config", "canary requires non-empty 'canary_upstream'")

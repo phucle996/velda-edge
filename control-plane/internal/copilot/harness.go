@@ -173,7 +173,7 @@ Rules:
   * https_redirect: status_code MUST be 301 or 308 (302 is rejected).
   * resource_limit: max_uri_length 64..65536, max_headers_count 8..1024, max_header_bytes 512..1048576, max_single_header_bytes 64..max_header_bytes.
   * cors / cors_preflight: allow_credentials=true FORBIDS "*" or "null" origins.
-  * jwt_auth (mode="external") / openai_token_quota (mode="distributed") require etp_id; local/internal forbid etp_id.
+  * jwt_auth (mode="external") requires etp_id; mode="internal" forbids etp_id.
   * Lookup specific plugin examples via velda-lookup: "plugin:<kind>".`,
 
 	"domain:etp": `### Spec & Examples: domain:etp

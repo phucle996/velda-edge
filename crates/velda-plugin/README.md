@@ -111,7 +111,6 @@ Traditional API gateways rely on untyped property bags (`HashMap<String, Box<dyn
 | :--- | :---: | :---: | :--- |
 | [`cors`](src/post_response/cors/) | HTTP | `0` | Dynamic origin-matched CORS response headers. |
 | [`http_cache_store`](src/post_response/http_cache_store/) | HTTP | `0` | Captures eligible upstream responses into the shared cache engine. |
-| [`openai_token_quota`](src/post_response/openai_token_quota/) | HTTP | `0` / dist | Zero-alloc OpenAI SSE/JSON token counter, 128B shared arena, and batch ETP micro-quota leasing. |
 | [`response_compression`](src/post_response/response_compression/) | HTTP | `0` | Adaptive zstd/gzip/brotli/deflate response body compression. |
 | [`response_header_mutation`](src/post_response/response_header_mutation/) | All L7 | `0` | SIMD-accelerated response header insertion, append, set-if-missing, and removal. |
 | [`security_headers`](src/post_response/security_headers/) | HTTP | `0` | High-speed OWASP browser hardening headers (`HSTS`, `CSP`, `X-Frame-Options`, CORP/COOP/COEP). |
