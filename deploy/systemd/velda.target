@@ -1,0 +1,7 @@
+[Unit]
+Description=Velda Edge Self-Hosted Stack
+Documentation=https://github.com/phucle996/velda-edge
+Wants=velda-cp.service velda-edge.service velda-sync.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,31 @@
+# PostgreSQL HA override for multi-replica Control Plane deployments.
+# Usage:
+#   docker compose -f docker-compose.yml -f deploy/docker/docker-compose.ha.yml up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-velda}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-velda_cp}
+    volumes:
+      - velda-cp-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-velda} -d ${POSTGRES_DB:-velda_cp}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  velda-cp:
+    depends_on:
+      velda-keygen:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      VELDA_CP_DATABASE_URL: postgres://${POSTGRES_USER:-velda}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-velda_cp}?sslmode=disable
+
+volumes:
+  velda-cp-postgres:

@@ -1,5 +1,6 @@
 [Unit]
 Description=Velda Edge Data Plane
+Documentation=https://github.com/phucle996/velda-edge
 After=network-online.target
 Wants=network-online.target
 
@@ -11,6 +12,7 @@ EnvironmentFile=-/etc/velda/velda-edge.env
 ExecStart=/usr/local/bin/velda-edge
 Restart=on-failure
 RestartSec=2s
+TimeoutStopSec=15s
 LimitNOFILE=1048576
 LimitMEMLOCK=infinity
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -19,11 +21,16 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
 RuntimeDirectory=velda
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 StateDirectory=velda
 StateDirectoryMode=0750
+WorkingDirectory=/var/lib/velda
 ReadWritePaths=/run/velda /var/lib/velda
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target velda.target

@@ -1,66 +1,170 @@
-name: velda-edge-prod
+name: velda-edge
+
+# Standard self-hosted Velda Edge stack (SQLite default).
+# For multi-replica HA with PostgreSQL, layer docker-compose.ha.yml:
+#   docker compose -f docker-compose.yml -f deploy/docker/docker-compose.ha.yml up -d
 
 services:
-  postgres:
-    image: postgres:16-alpine
-    container_name: velda-postgres
-    restart: always
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_strong_password}
-      POSTGRES_DB: ${POSTGRES_DB:-velda_edge}
-    volumes:
-      - postgres-prod-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-velda_edge}"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  control-plane:
-    build:
-      context: .
-      dockerfile: control-plane/Dockerfile
-    container_name: velda-control-plane
-    restart: always
-    ports:
-      - "8080:8080"
-      - "9099:9099"
-    environment:
-      - PORT=8080
-      - GRPC_PORT=9099
-      - DB_HOST=postgres
-      - DB_PORT=5432
-      - DB_USER=${POSTGRES_USER:-postgres}
-      - DB_PASSWORD=${POSTGRES_PASSWORD:-postgres_strong_password}
-      - DB_NAME=${POSTGRES_DB:-velda_edge}
-      - DB_SSLMODE=disable
-    depends_on:
-      postgres:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8080/healthz || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 3
-      start_period: 5s
-
-  edge:
+  velda-keygen:
     build:
       context: .
       dockerfile: crates/Dockerfile
-    container_name: velda-edge
-    restart: always
-    ports:
-      - "80:80"
-      - "443:443/tcp"
-      - "443:443/udp"
-    environment:
-      - VELDA_CONTROL_PLANE_ENDPOINT=http://control-plane:9099
-      - RUST_LOG=info
+      args:
+        TARGET_CPU: ${VELDA_TARGET_CPU:-x86-64-v3}
+    image: velda-edge-dp:local
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        mkdir -p /keys/cp /keys/dp /run/velda /var/lib/velda/staging /var/lib/velda-cp /sync-auth
+        if [ ! -f /keys/cp/cp-local.key ] || [ ! -f /keys/cp/dp-seal.pub ] || [ ! -f /keys/dp/dp-seal.key ]; then
+          tmp=$$(mktemp -d)
+          /usr/local/bin/velda-edge keygen --out "$$tmp"
+          install -m 0400 -o 10001 -g 10001 "$$tmp/cp-local.key" /keys/cp/cp-local.key
+          install -m 0644 -o 10001 -g 10001 "$$tmp/dp-seal.pub"  /keys/cp/dp-seal.pub
+          install -m 0400 -o 10001 -g 10001 "$$tmp/dp-seal.key"  /keys/dp/dp-seal.key
+          rm -rf "$$tmp"
+          echo "[velda-keygen] Generated 3-tier cryptographic keyset (cp-local.key, dp-seal.pub, dp-seal.key)."
+        else
+          echo "[velda-keygen] Existing 3-tier keyset detected; preserving keys."
+        fi
+        chown -R 10001:10001 /run/velda /var/lib/velda /var/lib/velda-cp /sync-auth
+    volumes:
+      - velda-cp-keys:/keys/cp
+      - velda-dp-keys:/keys/dp
+      - velda-cp-data:/var/lib/velda-cp
+      - velda-dp-lkg:/var/lib/velda
+      - velda-dp-run:/run/velda
+      - velda-sync-auth:/sync-auth
+    restart: "no"
+
+  velda-cp:
+    build:
+      context: .
+      dockerfile: control-plane/Dockerfile
+    image: velda-edge-cp:local
+    restart: unless-stopped
     depends_on:
-      control-plane:
+      velda-keygen:
+        condition: service_completed_successfully
+    ports:
+      - "${VELDA_CP_ADMIN_BIND:-127.0.0.1:8080}:8080"
+      - "${VELDA_CP_SYNC_BIND:-127.0.0.1:8443}:8443"
+    environment:
+      VELDA_CP_ADMIN_ADDR: ":8080"
+      VELDA_CP_SYNC_ADDR: ":8443"
+      VELDA_CP_SQLITE_PATH: /var/lib/velda-cp/velda-cp.db
+      VELDA_CP_LOCAL_KEY_FILE: /etc/velda/keys/cp-local.key
+      VELDA_DP_SEAL_PUB_FILE: /etc/velda/keys/dp-seal.pub
+      VELDA_CP_ADMIN_USER: ${VELDA_CP_ADMIN_USER:-admin}
+      VELDA_CP_ADMIN_PASSWORD: ${VELDA_CP_ADMIN_PASSWORD:?Set VELDA_CP_ADMIN_PASSWORD in .env}
+      VELDA_CP_COOKIE_SECURE: ${VELDA_CP_COOKIE_SECURE:-false}
+      VELDA_CP_AUDIT_RETENTION_DAYS: ${VELDA_CP_AUDIT_RETENTION_DAYS:-30}
+      GIN_MODE: release
+    volumes:
+      - velda-cp-keys:/etc/velda/keys:ro
+      - velda-cp-data:/var/lib/velda-cp
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  velda-sync-bootstrap:
+    image: velda-edge-dp:local
+    depends_on:
+      velda-cp:
         condition: service_healthy
+    environment:
+      VELDA_CP_ADMIN_URL: http://velda-cp:8080
+      VELDA_CP_ADMIN_USER: ${VELDA_CP_ADMIN_USER:-admin}
+      VELDA_CP_ADMIN_PASSWORD: ${VELDA_CP_ADMIN_PASSWORD:?Set VELDA_CP_ADMIN_PASSWORD in .env}
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        if [ -s /sync-auth/sync.env ]; then
+          echo "[velda-sync-bootstrap] Existing sync credentials found; skipping token mint."
+          exit 0
+        fi
+        cookie=$$(mktemp)
+        trap 'rm -f "$$cookie"' EXIT
+        curl -sf -c "$$cookie" -H "Content-Type: application/json" \
+          -d "{\"username\":\"$${VELDA_CP_ADMIN_USER}\",\"password\":\"$${VELDA_CP_ADMIN_PASSWORD}\"}" \
+          "$${VELDA_CP_ADMIN_URL}/api/v1/auth/login" >/dev/null
+        resp=$$(curl -sf -b "$$cookie" -H "Content-Type: application/json" \
+          -d '{"name":"docker-velda-sync","permissions":["releases:sync"],"expires_in_days":0}' \
+          "$${VELDA_CP_ADMIN_URL}/api/v1/auth/tokens")
+        key=$$(printf '%s' "$$resp" | sed -n 's/.*"api_key":"\([^"]*\)".*/\1/p')
+        sec=$$(printf '%s' "$$resp" | sed -n 's/.*"api_secret":"\([^"]*\)".*/\1/p')
+        if [ -z "$$key" ] || [ -z "$$sec" ]; then
+          echo "[velda-sync-bootstrap] Failed to mint sync token" >&2
+          exit 1
+        fi
+        umask 077
+        printf 'export VELDA_SYNC_API_KEY=%s\nexport VELDA_SYNC_API_SECRET=%s\n' "$$key" "$$sec" > /sync-auth/sync.env
+        echo "[velda-sync-bootstrap] Minted least-privilege releases:sync token."
+    volumes:
+      - velda-sync-auth:/sync-auth
+    restart: "no"
+
+  velda-edge:
+    image: velda-edge-dp:local
+    restart: unless-stopped
+    depends_on:
+      velda-keygen:
+        condition: service_completed_successfully
+    cap_add:
+      - NET_BIND_SERVICE
+    ulimits:
+      nofile:
+        soft: 1048576
+        hard: 1048576
+      memlock: -1
+    ports:
+      - "${VELDA_EDGE_HTTP_PORT:-8081}:8081"
+      - "${VELDA_EDGE_HTTPS_PORT:-8444}:8444/tcp"
+      - "${VELDA_EDGE_HTTPS_PORT:-8444}:8444/udp"
+    environment:
+      VELDA_STORAGE_DIR: /var/lib/velda
+      VELDA_SOCKET_PATH: /run/velda/edge.sock
+      VELDA_DP_SEAL_KEY_FILE: /etc/velda/keys/dp-seal.key
+      RUST_LOG: ${VELDA_EDGE_LOG_LEVEL:-info}
+    volumes:
+      - velda-dp-keys:/etc/velda/keys:ro
+      - velda-dp-lkg:/var/lib/velda
+      - velda-dp-run:/run/velda
+
+  velda-sync:
+    image: velda-edge-dp:local
+    restart: unless-stopped
+    depends_on:
+      velda-cp:
+        condition: service_healthy
+      velda-sync-bootstrap:
+        condition: service_completed_successfully
+      velda-edge:
+        condition: service_started
+    environment:
+      VELDA_SYNC_MODE: control_plane
+      VELDA_CONTROL_PLANE_ENDPOINT: http://velda-cp:8443/api/v1/sync/snapshot
+      VELDA_STORAGE_DIR: /var/lib/velda
+      VELDA_STAGING_DIR: /var/lib/velda/staging
+      VELDA_SOCKET_PATH: /run/velda/edge.sock
+      VELDA_POLL_INTERVAL_MS: ${VELDA_POLL_INTERVAL_MS:-3000}
+      VELDA_SYNC_LOG_LEVEL: ${VELDA_SYNC_LOG_LEVEL:-info}
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - ". /sync-auth/sync.env && exec /usr/local/bin/velda-sync"
+    volumes:
+      - velda-dp-lkg:/var/lib/velda
+      - velda-dp-run:/run/velda
+      - velda-sync-auth:/sync-auth:ro
 
 volumes:
-  postgres-prod-data:
+  velda-cp-keys:
+  velda-dp-keys:
+  velda-cp-data:
+  velda-dp-lkg:
+  velda-dp-run:
+  velda-sync-auth:

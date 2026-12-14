@@ -1,5 +1,6 @@
 [Unit]
 Description=Velda Sync Configuration Agent
+Documentation=https://github.com/phucle996/velda-edge
 After=network-online.target velda-edge.service
 Wants=network-online.target
 
@@ -11,12 +12,17 @@ EnvironmentFile=/etc/velda/velda-sync.env
 ExecStart=/usr/local/bin/velda-sync
 Restart=on-failure
 RestartSec=3s
+TimeoutStopSec=15s
 LimitNOFILE=65536
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+WorkingDirectory=/var/lib/velda
 ReadWritePaths=/run/velda /var/lib/velda
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target velda.target

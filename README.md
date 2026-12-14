@@ -131,18 +131,28 @@ VELDA_STORAGE_DIR=./storage cargo run --release -p velda-edge
 
 Ready-made declarative configs (`listeners`, `routes`, `upstreams`, `plugins`, `tls`, `manifest`) live in [`example/`](example/README.md).
 
-### Run the Full Stack
+### Run the Full Stack (Docker Compose)
 
 ```bash
-docker compose up -d        # production-like stack
-docker compose -f docker-compose.dev.yml up -d   # development stack
+cp deploy/docker/.env.example .env   # set VELDA_CP_ADMIN_PASSWORD
+docker compose up -d --build         # single-node SQLite stack
+# PostgreSQL HA stack:
+docker compose -f docker-compose.yml -f deploy/docker/docker-compose.ha.yml up -d --build
 ```
 
-Default endpoints: Console `http://localhost:5173`, Control Plane API `http://localhost:8080`, Edge ingress `:80` / `:443`.
+Default endpoints: Control Plane & Console `http://127.0.0.1:8080`, Sync `http://127.0.0.1:8443`, Edge ingress `:8081` / `:8444`.
 
-### Install as systemd Services
+### Install as systemd Services (Bare Metal / VM)
 
-`build-systemd.sh` and `install-systemd.sh` install `velda-edge`, `velda-sync` and `velda-control-plane` units from [`systemd/`](systemd/). CPU-targeted release editions are described in [Editions & Releases](docs/EDITIONS_AND_RELEASES.md).
+Use the unified lifecycle tool [`deploy/velda-ctl.sh`](deploy/velda-ctl.sh) with hardened units in [`deploy/systemd/`](deploy/systemd/):
+
+```bash
+./deploy/velda-ctl.sh build
+sudo ./deploy/velda-ctl.sh install --role all
+sudo ./deploy/velda-ctl.sh backup --out /var/backups/velda --encrypt
+```
+
+See the complete single-node, multi-node HA, 3-tier keygen, and backup/restore guide in **[Self-Hosting & Operations](docs/SELF_HOSTING.md)** (and CPU-targeted builds in [Editions & Releases](docs/EDITIONS_AND_RELEASES.md)).
 
 ---
 

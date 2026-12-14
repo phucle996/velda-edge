@@ -1,6 +1,7 @@
 [Unit]
 Description=Velda Edge Control Plane
-After=network-online.target
+Documentation=https://github.com/phucle996/velda-edge
+After=network-online.target postgresql.service
 Wants=network-online.target
 
 [Service]
@@ -8,17 +9,23 @@ Type=simple
 User=velda
 Group=velda
 EnvironmentFile=/etc/velda/velda-cp.env
+Environment=VELDA_CONTAINER_BIN=/usr/local/bin/velda-container
 ExecStart=/usr/local/bin/velda-cp
 Restart=on-failure
 RestartSec=3s
+TimeoutStopSec=15s
 LimitNOFILE=65536
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
 StateDirectory=velda-cp
 StateDirectoryMode=0750
+WorkingDirectory=/var/lib/velda-cp
 ReadWritePaths=/var/lib/velda-cp
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target velda.target
