@@ -801,3 +801,89 @@ const fn compute_node_batch(limit_i64: i64, global_rem: i64) -> (i64, bool) {
         (batch, false)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::{AiKeySpec, AiKeyTable, TokenLimit, sha256_token};
+    use crate::error::OpenAiErrorKind;
+
+    #[test]
+    fn quota_micro_slicing_and_fail_closed() {
+        let table = AiKeyTable::build(&[AiKeySpec {
+            id: "k1".into(),
+            key_hash: sha256_token(b"vda_1"),
+            enabled: true,
+            expires_at_unix: 0,
+            allow_all_models: true,
+            allowed_models: vec![],
+            tokens_5h_limit: 1_000,
+            tokens_7d_limit: 0,
+            max_inflight: 1,
+        }]);
+        let ledger = AiQuotaLedger::from_entries(table.entries(), 4);
+        let now = 36_000u64;
+        let b5 = bucket_for(now, WindowKind::FiveHour);
+
+        assert_eq!(
+            ledger.check_quota(0, 0, now),
+            Err(OpenAiErrorKind::QuotaStoreUnavailable)
+        );
+
+        let mut batch = Vec::new();
+        ledger.collect_sync_batch(now, true, &mut batch);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].delta, 0);
+
+        ledger.apply_sync_result(batch[0], 0);
+        let sum_cores: i64 = (0..4)
+            .map(|c| {
+                ledger
+                    .core_slot(c, 0, WindowKind::FiveHour)
+                    .unwrap()
+                    .micro_remaining()
+            })
+            .sum();
+        assert_eq!(
+            sum_cores + ledger.state(0).unwrap().win_5h.batch_remaining(),
+            1_000
+        );
+
+        assert_eq!(ledger.check_quota(0, 0, now), Ok(()));
+        let c = ledger.charge_tokens(0, 0, 990, now);
+        assert!(c.overdraft_exceeded);
+
+        ledger.collect_sync_batch(now, false, &mut batch);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].delta, 990);
+        ledger.apply_sync_result(batch[0], 990);
+
+        assert_eq!(ledger.check_quota(2, 0, now), Ok(()));
+        ledger.charge_tokens(2, 0, 20, now);
+        assert_eq!(
+            ledger.check_quota(2, 0, now),
+            Err(OpenAiErrorKind::QuotaExceeded5h)
+        );
+
+        ledger.collect_sync_batch(now, false, &mut batch);
+        assert_eq!(batch[0].delta, 20);
+        ledger.mark_sync_failure(&batch);
+        assert_eq!(
+            ledger.check_quota(2, 0, now),
+            Err(OpenAiErrorKind::QuotaStoreUnavailable)
+        );
+
+        ledger.collect_sync_batch(now, false, &mut batch);
+        assert_eq!(
+            batch[0],
+            SyncBatchItem {
+                key_idx: 0,
+                kind: WindowKind::FiveHour,
+                bucket_id: b5,
+                delta: 20,
+                set_expire: false,
+            }
+        );
+        assert_eq!(TokenLimit::from_raw(1_000).overdraft_cap(), 50);
+    }
+}

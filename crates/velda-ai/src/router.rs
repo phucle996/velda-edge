@@ -280,3 +280,53 @@ impl AiModelTable {
         &self.mappings
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::OpenAiErrorKind;
+
+    #[test]
+    fn router_exact_mapping_and_kv_affinity() {
+        let pool = LlmUpstreamPool::build(&LlmUpstreamSpec {
+            id: "gpu-a".into(),
+            endpoints: vec![
+                LlmEndpointSpec {
+                    addr: "10.0.0.1:8000".parse().unwrap(),
+                    weight: 1,
+                },
+                LlmEndpointSpec {
+                    addr: "10.0.0.2:8000".parse().unwrap(),
+                    weight: 1,
+                },
+            ],
+            kv_cache_affinity: true,
+            max_inflight_per_endpoint: 1,
+            ttft_timeout_ms: 5_000,
+        });
+        let models = AiModelTable::build(
+            &[ModelMappingSpec {
+                model: "llama-3.3-70b".into(),
+                upstream_idx: 0,
+            }],
+            1,
+        );
+
+        assert_eq!(models.resolve_model(b"llama-3.3-70b"), Ok(0));
+        assert_eq!(
+            models.resolve_model(b"gpt-4o"),
+            Err(OpenAiErrorKind::ModelNotFound)
+        );
+
+        let ep1 = pool.select_endpoint(0xdead_beef).unwrap();
+        let ep2 = pool.select_endpoint(0xdead_beef).unwrap();
+        assert_ne!(ep1, ep2);
+        assert_eq!(
+            pool.select_endpoint(0xdead_beef),
+            Err(OpenAiErrorKind::ModelUnavailable)
+        );
+
+        pool.release_endpoint(ep1);
+        assert_eq!(pool.select_endpoint(0xdead_beef), Ok(ep1));
+    }
+}

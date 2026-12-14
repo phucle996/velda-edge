@@ -630,3 +630,88 @@ impl SseUsageScanner {
         self.usage
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::OpenAiErrorKind;
+
+    #[test]
+    fn scan_request_and_inject_usage() {
+        assert_eq!(
+            match_openai_path(b"POST", b"/v1/chat/completions?foo=1"),
+            Ok(AiEndpointKind::ChatCompletions)
+        );
+        assert_eq!(
+            match_openai_path(b"GET", b"/v1/chat/completions"),
+            Err(OpenAiErrorKind::MethodNotAllowed)
+        );
+        assert_eq!(
+            match_openai_path(b"GET", b"/v1/models"),
+            Ok(AiEndpointKind::ListModels)
+        );
+
+        let body = br#"{"messages":[{"role":"user","content":"\"stream\":true,\"model\":\"spoof\""}],"model":"llama-3.3-70b","stream":false}"#;
+        let scan = scan_openai_request(body).unwrap();
+        assert_eq!(scan.model, b"llama-3.3-70b");
+        assert_eq!(scan.stream, Some(false));
+        assert!(!scan.has_include_usage);
+
+        let body2 =
+            br#"{"model":"qwen-72b","stream":true,"stream_options":{"include_usage":false}}"#;
+        let scan2 = scan_openai_request(body2).unwrap();
+        assert_eq!(scan2.stream, Some(true));
+        assert!(!scan2.has_include_usage);
+        let mut out = Vec::new();
+        assert!(ensure_include_usage(body2, &scan2, &mut out));
+        assert_eq!(
+            out,
+            br#"{"model":"qwen-72b","stream":true,"stream_options":{"include_usage":true}}"#
+        );
+
+        let body3 = br#"{"model":"qwen-72b","stream":true}"#;
+        let scan3 = scan_openai_request(body3).unwrap();
+        assert!(ensure_include_usage(body3, &scan3, &mut out));
+        assert_eq!(
+            out,
+            br#"{"model":"qwen-72b","stream":true,"stream_options":{"include_usage":true}}"#
+        );
+
+        let turn1 = br#"{"model":"smollm2:135m","stream":true,"messages":[{"role":"system","content":"shared sys"},{"role":"user","content":"q1"}]}"#;
+        let turn2 = br#"{"model":"smollm2:135m","stream":true,"messages":[{"role":"system","content":"shared sys"},{"role":"user","content":"different q2"}]}"#;
+        assert_eq!(
+            scan_openai_request(turn1).unwrap().prefix_hash,
+            scan_openai_request(turn2).unwrap().prefix_hash
+        );
+    }
+
+    #[test]
+    fn scan_sse_usage() {
+        let mut s = SseUsageScanner::new();
+        s.feed(b"data: {\"id\":\"1\",\"usage\":null}\n\ndata: {\"id\":\"2\",\"usa");
+        s.feed(b"ge\":{\"prompt_tokens\":120,\"prompt_tokens_details\":{\"cached_tokens\":64},\"completion_tokens\":45,\"total_tokens\":165}}\n\ndata: [DONE]\n\n");
+        assert_eq!(
+            s.finish(),
+            Some(TokenUsage {
+                input_tokens: 120,
+                output_tokens: 45,
+                total_tokens: 165,
+            })
+        );
+
+        let resp_api = br#"{"usage":{"input_tokens":30,"output_tokens":12}}"#;
+        assert_eq!(
+            scan_usage(resp_api),
+            Some(TokenUsage {
+                input_tokens: 30,
+                output_tokens: 12,
+                total_tokens: 42,
+            })
+        );
+        assert_eq!(scan_usage(br#"{"choices":[{"text":"hi"}]}"#), None);
+        assert_eq!(
+            scan_usage(br#"{"choices":[{"delta":{"content":"{\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}"}}]}"#),
+            None
+        );
+    }
+}

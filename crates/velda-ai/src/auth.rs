@@ -295,3 +295,51 @@ impl AiKeyTable {
             .is_ok()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::OpenAiErrorKind;
+
+    #[test]
+    fn auth_allowlist_fail_closed() {
+        let raw_a = b"vda_live_alpha";
+        let raw_b = b"vda_live_full";
+        let table = AiKeyTable::build(&[
+            AiKeySpec {
+                id: "k-empty".into(),
+                key_hash: sha256_token(raw_a),
+                enabled: true,
+                expires_at_unix: 0,
+                allow_all_models: false,
+                allowed_models: vec![],
+                tokens_5h_limit: 0,
+                tokens_7d_limit: 1000,
+                max_inflight: 2,
+            },
+            AiKeySpec {
+                id: "k-full".into(),
+                key_hash: sha256_token(raw_b),
+                enabled: true,
+                expires_at_unix: 5000,
+                allow_all_models: true,
+                allowed_models: vec![],
+                tokens_5h_limit: 100_000,
+                tokens_7d_limit: 0,
+                max_inflight: 0,
+            },
+        ]);
+
+        assert_eq!(extract_bearer(b"Bearer vda_live_alpha"), Some(&raw_a[..]));
+        let idx_a = table.authenticate(raw_a, 1000).unwrap();
+        assert!(!table.is_model_allowed(idx_a, b"gpt-4o"));
+        assert!(table.entry(idx_a).unwrap().tokens_5h_limit.is_unlimited());
+
+        let idx_b = table.authenticate(raw_b, 1000).unwrap();
+        assert!(table.is_model_allowed(idx_b, b"any-model"));
+        assert_eq!(
+            table.authenticate(raw_b, 5000),
+            Err(OpenAiErrorKind::KeyExpired)
+        );
+    }
+}
