@@ -523,13 +523,15 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 	}
 
 	out := syncbranch.WorkingDraft{
-		Listeners:  make([]listener.Listener, 0, len(lsns)),
-		Upstreams:  make([]upstream.Upstream, 0, len(ups)),
-		Containers: make([]container.Container, 0, len(ctrs)),
-		TLS:        make([]tlspkg.Profile, 0, len(tlsMap)),
-		ETPs:       make([]etp.ETP, 0, len(etpMap)),
-		Plugins:    make([]plugin.Plugin, 0, len(plgMap)),
-		Routes:     make([]route.Route, 0, len(rtMap)),
+		Listeners:    make([]listener.Listener, 0, len(lsns)),
+		Upstreams:    make([]upstream.Upstream, 0, len(ups)),
+		Containers:   make([]container.Container, 0, len(ctrs)),
+		LlmUpstreams: base.LlmUpstreams,
+		AiKeys:       base.AiKeys,
+		TLS:          make([]tlspkg.Profile, 0, len(tlsMap)),
+		ETPs:         make([]etp.ETP, 0, len(etpMap)),
+		Plugins:      make([]plugin.Plugin, 0, len(plgMap)),
+		Routes:       make([]route.Route, 0, len(rtMap)),
 	}
 	for _, id := range sortedKeys(lsns) {
 		out.Listeners = append(out.Listeners, lsns[id])
