@@ -1,5 +1,5 @@
-use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
@@ -13,13 +13,17 @@ struct PoolSlotAllocator {
     next_slot: u16,
     next_gen: u64,
     free: Vec<u16>,
+    live_gen: Vec<u64>,
 }
 
 static POOL_SLOT_ALLOC: Mutex<PoolSlotAllocator> = Mutex::new(PoolSlotAllocator {
     next_slot: 0,
     next_gen: 1,
     free: Vec::new(),
+    live_gen: Vec::new(),
 });
+
+static POOL_RETIRE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 fn alloc_pool_slot() -> Result<(u16, u64), ContainerError> {
     let mut guard = POOL_SLOT_ALLOC.lock().unwrap_or_else(|e| e.into_inner());
@@ -34,12 +38,24 @@ fn alloc_pool_slot() -> Result<(u16, u64), ContainerError> {
     };
     let generation = guard.next_gen;
     guard.next_gen = generation.wrapping_add(1).max(1);
+    let idx = slot as usize;
+    if idx >= guard.live_gen.len() {
+        guard.live_gen.resize(idx + 1, 0);
+    }
+    guard.live_gen[idx] = generation;
     Ok((slot, generation))
 }
 
 fn free_pool_slot(slot: u16) {
-    let mut guard = POOL_SLOT_ALLOC.lock().unwrap_or_else(|e| e.into_inner());
-    guard.free.push(slot);
+    {
+        let mut guard = POOL_SLOT_ALLOC.lock().unwrap_or_else(|e| e.into_inner());
+        let idx = slot as usize;
+        if idx < guard.live_gen.len() {
+            guard.live_gen[idx] = 0;
+        }
+        guard.free.push(slot);
+    }
+    POOL_RETIRE_EPOCH.fetch_add(1, Ordering::Release);
 }
 
 struct PooledInstance {
@@ -67,6 +83,44 @@ impl HotSlot {
 
 thread_local! {
     static HOT_SLOTS: RefCell<Vec<Option<HotSlot>>> = const { RefCell::new(Vec::new()) };
+    static LOCAL_RETIRE_EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+#[inline(always)]
+fn maybe_sweep_retired_hot_slots() {
+    let epoch = POOL_RETIRE_EPOCH.load(Ordering::Relaxed);
+    LOCAL_RETIRE_EPOCH.with(|cell| {
+        if cell.get() != epoch {
+            sweep_retired_hot_slots_cold();
+            cell.set(epoch);
+        }
+    });
+}
+
+#[cold]
+#[inline(never)]
+fn sweep_retired_hot_slots_cold() {
+    let mut dead: Vec<HotSlot> = Vec::new();
+    HOT_SLOTS.with(|cell| {
+        let mut slots = cell.borrow_mut();
+        if slots.is_empty() {
+            return;
+        }
+        let guard = POOL_SLOT_ALLOC.lock().unwrap_or_else(|e| e.into_inner());
+        for (idx, entry) in slots.iter_mut().enumerate() {
+            let Some(slot) = entry.as_ref() else {
+                continue;
+            };
+            let live = guard.live_gen.get(idx).copied().unwrap_or(0);
+            if slot.generation != live
+                && !slot.in_use.load(Ordering::Acquire)
+                && let Some(removed) = entry.take()
+            {
+                dead.push(removed);
+            }
+        }
+    });
+    drop(dead);
 }
 
 struct L3LaneInner {
@@ -220,6 +274,7 @@ impl ContainerPool {
         instantiate: impl FnOnce() -> Result<ContainerInstance, ContainerError>,
         f: impl FnOnce(&mut ContainerInstance) -> (R, bool),
     ) -> Result<R, ContainerError> {
+        maybe_sweep_retired_hot_slots();
         let idx = self.shared.pool_id as usize;
         let generation = self.shared.generation;
         let mut instance = HOT_SLOTS.with(|cell| {
@@ -278,6 +333,7 @@ impl ContainerPool {
         &self,
         instantiate: impl FnOnce() -> Result<ContainerInstance, ContainerError>,
     ) -> Result<ContainerLease, PoolAcquireError> {
+        maybe_sweep_retired_hot_slots();
         let idx = self.shared.pool_id as usize;
         let generation = self.shared.generation;
         let lane_idx = self.current_lane_idx();
@@ -388,6 +444,7 @@ impl ContainerPool {
         let idx = self.shared.pool_id as usize;
         let generation = self.shared.generation;
         let mut evicted: Vec<ContainerInstance> = Vec::new();
+        maybe_sweep_retired_hot_slots();
 
         HOT_SLOTS.with(|cell| {
             let mut slots = cell.borrow_mut();

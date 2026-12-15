@@ -132,7 +132,7 @@ pub fn load_initial_runtime(
         &keyring,
     )?);
     let ai_runtime = Arc::new(crate::runtime::ai::AiGatewayRuntime::build(
-        &listeners, &ai, &etp_table, &keyring,
+        &listeners, &ai, &etp_table, &keyring, None,
     )?);
 
     let runtime_config = RuntimeConfig {
@@ -426,6 +426,7 @@ pub async fn apply_reload(
                     &config.ai,
                     &etp_table,
                     &keyring_stage3,
+                    Some(&cur_stage3.ai),
                 )?)
             } else {
                 cur_stage3.ai.clone()

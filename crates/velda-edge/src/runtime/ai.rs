@@ -26,12 +26,37 @@ const QUOTA_RECONCILE_MS: u64 = 1_000;
 const QUOTA_FULL_RECONCILE_EVERY: u32 = 10;
 const LLM_HEALTH_PROBE_SECS: u64 = 2;
 
+#[derive(Clone, PartialEq, Eq)]
+struct AiCacheReuseKey {
+    l1_max_bytes: usize,
+    ttl_secs: u64,
+    semantic_enabled: bool,
+    similarity_threshold_bits: u32,
+    max_l2_candidates: usize,
+    charge_quota_on_hit: bool,
+    embedding_upstream_id: Box<str>,
+    embedding_model: Box<str>,
+}
+
 pub struct AiCacheRuntime {
-    pub cache: AiPromptCache,
+    pub cache: Arc<AiPromptCache>,
     pub embedding_upstream: Option<Arc<AiUpstream>>,
     pub embedding_model: Box<str>,
     pub store: Option<Arc<AiCacheStore>>,
     pub write_queue: Option<Arc<AiCacheWriteQueue>>,
+    reuse_key: AiCacheReuseKey,
+}
+
+fn keys_preserve_tenant_indices(prev: &AiKeyTable, next: &AiKeyTable) -> bool {
+    let prev_entries = prev.entries();
+    let next_entries = next.entries();
+    if next_entries.len() < prev_entries.len() {
+        return false;
+    }
+    prev_entries
+        .iter()
+        .zip(next_entries.iter())
+        .all(|(a, b)| a.id == b.id)
 }
 
 #[repr(C, align(64))]
@@ -236,6 +261,7 @@ impl AiGatewayRuntime {
         ai_cfg: &AiGatewaySyncConfig,
         etp_registry: &EtpRegistry,
         keyring: &velda_seal::SealKeyring,
+        prev: Option<&Self>,
     ) -> Result<Self, EdgeError> {
         let mut key_specs = Vec::with_capacity(ai_cfg.ai_keys.len());
         for k in &ai_cfg.ai_keys {
@@ -257,6 +283,7 @@ impl AiGatewayRuntime {
             });
         }
         let keys = Arc::new(AiKeyTable::build(&key_specs));
+        let prev_cache_eligible = prev.filter(|p| keys_preserve_tenant_indices(&p.keys, &keys));
         let num_lanes = velda_core::hardware::global_hardware_topology()
             .available_cores
             .max(1);
@@ -442,20 +469,46 @@ impl AiGatewayRuntime {
                     q
                 });
 
+                let reuse_key = AiCacheReuseKey {
+                    l1_max_bytes: c.l1_max_bytes,
+                    ttl_secs: c.ttl_secs,
+                    semantic_enabled: c.semantic_enabled,
+                    similarity_threshold_bits: c.similarity_threshold.to_bits(),
+                    max_l2_candidates: c.max_l2_candidates,
+                    charge_quota_on_hit: c.charge_quota_on_hit,
+                    embedding_upstream_id: c
+                        .embedding_upstream_id
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                        .into_boxed_str(),
+                    embedding_model: embedding_model.clone(),
+                };
+                let prompt_cache = prev_cache_eligible
+                    .and_then(|p| p.listeners.get(&l.listener_id()))
+                    .and_then(|pl| pl.cache.as_ref())
+                    .filter(|pc| pc.reuse_key == reuse_key)
+                    .map(|pc| Arc::clone(&pc.cache))
+                    .unwrap_or_else(|| {
+                        Arc::new(AiPromptCache::new(&AiCacheSpec {
+                            enabled: true,
+                            l1_max_bytes: c.l1_max_bytes,
+                            ttl_secs: c.ttl_secs,
+                            semantic_enabled: c.semantic_enabled,
+                            similarity_threshold: c.similarity_threshold,
+                            max_l2_candidates: c.max_l2_candidates,
+                            charge_quota_on_hit: c.charge_quota_on_hit,
+                        }))
+                    });
+
                 Some(Arc::new(AiCacheRuntime {
-                    cache: AiPromptCache::new(&AiCacheSpec {
-                        enabled: true,
-                        l1_max_bytes: c.l1_max_bytes,
-                        ttl_secs: c.ttl_secs,
-                        semantic_enabled: c.semantic_enabled,
-                        similarity_threshold: c.similarity_threshold,
-                        max_l2_candidates: c.max_l2_candidates,
-                        charge_quota_on_hit: c.charge_quota_on_hit,
-                    }),
+                    cache: prompt_cache,
                     embedding_upstream,
                     embedding_model,
                     store,
                     write_queue,
+                    reuse_key,
                 }))
             } else {
                 None
