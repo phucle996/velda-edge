@@ -105,6 +105,7 @@ pub fn build_router(
 
             let protocol_str = match route.match_rule.protocol.as_deref() {
                 Some("grpc") => "grpc",
+                Some("grpc_h3") => "grpc_h3",
                 Some("http1") => "http1",
                 Some("http2") => "http2",
                 Some("http3") => "http3",
@@ -123,7 +124,8 @@ pub fn build_router(
                         "http" => "http",
                         "http1" => "http1",
                         "http2" => "http2",
-                        "grpc" | "grpc_h3" => "grpc",
+                        "grpc" => "grpc",
+                        "grpc_h3" => "grpc_h3",
                         other => {
                             return Err(EdgeError::InvalidConfig {
                                 detail: format!(
@@ -142,7 +144,7 @@ pub fn build_router(
             };
 
             if !route.container.is_empty() {
-                if protocol_str == "grpc" {
+                if matches!(protocol_str, "grpc" | "grpc_h3") {
                     return Err(EdgeError::InvalidConfig {
                         detail: format!(
                             "Cross-protocol violation: gRPC route '{}' cannot target HTTP container '{}'",
@@ -152,8 +154,28 @@ pub fn build_router(
                 }
             } else if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
                 let route_family = velda_core::ProtocolFamily::parse(protocol_str);
-                let up_family = velda_core::ProtocolFamily::parse(&up.protocol.application);
-                if route_family != up_family {
+                let up_family = match (
+                    up.protocol.application.as_str(),
+                    up.protocol.transport.as_str(),
+                ) {
+                    ("grpc", "udp" | "quic") => Some(velda_core::ProtocolFamily::GrpcUdp),
+                    (app, _) => velda_core::ProtocolFamily::parse(app),
+                };
+                let compatible = route_family == up_family
+                    || matches!(
+                        (route_family, up_family),
+                        (
+                            Some(
+                                velda_core::ProtocolFamily::GrpcTcp
+                                    | velda_core::ProtocolFamily::GrpcUdp
+                            ),
+                            Some(
+                                velda_core::ProtocolFamily::GrpcTcp
+                                    | velda_core::ProtocolFamily::GrpcUdp
+                            ),
+                        )
+                    );
+                if !compatible {
                     return Err(EdgeError::InvalidConfig {
                         detail: format!(
                             "Cross-protocol violation: L7 {:?} route '{}' targets upstream '{}' with incompatible protocol family {:?}",
@@ -192,7 +214,7 @@ pub fn build_router(
                         .add_http1_route(http1_route)
                         .add_http2_route(http2_route);
                 }
-                "grpc" => {
+                "grpc" | "grpc_h3" => {
                     let raw_service = route
                         .match_rule
                         .path

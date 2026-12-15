@@ -35,17 +35,17 @@ impl AccessLevel {
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct SupportedProtocols: u8 {
-        const HTTP1   = 1 << 0;
-        const HTTP2   = 1 << 1;
-        const HTTP3   = 1 << 2;
-        const GRPC    = 1 << 3;
-        const RAW_TCP = 1 << 4;
-        const RAW_UDP = 1 << 5;
+        const HTTP1    = 1 << 0;
+        const HTTP2    = 1 << 1;
+        const HTTP3    = 1 << 2;
+        const GRPC_TCP = 1 << 3;
+        const GRPC_UDP = 1 << 4;
+        const RAW_TCP  = 1 << 5;
+        const RAW_UDP  = 1 << 6;
 
         const ALL_HTTP = Self::HTTP1.bits() | Self::HTTP2.bits() | Self::HTTP3.bits();
-
-        const ALL_L7   = Self::ALL_HTTP.bits() | Self::GRPC.bits();
-
+        const ALL_GRPC = Self::GRPC_TCP.bits() | Self::GRPC_UDP.bits();
+        const ALL_L7   = Self::ALL_HTTP.bits() | Self::ALL_GRPC.bits();
         const ALL_L4   = Self::RAW_TCP.bits() | Self::RAW_UDP.bits();
     }
 }
@@ -55,7 +55,8 @@ impl SupportedProtocols {
     pub fn supports_family(&self, family: ProtocolFamily) -> bool {
         match family {
             ProtocolFamily::Http => self.intersects(Self::ALL_HTTP),
-            ProtocolFamily::Grpc => self.contains(Self::GRPC),
+            ProtocolFamily::GrpcTcp => self.contains(Self::GRPC_TCP),
+            ProtocolFamily::GrpcUdp => self.contains(Self::GRPC_UDP),
             ProtocolFamily::Raw | ProtocolFamily::Etp => self.intersects(Self::ALL_L4),
             ProtocolFamily::Ai => false,
         }
@@ -126,11 +127,18 @@ mod tests {
     #[test]
     fn supported_protocols() {
         assert!(SupportedProtocols::ALL_HTTP.supports_family(ProtocolFamily::Http));
-        assert!(!SupportedProtocols::ALL_HTTP.supports_family(ProtocolFamily::Grpc));
-        assert!(SupportedProtocols::GRPC.supports_family(ProtocolFamily::Grpc));
-        assert!(!SupportedProtocols::GRPC.supports_family(ProtocolFamily::Http));
+        assert!(!SupportedProtocols::ALL_HTTP.supports_family(ProtocolFamily::GrpcTcp));
+        assert!(!SupportedProtocols::ALL_HTTP.supports_family(ProtocolFamily::GrpcUdp));
+        assert!(SupportedProtocols::GRPC_TCP.supports_family(ProtocolFamily::GrpcTcp));
+        assert!(!SupportedProtocols::GRPC_TCP.supports_family(ProtocolFamily::GrpcUdp));
+        assert!(SupportedProtocols::GRPC_UDP.supports_family(ProtocolFamily::GrpcUdp));
+        assert!(!SupportedProtocols::GRPC_UDP.supports_family(ProtocolFamily::GrpcTcp));
+        assert!(SupportedProtocols::ALL_GRPC.supports_family(ProtocolFamily::GrpcTcp));
+        assert!(SupportedProtocols::ALL_GRPC.supports_family(ProtocolFamily::GrpcUdp));
+        assert!(!SupportedProtocols::ALL_GRPC.supports_family(ProtocolFamily::Http));
         assert!(SupportedProtocols::ALL_L7.supports_family(ProtocolFamily::Http));
-        assert!(SupportedProtocols::ALL_L7.supports_family(ProtocolFamily::Grpc));
+        assert!(SupportedProtocols::ALL_L7.supports_family(ProtocolFamily::GrpcTcp));
+        assert!(SupportedProtocols::ALL_L7.supports_family(ProtocolFamily::GrpcUdp));
         assert!(!SupportedProtocols::ALL_L7.supports_family(ProtocolFamily::Raw));
         assert!(SupportedProtocols::ALL_L4.supports_family(ProtocolFamily::Raw));
     }

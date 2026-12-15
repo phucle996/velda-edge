@@ -162,7 +162,7 @@ impl PreUpstreamPlugin for HeaderMutationPlugin {
 
     #[inline(always)]
     fn supported_protocols(&self) -> SupportedProtocols {
-        SupportedProtocols::ALL_HTTP | SupportedProtocols::GRPC
+        SupportedProtocols::ALL_L7
     }
 }
 

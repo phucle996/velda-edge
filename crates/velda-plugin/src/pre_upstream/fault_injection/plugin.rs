@@ -357,7 +357,7 @@ impl PreUpstreamPlugin for FaultInjectionPlugin {
 
     #[inline(always)]
     fn supported_protocols(&self) -> SupportedProtocols {
-        SupportedProtocols::ALL_HTTP.union(SupportedProtocols::GRPC)
+        SupportedProtocols::ALL_L7
     }
 }
 

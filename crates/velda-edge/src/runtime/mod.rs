@@ -10,7 +10,7 @@ pub mod tls;
 
 pub use container::{ContainerTable, ContainerWorker, build_container_table};
 pub use lut::{build_runtime_luts, prepare_runtime_luts};
-pub use pipeline::{PipelineTable, TcpPipeline, TcpProtocol, UdpPipeline, UdpProtocol};
+pub use pipeline::{PipelineTable, TcpPipeline, UdpPipeline};
 pub use plugin::{PluginTable, build_plugin_table};
 pub use router::build_router;
 pub use tls::{compile_tls_client, compile_tls_server};

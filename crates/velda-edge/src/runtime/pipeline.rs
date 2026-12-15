@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use velda_core::{ProtocolFamily, StreamingMode};
+use velda_core::StreamingMode;
 use velda_grpc::config::GrpcConfig;
 use velda_http1::config::Http1Config;
 use velda_http2::config::Http2Config;
@@ -22,73 +22,6 @@ pub struct L4UdpConfig {
     pub max_sessions: usize,
     pub unassured_timeout: std::time::Duration,
     pub recv_buffer_size: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TcpProtocol {
-    Http1,
-    Http2,
-    HttpAuto,
-    Grpc,
-    Raw,
-    Etp,
-    Ai,
-}
-
-impl TcpProtocol {
-    #[inline]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Http1 => "http1",
-            Self::Http2 => "http2",
-            Self::HttpAuto => "http",
-            Self::Grpc => "grpc",
-            Self::Raw => "raw",
-            Self::Etp => "etp",
-            Self::Ai => "ai",
-        }
-    }
-
-    #[inline]
-    pub const fn family(&self) -> ProtocolFamily {
-        match self {
-            Self::Http1 | Self::Http2 | Self::HttpAuto => ProtocolFamily::Http,
-            Self::Grpc => ProtocolFamily::Grpc,
-            Self::Raw => ProtocolFamily::Raw,
-            Self::Etp => ProtocolFamily::Etp,
-            Self::Ai => ProtocolFamily::Ai,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UdpProtocol {
-    Http3,
-    Grpc,
-    Raw,
-    Ai,
-}
-
-impl UdpProtocol {
-    #[inline]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Http3 => "http3",
-            Self::Grpc => "grpc",
-            Self::Raw => "raw",
-            Self::Ai => "ai",
-        }
-    }
-
-    #[inline]
-    pub const fn family(&self) -> ProtocolFamily {
-        match self {
-            Self::Http3 => ProtocolFamily::Http,
-            Self::Grpc => ProtocolFamily::Grpc,
-            Self::Raw => ProtocolFamily::Raw,
-            Self::Ai => ProtocolFamily::Ai,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,39 +69,6 @@ pub enum TcpPipeline {
     },
 }
 
-impl TcpPipeline {
-    #[inline]
-    pub const fn protocol(&self) -> TcpProtocol {
-        match self {
-            Self::Http1 { .. } => TcpProtocol::Http1,
-            Self::Http2 { .. } => TcpProtocol::Http2,
-            Self::HttpAuto { .. } => TcpProtocol::HttpAuto,
-            Self::Grpc { .. } => TcpProtocol::Grpc,
-            Self::Raw { .. } => TcpProtocol::Raw,
-            Self::Etp { .. } => TcpProtocol::Etp,
-            Self::Ai { .. } => TcpProtocol::Ai,
-        }
-    }
-
-    #[inline]
-    pub const fn protocol_family(&self) -> ProtocolFamily {
-        self.protocol().family()
-    }
-
-    #[inline]
-    pub const fn tls_enabled(&self) -> bool {
-        match self {
-            Self::Http1 { tls_enabled, .. } => *tls_enabled,
-            Self::Http2 { tls_enabled, .. } => *tls_enabled,
-            Self::HttpAuto { tls_enabled, .. } => *tls_enabled,
-            Self::Grpc { tls_enabled, .. } => *tls_enabled,
-            Self::Raw { .. } => false,
-            Self::Etp { tls_enabled, .. } => *tls_enabled,
-            Self::Ai { tls_enabled, .. } => *tls_enabled,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UdpPipeline {
     Http3 {
@@ -190,33 +90,6 @@ pub enum UdpPipeline {
         tls_enabled: bool,
         max_body_bytes: usize,
     },
-}
-
-impl UdpPipeline {
-    #[inline]
-    pub const fn protocol(&self) -> UdpProtocol {
-        match self {
-            Self::Http3 { .. } => UdpProtocol::Http3,
-            Self::Grpc { .. } => UdpProtocol::Grpc,
-            Self::Raw { .. } => UdpProtocol::Raw,
-            Self::Ai { .. } => UdpProtocol::Ai,
-        }
-    }
-
-    #[inline]
-    pub const fn protocol_family(&self) -> ProtocolFamily {
-        self.protocol().family()
-    }
-
-    #[inline]
-    pub const fn tls_enabled(&self) -> bool {
-        match self {
-            Self::Http3 { tls_enabled, .. } => *tls_enabled,
-            Self::Grpc { tls_enabled, .. } => *tls_enabled,
-            Self::Raw { .. } => false,
-            Self::Ai { tls_enabled, .. } => *tls_enabled,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -676,55 +549,63 @@ mod tests {
         let table =
             PipelineTable::build_with_hardware(&listeners, 4, 8 * 1024 * 1024 * 1024).unwrap();
 
-        let h1 = table
-            .tcp_pipeline(velda_core::fnv1a_hash_32("h1-clear"))
-            .unwrap();
-        assert_eq!(h1.protocol(), TcpProtocol::Http1);
-        assert_eq!(h1.protocol_family(), ProtocolFamily::Http);
-        assert!(!h1.tls_enabled());
-
-        let h2 = table
-            .tcp_pipeline(velda_core::fnv1a_hash_32("h2-tls"))
-            .unwrap();
-        assert_eq!(h2.protocol(), TcpProtocol::Http2);
-        assert!(h2.tls_enabled());
-
-        let web_tls = table
-            .tcp_pipeline(velda_core::fnv1a_hash_32("web-tls"))
-            .unwrap();
-        assert_eq!(web_tls.protocol(), TcpProtocol::HttpAuto);
-        assert!(web_tls.tls_enabled());
-
-        let web_clear = table
-            .tcp_pipeline(velda_core::fnv1a_hash_32("web-clear"))
-            .unwrap();
-        assert_eq!(web_clear.protocol(), TcpProtocol::Http1);
-
-        let grpc = table
-            .tcp_pipeline(velda_core::fnv1a_hash_32("grpc-clear"))
-            .unwrap();
-        assert_eq!(grpc.protocol(), TcpProtocol::Grpc);
-        assert_eq!(grpc.protocol_family(), ProtocolFamily::Grpc);
-
-        let grpc_h3 = table
-            .udp_pipeline(velda_core::fnv1a_hash_32("grpc-quic"))
-            .unwrap();
-        assert_eq!(grpc_h3.protocol(), UdpProtocol::Grpc);
-
-        let h3 = table
-            .udp_pipeline(velda_core::fnv1a_hash_32("h3-udp"))
-            .unwrap();
-        assert_eq!(h3.protocol(), UdpProtocol::Http3);
-
-        let raw_tcp = table
-            .tcp_pipeline(velda_core::fnv1a_hash_32("raw-tcp"))
-            .unwrap();
-        assert_eq!(raw_tcp.protocol(), TcpProtocol::Raw);
-
-        let raw_udp = table
-            .udp_pipeline(velda_core::fnv1a_hash_32("raw-udp"))
-            .unwrap();
-        assert_eq!(raw_udp.protocol(), UdpProtocol::Raw);
+        assert!(matches!(
+            table.tcp_pipeline(velda_core::fnv1a_hash_32("h1-clear")),
+            Some(TcpPipeline::Http1 {
+                tls_enabled: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            table.tcp_pipeline(velda_core::fnv1a_hash_32("h2-tls")),
+            Some(TcpPipeline::Http2 {
+                tls_enabled: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            table.tcp_pipeline(velda_core::fnv1a_hash_32("web-tls")),
+            Some(TcpPipeline::HttpAuto {
+                tls_enabled: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            table.tcp_pipeline(velda_core::fnv1a_hash_32("web-clear")),
+            Some(TcpPipeline::Http1 {
+                tls_enabled: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            table.tcp_pipeline(velda_core::fnv1a_hash_32("grpc-clear")),
+            Some(TcpPipeline::Grpc {
+                tls_enabled: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            table.udp_pipeline(velda_core::fnv1a_hash_32("grpc-quic")),
+            Some(UdpPipeline::Grpc {
+                tls_enabled: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            table.udp_pipeline(velda_core::fnv1a_hash_32("h3-udp")),
+            Some(UdpPipeline::Http3 {
+                tls_enabled: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            table.tcp_pipeline(velda_core::fnv1a_hash_32("raw-tcp")),
+            Some(TcpPipeline::Raw { .. })
+        ));
+        assert!(matches!(
+            table.udp_pipeline(velda_core::fnv1a_hash_32("raw-udp")),
+            Some(UdpPipeline::Raw { .. })
+        ));
 
         assert!(PipelineTable::build(&[cfg("bad-proto", "ftp", false)]).is_err());
     }

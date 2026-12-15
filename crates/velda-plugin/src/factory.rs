@@ -660,13 +660,13 @@ mod tests {
             &[],
             &["cors".into()],
             &arena,
-            ProtocolFamily::Grpc,
+            ProtocolFamily::GrpcTcp,
             StreamingMode::DISABLED,
         );
         assert!(matches!(
             mismatch,
             Err(PluginError::ProtocolMismatch {
-                route_protocol: ProtocolFamily::Grpc,
+                route_protocol: ProtocolFamily::GrpcTcp,
                 ..
             })
         ));
