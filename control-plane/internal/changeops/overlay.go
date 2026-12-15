@@ -272,19 +272,18 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 		}
 		enabled := item.Enabled == nil || *item.Enabled
 		lsns[id] = listener.Listener{
-			ID:                  id,
-			Address:             item.Address,
-			TransportProtocol:   item.TransportProtocol,
-			ApplicationProtocol: item.ApplicationProtocol,
-			Streaming:           item.Streaming,
-			TLSEnabled:          item.TLSEnabled,
-			TelemetrySampling:   item.TelemetrySampling,
-			XDP:                 item.XDP,
-			ProtocolConfig:      item.ProtocolConfig,
-			Enabled:             enabled,
-			Version:             ver,
-			CreatedAt:           createdAt,
-			UpdatedAt:           now,
+			ID:                id,
+			Address:           item.Address,
+			Protocol:          item.Protocol,
+			Streaming:         item.Streaming,
+			TLSEnabled:        item.TLSEnabled,
+			TelemetrySampling: item.TelemetrySampling,
+			XDP:               item.XDP,
+			ProtocolConfig:    item.ProtocolConfig,
+			Enabled:           enabled,
+			Version:           ver,
+			CreatedAt:         createdAt,
+			UpdatedAt:         now,
 		}
 	}
 

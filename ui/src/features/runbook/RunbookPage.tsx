@@ -364,7 +364,7 @@ export function RunbookPage() {
             <div className="space-y-4">
               <div className="text-[12.5px] text-slate-600 dark:text-[#A6ADC8] leading-relaxed space-y-1.5">
                 <p>
-                  Every Listener binds a socket (<code>address</code> + <code>transport_protocol</code>) and locks in a single <code>application_protocol</code> (<code>http</code>, <code>grpc</code>, or <code>raw</code>). Because protocols are declared upfront, Velda routes traffic straight into a dedicated zero-branch pipeline and rejects cross-protocol mismatches at PR validation time.
+                  Every Listener binds a socket (<code>address</code>) and locks in a single <code>protocol</code> (<code>http</code>, <code>http3</code>, <code>grpc</code>, <code>grpc_h3</code>, <code>tcp</code>, <code>udp</code>, <code>etp</code>, <code>ai</code>, or <code>ai_h3</code>) which uniquely determines TCP vs UDP and its isolated pipeline. Because protocols are declared upfront, Velda routes traffic straight into a dedicated zero-branch pipeline and rejects cross-protocol mismatches at PR validation time.
                 </p>
                 <p>
                   <strong>Important invariant:</strong> A TCP HTTP listener negotiates both HTTP/1.1 and HTTP/2 (via ALPN or h2c), so <strong>both</strong> <code>protocol_config.http1</code> and <code>protocol_config.http2</code> must be declared in full with every numeric limit &gt; 0.

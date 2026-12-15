@@ -268,12 +268,11 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 			xdpArg = string(item.XDP)
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO listeners (id, address, transport_protocol, application_protocol, streaming_json, tls_enabled, telemetry_sampling_json, xdp_json, protocol_config_json, enabled, version, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,1,?)
+			INSERT INTO listeners (id, address, protocol, streaming_json, tls_enabled, telemetry_sampling_json, xdp_json, protocol_config_json, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,1,?)
 			ON CONFLICT(id) DO UPDATE SET
 				address = excluded.address,
-				transport_protocol = excluded.transport_protocol,
-				application_protocol = excluded.application_protocol,
+				protocol = excluded.protocol,
 				streaming_json = excluded.streaming_json,
 				tls_enabled = excluded.tls_enabled,
 				telemetry_sampling_json = excluded.telemetry_sampling_json,
@@ -282,7 +281,7 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 				enabled = excluded.enabled,
 				version = listeners.version + 1,
 				updated_at = excluded.updated_at
-		`, id, item.Address, item.TransportProtocol, item.ApplicationProtocol, string(streamBytes), item.TLSEnabled, tsArg, xdpArg, string(item.ProtocolConfig), enabled, now); err != nil {
+		`, id, item.Address, item.Protocol, string(streamBytes), item.TLSEnabled, tsArg, xdpArg, string(item.ProtocolConfig), enabled, now); err != nil {
 			return errx.Internal("upsert listener "+id, err)
 		}
 	}

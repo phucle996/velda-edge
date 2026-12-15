@@ -517,14 +517,16 @@ export function RouteSetupPage() {
                       onChange={(e) => handleListenerChange(e.target.value)}
                     >
                       <option value="">Select listener…</option>
-                      {listeners.map((l) => {
-                        const lp = resolveListenerProtocol(l) ?? 'http';
-                        return (
-                          <option key={l.id} value={l.id}>
-                            [{protocolLabel(lp)}] {l.id} ({l.address})
-                          </option>
-                        );
-                      })}
+                      {listeners
+                        .filter((l) => resolveListenerProtocol(l) !== null || l.id === form.listenerId)
+                        .map((l) => {
+                          const lp = resolveListenerProtocol(l) ?? 'http';
+                          return (
+                            <option key={l.id} value={l.id}>
+                              [{protocolLabel(lp)}] {l.id} ({l.address})
+                            </option>
+                          );
+                        })}
                     </Select>
                   </Field>
                   <Field label="Target Type" hint="upstream · container · etp" required>
@@ -1019,8 +1021,7 @@ export function RouteSetupPage() {
                 </div>
                 {selectedListener && (
                   <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5] mt-0.5">
-                    {selectedListener.address} · {selectedListener.transport_protocol}/
-                    {selectedListener.application_protocol}
+                    {selectedListener.address} · {selectedListener.protocol}
                   </div>
                 )}
               </div>

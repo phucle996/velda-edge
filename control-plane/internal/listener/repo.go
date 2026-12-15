@@ -26,7 +26,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 
 	args = append(args, limit, offset)
 	rows, err := r.store.Query(ctx, `
-		SELECT id, address, transport_protocol, application_protocol,
+		SELECT id, address, protocol,
 		       streaming_json, tls_enabled, telemetry_sampling_json, xdp_json, protocol_config_json,
 		       enabled, version, created_at, updated_at, COUNT(*) OVER() AS total_count
 		FROM listeners`+where+`
@@ -44,7 +44,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		var l Listener
 		var streamRaw, samplingRaw, xdpRaw, protoRaw json.RawMessage
 		if err := rows.Scan(
-			&l.ID, &l.Address, &l.TransportProtocol, &l.ApplicationProtocol,
+			&l.ID, &l.Address, &l.Protocol,
 			db.ScanJSON(&streamRaw), &l.TLSEnabled, db.ScanJSON(&samplingRaw), db.ScanJSON(&xdpRaw), db.ScanJSON(&protoRaw),
 			&l.Enabled, &l.Version, db.ScanTime(&l.CreatedAt), db.ScanTime(&l.UpdatedAt), &total,
 		); err != nil {

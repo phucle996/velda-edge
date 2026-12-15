@@ -18,15 +18,14 @@ func strPtr(s string) *string { return &s }
 func TestCompileAndStreamingPolicy(t *testing.T) {
 	draft := WorkingDraft{
 		Listeners: []listener.Listener{{
-			ID:                  "web-in",
-			Address:             "127.0.0.1:61080",
-			TransportProtocol:   "tcp",
-			ApplicationProtocol: "http",
-			Streaming:           []string{"server"},
-			TLSEnabled:          false,
-			TelemetrySampling:   json.RawMessage(`{"rate":1.0}`),
-			ProtocolConfig:      json.RawMessage(`{}`),
-			Enabled:             true,
+			ID:                "web-in",
+			Address:           "127.0.0.1:61080",
+			Protocol:          "http",
+			Streaming:         []string{"server"},
+			TLSEnabled:        false,
+			TelemetrySampling: json.RawMessage(`{"rate":1.0}`),
+			ProtocolConfig:    json.RawMessage(`{}`),
+			Enabled:           true,
 		}},
 		Upstreams: []upstream.Upstream{{
 			ID:                  "realtime",

@@ -24,15 +24,13 @@ import {
   Input,
   PageHeader,
   Panel,
-  Select,
   Table,
   sortRows,
   type SortState,
 } from '../../components/ui';
-import { listenerProtoLabel, listenerProtoTone } from './schema';
+import { isL4OrAiProtocol, listenerProtoLabel, listenerProtoTone } from './schema';
 
-type ProtoFilter = 'all' | 'http' | 'grpc' | 'raw' | 'etp' | 'ai' | 'disabled';
-type TransportFilter = 'all' | 'tcp' | 'udp';
+type ProtoFilter = 'all' | 'http' | 'grpc' | 'l4' | 'etp' | 'ai' | 'disabled';
 
 export function ListenersPage() {
   const { can } = useAuth();
@@ -43,7 +41,6 @@ export function ListenersPage() {
   const [items, setItems] = useState<Listener[]>([]);
   const [routes, setRoutes] = useState<Route[]>([]);
   const [protoFilter, setProtoFilter] = useState<ProtoFilter>('all');
-  const [transportFilter, setTransportFilter] = useState<TransportFilter>('all');
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Listener | null>(null);
@@ -80,12 +77,12 @@ export function ListenersPage() {
   }, [routes]);
 
   const counts = useMemo(() => {
-    const c = { total: items.length, http: 0, grpc: 0, raw: 0, etp: 0, ai: 0, disabled: 0 };
+    const c = { total: items.length, http: 0, grpc: 0, l4: 0, etp: 0, ai: 0, disabled: 0 };
     for (const l of items) {
-      if (l.application_protocol === 'grpc') c.grpc += 1;
-      else if (l.application_protocol === 'raw') c.raw += 1;
-      else if (l.application_protocol === 'etp') c.etp += 1;
-      else if (l.application_protocol === 'ai') c.ai += 1;
+      if (l.protocol === 'grpc' || l.protocol === 'grpc_h3') c.grpc += 1;
+      else if (l.protocol === 'tcp' || l.protocol === 'udp') c.l4 += 1;
+      else if (l.protocol === 'etp') c.etp += 1;
+      else if (l.protocol === 'ai' || l.protocol === 'ai_h3') c.ai += 1;
       else c.http += 1;
       if (!l.enabled) c.disabled += 1;
     }
@@ -111,36 +108,28 @@ export function ListenersPage() {
     const q = search.trim().toLowerCase();
     const filtered = items.filter((i) => {
       if (protoFilter === 'disabled' && i.enabled) return false;
-      if (
-        protoFilter !== 'all' &&
-        protoFilter !== 'disabled' &&
-        i.application_protocol !== protoFilter
-      ) {
-        return false;
-      }
-      if (transportFilter !== 'all' && i.transport_protocol !== transportFilter) return false;
+      if (protoFilter === 'http' && i.protocol !== 'http' && i.protocol !== 'http3') return false;
+      if (protoFilter === 'grpc' && i.protocol !== 'grpc' && i.protocol !== 'grpc_h3') return false;
+      if (protoFilter === 'l4' && i.protocol !== 'tcp' && i.protocol !== 'udp') return false;
+      if (protoFilter === 'etp' && i.protocol !== 'etp') return false;
+      if (protoFilter === 'ai' && i.protocol !== 'ai' && i.protocol !== 'ai_h3') return false;
       if (!q) return true;
       return (
         i.id.toLowerCase().includes(q) ||
         i.address.toLowerCase().includes(q) ||
-        i.application_protocol.toLowerCase().includes(q) ||
-        i.transport_protocol.toLowerCase().includes(q)
+        i.protocol.toLowerCase().includes(q)
       );
     });
 
     return sortRows(filtered, sort, {
       id: (i) => i.id,
       address: (i) => i.address,
-      pipeline: (i) =>
-        i.application_protocol === 'raw' || i.application_protocol === 'etp' || i.application_protocol === 'ai'
-          ? -1
-          : (i.telemetry_sampling?.rate ?? -1),
+      pipeline: (i) => (isL4OrAiProtocol(i.protocol) ? -1 : (i.telemetry_sampling?.rate ?? -1)),
       usage: (i) => routesByListener.get(i.id)?.length ?? 0,
     });
-  }, [items, protoFilter, transportFilter, search, sort, routesByListener]);
+  }, [items, protoFilter, search, sort, routesByListener]);
 
-  const hasActiveFilters =
-    protoFilter !== 'all' || transportFilter !== 'all' || search.trim().length > 0;
+  const hasActiveFilters = protoFilter !== 'all' || search.trim().length > 0;
 
   return (
     <div className="space-y-4">
@@ -164,7 +153,7 @@ export function ListenersPage() {
               { key: 'all', label: 'All', count: counts.total },
               { key: 'http', label: 'HTTP', count: counts.http },
               { key: 'grpc', label: 'gRPC', count: counts.grpc },
-              { key: 'raw', label: 'Raw', count: counts.raw },
+              { key: 'l4', label: 'TCP / UDP', count: counts.l4 },
               { key: 'etp', label: 'ETP', count: counts.etp },
               { key: 'ai', label: 'AI', count: counts.ai },
               ...(counts.disabled > 0
@@ -191,17 +180,6 @@ export function ListenersPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Select
-            className="w-36 text-xs"
-            value={transportFilter}
-            onChange={(e) => setTransportFilter(e.target.value as TransportFilter)}
-            aria-label="Filter by transport"
-          >
-            <option value="all">All transports</option>
-            <option value="tcp">TCP</option>
-            <option value="udp">UDP</option>
-          </Select>
-
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <Input
@@ -233,7 +211,6 @@ export function ListenersPage() {
                   size="sm"
                   onClick={() => {
                     setProtoFilter('all');
-                    setTransportFilter('all');
                     setSearch('');
                   }}
                 >
@@ -284,14 +261,8 @@ export function ListenersPage() {
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 mt-1 pl-4 whitespace-nowrap">
-                      <Badge
-                        tone={listenerProtoTone(item.transport_protocol, item.application_protocol)}
-                        className="text-[10px]"
-                      >
-                        {listenerProtoLabel(item.transport_protocol, item.application_protocol)}
-                      </Badge>
-                      <Badge tone="neutral" className="text-[10px] mono">
-                        {item.transport_protocol.toUpperCase()}
+                      <Badge tone={listenerProtoTone(item.protocol)} className="text-[10px]">
+                        {listenerProtoLabel(item.protocol)}
                       </Badge>
                       {item.xdp ? (
                         <Badge tone="purple" className="text-[10px] mono">
@@ -320,7 +291,7 @@ export function ListenersPage() {
                   </td>
 
                   <td className="py-2.5 px-3 align-middle whitespace-nowrap">
-                    {item.application_protocol === 'raw' || item.application_protocol === 'etp' ? (
+                    {item.protocol === 'tcp' || item.protocol === 'udp' || item.protocol === 'etp' ? (
                       <span className="text-xs text-slate-400 dark:text-[#7D8596] mono">
                         L4 direct tunnel
                       </span>

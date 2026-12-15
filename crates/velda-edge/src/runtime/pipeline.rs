@@ -245,9 +245,8 @@ impl PipelineTable {
 
             let is_tls = listener.tls.enabled;
             let streaming = listener.application.streaming;
-            let transport = listener.transport.protocol.to_ascii_lowercase();
 
-            if app == "ai" {
+            if app == "ai" || app == "ai_h3" {
                 let max_body_bytes = listener
                     .ai
                     .as_ref()
@@ -262,7 +261,7 @@ impl PipelineTable {
                         .unwrap_or(60_000)
                         .max(1_000),
                 );
-                if transport == "udp" {
+                if app == "ai_h3" {
                     udp.insert(
                         lid,
                         UdpPipeline::Ai {
@@ -287,8 +286,8 @@ impl PipelineTable {
                 continue;
             }
 
-            if app == "raw" || app == "etp" {
-                if app == "raw" && transport == "udp" {
+            if app == "tcp" || app == "udp" || app == "etp" {
+                if app == "udp" {
                     let max_sessions = velda_core::hardware::global_hardware_topology()
                         .worker_threads
                         .max(4)
@@ -336,43 +335,30 @@ impl PipelineTable {
                 continue;
             }
 
-            if transport == "udp" {
-                match app.as_str() {
-                    "http" | "http3" => {
-                        let config = resolve_http3_config(listener, cores, ram_bytes);
-                        let sampling = resolve_telemetry_sampling(listener)?;
-                        udp.insert(
-                            lid,
-                            UdpPipeline::Http3 {
-                                tls_enabled: is_tls,
-                                streaming,
-                                config,
-                                sampling,
-                            },
-                        );
-                    }
-                    "grpc" => {
-                        let config = resolve_grpc_config(listener, cores, ram_bytes);
-                        let sampling = resolve_telemetry_sampling(listener)?;
-                        udp.insert(
-                            lid,
-                            UdpPipeline::Grpc {
-                                tls_enabled: is_tls,
-                                streaming,
-                                config,
-                                sampling,
-                            },
-                        );
-                    }
-                    _ => {
-                        return Err(EdgeError::InvalidConfig {
-                            detail: format!(
-                                "listener '{}': unsupported UDP application protocol '{}'; must be 'http', 'http3', or 'grpc'",
-                                listener.id, app
-                            ),
-                        });
-                    }
-                }
+            if app == "http3" {
+                let config = resolve_http3_config(listener, cores, ram_bytes);
+                let sampling = resolve_telemetry_sampling(listener)?;
+                udp.insert(
+                    lid,
+                    UdpPipeline::Http3 {
+                        tls_enabled: is_tls,
+                        streaming,
+                        config,
+                        sampling,
+                    },
+                );
+            } else if app == "grpc_h3" {
+                let config = resolve_grpc_config(listener, cores, ram_bytes);
+                let sampling = resolve_telemetry_sampling(listener)?;
+                udp.insert(
+                    lid,
+                    UdpPipeline::Grpc {
+                        tls_enabled: is_tls,
+                        streaming,
+                        config,
+                        sampling,
+                    },
+                );
             } else {
                 match app.as_str() {
                     "http" => {
@@ -649,25 +635,14 @@ fn resolve_telemetry_sampling(listener: &ListenerConfig) -> Result<TelemetrySamp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_sync::domain::listener::{
-        ListenerApplicationConfig, ListenerTlsConfig, ListenerTransportConfig,
-    };
+    use velda_sync::domain::listener::{ListenerApplicationConfig, ListenerTlsConfig};
 
-    fn cfg(
-        id: &str,
-        transport: &str,
-        app: &str,
-        _version: Option<&str>,
-        tls: bool,
-    ) -> ListenerConfig {
+    fn cfg(id: &str, proto: &str, tls: bool) -> ListenerConfig {
         ListenerConfig {
             id: id.into(),
             address: "0.0.0.0:80".into(),
-            transport: ListenerTransportConfig {
-                protocol: transport.into(),
-            },
             application: ListenerApplicationConfig {
-                protocol: app.into(),
+                protocol: proto.into(),
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: ListenerTlsConfig { enabled: tls },
@@ -677,7 +652,7 @@ mod tests {
             http3: None,
             raw: None,
             ai: None,
-            telemetry_sampling: (app != "raw").then_some(
+            telemetry_sampling: (!matches!(proto, "tcp" | "udp" | "etp")).then_some(
                 velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
             xdp: None,
@@ -687,15 +662,15 @@ mod tests {
     #[test]
     fn build_pipeline_table() {
         let listeners = vec![
-            cfg("h1-clear", "tcp", "http1", None, false),
-            cfg("h2-tls", "tcp", "http2", None, true),
-            cfg("web-tls", "tcp", "http", None, true),
-            cfg("web-clear", "tcp", "http", None, false),
-            cfg("web-udp", "udp", "http", None, true),
-            cfg("grpc-clear", "tcp", "grpc", None, false),
-            cfg("h3-udp", "udp", "http3", None, false),
-            cfg("raw-tcp", "tcp", "raw", None, false),
-            cfg("raw-udp", "udp", "raw", None, false),
+            cfg("h1-clear", "http1", false),
+            cfg("h2-tls", "http2", true),
+            cfg("web-tls", "http", true),
+            cfg("web-clear", "http", false),
+            cfg("grpc-clear", "grpc", false),
+            cfg("grpc-quic", "grpc_h3", true),
+            cfg("h3-udp", "http3", true),
+            cfg("raw-tcp", "tcp", false),
+            cfg("raw-udp", "udp", false),
         ];
 
         let table =
@@ -725,16 +700,16 @@ mod tests {
             .unwrap();
         assert_eq!(web_clear.protocol(), TcpProtocol::Http1);
 
-        let web_udp = table
-            .udp_pipeline(velda_core::fnv1a_hash_32("web-udp"))
-            .unwrap();
-        assert_eq!(web_udp.protocol(), UdpProtocol::Http3);
-
         let grpc = table
             .tcp_pipeline(velda_core::fnv1a_hash_32("grpc-clear"))
             .unwrap();
         assert_eq!(grpc.protocol(), TcpProtocol::Grpc);
         assert_eq!(grpc.protocol_family(), ProtocolFamily::Grpc);
+
+        let grpc_h3 = table
+            .udp_pipeline(velda_core::fnv1a_hash_32("grpc-quic"))
+            .unwrap();
+        assert_eq!(grpc_h3.protocol(), UdpProtocol::Grpc);
 
         let h3 = table
             .udp_pipeline(velda_core::fnv1a_hash_32("h3-udp"))
@@ -751,20 +726,20 @@ mod tests {
             .unwrap();
         assert_eq!(raw_udp.protocol(), UdpProtocol::Raw);
 
-        assert!(PipelineTable::build(&[cfg("bad-h3", "tcp", "http3", None, false)]).is_err());
+        assert!(PipelineTable::build(&[cfg("bad-proto", "ftp", false)]).is_err());
     }
 
     #[test]
     fn telemetry_sampling() {
         use velda_sync::domain::listener::ListenerTelemetrySamplingConfig;
 
-        let mut web = cfg("web-sampled", "tcp", "http", None, true);
+        let mut web = cfg("web-sampled", "http", true);
         web.telemetry_sampling = Some(ListenerTelemetrySamplingConfig { rate: 0.0 });
 
-        let mut grpc = cfg("grpc-sampled", "tcp", "grpc", None, false);
+        let mut grpc = cfg("grpc-sampled", "grpc", false);
         grpc.telemetry_sampling = Some(ListenerTelemetrySamplingConfig { rate: 0.25 });
 
-        let mut h1_full = cfg("web-full", "tcp", "http1", None, false);
+        let mut h1_full = cfg("web-full", "http1", false);
         h1_full.telemetry_sampling = Some(ListenerTelemetrySamplingConfig { rate: 1.0 });
 
         let table = PipelineTable::build(&[web, grpc, h1_full]).unwrap();
@@ -801,7 +776,7 @@ mod tests {
             other => panic!("Expected Http1, got {other:?}"),
         }
 
-        let mut missing = cfg("web-missing", "tcp", "http1", None, false);
+        let mut missing = cfg("web-missing", "http1", false);
         missing.telemetry_sampling = None;
         assert!(PipelineTable::build(&[missing]).is_err());
     }

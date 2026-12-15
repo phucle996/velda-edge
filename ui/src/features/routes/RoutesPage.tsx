@@ -35,6 +35,7 @@ import {
   sortRows,
   type SortState,
 } from '../../components/ui';
+import { listenerProtoLabel, listenerProtoTone } from '../listeners/schema';
 import {
   formatDurationMs,
   getAttachedPlugins,
@@ -637,8 +638,9 @@ export function RoutesPage() {
                       <span className="mono text-xs text-slate-500 dark:text-[#8E95A5]">
                         {listener.address}
                       </span>
-                      <Badge tone="neutral">{listener.transport_protocol.toUpperCase()}</Badge>
-                      <Badge tone="blue">{listener.application_protocol}</Badge>
+                      <Badge tone={listenerProtoTone(listener.protocol)}>
+                        {listenerProtoLabel(listener.protocol)}
+                      </Badge>
                       {listener.tls_enabled && <Badge tone="green">TLS</Badge>}
                     </>
                   )}

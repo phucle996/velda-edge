@@ -118,16 +118,13 @@ pub fn build_router(
                                 route.id, route.listener
                             ),
                         })?;
-                    match (
-                        listener.transport.protocol.to_ascii_lowercase().as_str(),
-                        listener.application.protocol.to_ascii_lowercase().as_str(),
-                    ) {
-                        ("udp", "http") | (_, "http3") => "http3",
-                        (_, "http") => "http",
-                        (_, "http1") => "http1",
-                        (_, "http2") => "http2",
-                        (_, "grpc") => "grpc",
-                        (_, other) => {
+                    match listener.application.protocol.to_ascii_lowercase().as_str() {
+                        "http3" => "http3",
+                        "http" => "http",
+                        "http1" => "http1",
+                        "http2" => "http2",
+                        "grpc" | "grpc_h3" => "grpc",
+                        other => {
                             return Err(EdgeError::InvalidConfig {
                                 detail: format!(
                                     "route '{}': listener '{}' has non-L7 protocol '{}'",
@@ -272,22 +269,19 @@ pub fn build_router(
 mod tests {
     use super::*;
     use velda_sync::domain::listener::{
-        ListenerApplicationConfig, ListenerConfig, ListenerTlsConfig, ListenerTransportConfig,
+        ListenerApplicationConfig, ListenerConfig, ListenerTlsConfig,
     };
     use velda_sync::domain::route::{RouteMatch, RouteTimeouts};
     use velda_sync::domain::upstream::{
         EndpointConfig, LoadBalancerConfig, UpstreamProtocolConfig, UpstreamTimeouts,
     };
 
-    fn test_listener(id: &str, transport: &str, app: &str, tls: bool) -> ListenerConfig {
+    fn test_listener(id: &str, proto: &str, tls: bool) -> ListenerConfig {
         ListenerConfig {
             id: id.into(),
             address: "127.0.0.1:8080".into(),
-            transport: ListenerTransportConfig {
-                protocol: transport.into(),
-            },
             application: ListenerApplicationConfig {
-                protocol: app.into(),
+                protocol: proto.into(),
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: ListenerTlsConfig { enabled: tls },
@@ -335,10 +329,10 @@ mod tests {
     #[test]
     fn build_router_routes() {
         let listeners = vec![
-            test_listener("postgres-in", "tcp", "raw", false),
-            test_listener("dns-in", "udp", "raw", false),
-            test_listener("http-in", "tcp", "http1", false),
-            test_listener("h3-in", "udp", "http", true),
+            test_listener("postgres-in", "tcp", false),
+            test_listener("dns-in", "udp", false),
+            test_listener("http-in", "http1", false),
+            test_listener("h3-in", "http3", true),
         ];
 
         let routes = vec![

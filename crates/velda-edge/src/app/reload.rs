@@ -88,15 +88,16 @@ pub fn load_initial_runtime(
 
     if let Some(tls) = tls_server.as_ref() {
         for listener in &listeners {
-            if listener.transport.protocol.eq_ignore_ascii_case("udp") {
-                if listener.application.protocol.eq_ignore_ascii_case("http3")
-                    || listener.application.protocol.eq_ignore_ascii_case("http")
-                    || listener.application.protocol.eq_ignore_ascii_case("ai")
-                {
-                    let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
-                } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
-                    let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);
-                }
+            if listener.application.protocol.eq_ignore_ascii_case("http3")
+                || listener.application.protocol.eq_ignore_ascii_case("ai_h3")
+            {
+                let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
+            } else if listener
+                .application
+                .protocol
+                .eq_ignore_ascii_case("grpc_h3")
+            {
+                let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);
             }
         }
     }
@@ -497,20 +498,21 @@ pub async fn apply_reload(
         let mut active_h3: Vec<&str> = Vec::new();
         let mut active_grpc_udp: Vec<&str> = Vec::new();
         for listener in &candidate_arc.config.listeners {
-            if listener.transport.protocol.eq_ignore_ascii_case("udp") {
-                if listener.application.protocol.eq_ignore_ascii_case("http3")
-                    || listener.application.protocol.eq_ignore_ascii_case("http")
-                    || listener.application.protocol.eq_ignore_ascii_case("ai")
-                {
-                    active_h3.push(listener.id.as_str());
-                    if let Some(tls) = candidate_arc.tls_server.as_ref() {
-                        let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
-                    }
-                } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
-                    active_grpc_udp.push(listener.id.as_str());
-                    if let Some(tls) = candidate_arc.tls_server.as_ref() {
-                        let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);
-                    }
+            if listener.application.protocol.eq_ignore_ascii_case("http3")
+                || listener.application.protocol.eq_ignore_ascii_case("ai_h3")
+            {
+                active_h3.push(listener.id.as_str());
+                if let Some(tls) = candidate_arc.tls_server.as_ref() {
+                    let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
+                }
+            } else if listener
+                .application
+                .protocol
+                .eq_ignore_ascii_case("grpc_h3")
+            {
+                active_grpc_udp.push(listener.id.as_str());
+                if let Some(tls) = candidate_arc.tls_server.as_ref() {
+                    let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);
                 }
             }
         }
@@ -540,8 +542,7 @@ mod tests {
     use crate::runtime::new_shared_runtime;
     use tempfile::tempdir;
     use velda_sync::domain::listener::{
-        ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
-        compile_listeners_to_binary,
+        ListenerApplicationConfig, ListenerConfig, compile_listeners_to_binary,
     };
 
     #[tokio::test]
@@ -555,9 +556,6 @@ mod tests {
         let listeners = vec![ListenerConfig {
             id: "http-reloaded".into(),
             address: "127.0.0.1:8080".into(),
-            transport: ListenerTransportConfig {
-                protocol: "tcp".into(),
-            },
             application: ListenerApplicationConfig {
                 protocol: "http1".into(),
                 streaming: velda_sync::StreamingMode::DISABLED,

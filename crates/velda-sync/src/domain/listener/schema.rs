@@ -2,18 +2,13 @@ use serde::{Deserialize, Serialize};
 
 pub use super::super::DomainHeader;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 4;
+pub const CURRENT_COMPILER_VERSION: u32 = 5;
 pub(super) const TAG_LISTENERS: [u8; 8] = *b"LISTENER";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListenersFile {
     pub schema_version: u32,
     pub listeners: Vec<ListenerConfig>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ListenerTransportConfig {
-    pub protocol: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,7 +272,6 @@ pub struct ListenerXdpConfig {
 pub struct ListenerConfig {
     pub id: String,
     pub address: String,
-    pub transport: ListenerTransportConfig,
     pub application: ListenerApplicationConfig,
     pub tls: ListenerTlsConfig,
     #[serde(default)]
@@ -302,6 +296,23 @@ impl ListenerConfig {
     #[inline]
     pub const fn listener_id(&self) -> u32 {
         velda_core::fnv1a_hash_32(self.id.as_str())
+    }
+
+    #[inline]
+    pub fn is_udp(&self) -> bool {
+        let p = self.application.protocol.as_str();
+        p.eq_ignore_ascii_case("http3")
+            || p.eq_ignore_ascii_case("grpc_h3")
+            || p.eq_ignore_ascii_case("udp")
+            || p.eq_ignore_ascii_case("ai_h3")
+    }
+
+    #[inline]
+    pub fn is_quic(&self) -> bool {
+        let p = self.application.protocol.as_str();
+        p.eq_ignore_ascii_case("http3")
+            || p.eq_ignore_ascii_case("grpc_h3")
+            || p.eq_ignore_ascii_case("ai_h3")
     }
 }
 

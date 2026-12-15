@@ -56,12 +56,23 @@ function positiveNum(raw: unknown, fallback: number): number {
 
 export function resolveListenerProtocol(listener?: Listener): RouteProtocol | null {
   if (!listener) return null;
-  if (listener.application_protocol === 'grpc') return 'grpc';
-  if (listener.application_protocol === 'etp') return 'etp';
-  if (listener.application_protocol === 'raw') {
-    return listener.transport_protocol === 'udp' ? 'udp' : 'tcp';
+  switch (listener.protocol) {
+    case 'http':
+    case 'http3':
+      return 'http';
+    case 'grpc':
+    case 'grpc_h3':
+      return 'grpc';
+    case 'tcp':
+      return 'tcp';
+    case 'udp':
+      return 'udp';
+    case 'etp':
+      return 'etp';
+    case 'ai':
+    case 'ai_h3':
+      return null;
   }
-  return 'http';
 }
 
 export function resolveRouteProtocol(route: Route, listener?: Listener): RouteProtocol {

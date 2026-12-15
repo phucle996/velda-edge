@@ -1,6 +1,18 @@
-import type { Listener } from '../../api/types';
+import type { Listener, ListenerProtocol } from '../../api/types';
 
-export type AppProto = Listener['application_protocol'];
+export type AppProto = ListenerProtocol;
+
+export function isUdpProtocol(proto: ListenerProtocol): boolean {
+  return proto === 'http3' || proto === 'grpc_h3' || proto === 'udp' || proto === 'ai_h3';
+}
+
+export function isQuicProtocol(proto: ListenerProtocol): boolean {
+  return proto === 'http3' || proto === 'grpc_h3' || proto === 'ai_h3';
+}
+
+export function isL4OrAiProtocol(proto: ListenerProtocol): boolean {
+  return proto === 'tcp' || proto === 'udp' || proto === 'etp' || proto === 'ai' || proto === 'ai_h3';
+}
 
 export interface AltSvcForm {
   enabled: boolean;
@@ -112,8 +124,7 @@ export interface XdpForm {
 export interface ListenerFormState {
   id: string;
   address: string;
-  transport: 'tcp' | 'udp';
-  appProto: AppProto;
+  protocol: ListenerProtocol;
   ingressMode: 'socket' | 'xdp';
   xdp: XdpForm;
   streamClient: boolean;
@@ -416,8 +427,7 @@ export function createDefaultListenerForm(): ListenerFormState {
   return {
     id: '',
     address: '0.0.0.0:8080',
-    transport: 'tcp',
-    appProto: 'http',
+    protocol: 'http',
     ingressMode: 'socket',
     xdp: { ...DEFAULT_XDP },
     streamClient: false,
@@ -442,7 +452,6 @@ export function createDefaultListenerForm(): ListenerFormState {
 export function hydrateListenerForm(item: Listener): ListenerFormState {
   const rate = item.telemetry_sampling?.rate;
   const pc = (item.protocol_config ?? {}) as Record<string, unknown>;
-  const appProto: AppProto = item.application_protocol;
   const rawXdp = item.xdp;
   const xdpForm: XdpForm = rawXdp
     ? {
@@ -458,8 +467,7 @@ export function hydrateListenerForm(item: Listener): ListenerFormState {
   return {
     id: item.id,
     address: item.address,
-    transport: item.transport_protocol,
-    appProto,
+    protocol: item.protocol,
     ingressMode: rawXdp ? 'xdp' : 'socket',
     xdp: xdpForm,
     streamClient: item.streaming?.includes('client') ?? false,
@@ -541,23 +549,36 @@ export function formatBytes(bytes?: number | null): string {
   return `${bytes} B`;
 }
 
-export function listenerProtoLabel(transport: 'tcp' | 'udp', appProto: AppProto): string {
-  if (appProto === 'http') return transport === 'udp' ? 'HTTP/3' : 'HTTP';
-  if (appProto === 'grpc') return transport === 'udp' ? 'gRPC/H3' : 'gRPC';
-  if (appProto === 'etp') return 'ETP L4';
-  if (appProto === 'ai') return transport === 'udp' ? 'AI/H3' : 'AI Gateway';
-  return transport === 'udp' ? 'RAW UDP' : 'RAW TCP';
+export function listenerProtoLabel(proto: ListenerProtocol): string {
+  switch (proto) {
+    case 'http':
+      return 'HTTP';
+    case 'http3':
+      return 'HTTP/3';
+    case 'grpc':
+      return 'gRPC';
+    case 'grpc_h3':
+      return 'gRPC/H3';
+    case 'tcp':
+      return 'TCP';
+    case 'udp':
+      return 'UDP';
+    case 'etp':
+      return 'ETP';
+    case 'ai':
+      return 'AI Gateway';
+    case 'ai_h3':
+      return 'AI/H3';
+  }
 }
 
 export function listenerProtoTone(
-  transport: 'tcp' | 'udp',
-  appProto: AppProto,
+  proto: ListenerProtocol,
 ): 'blue' | 'emerald' | 'purple' | 'amber' {
-  if (appProto === 'http') return 'blue';
-  if (appProto === 'grpc') return 'emerald';
-  if (appProto === 'etp') return 'amber';
-  if (appProto === 'ai') return 'purple';
-  return transport === 'udp' ? 'amber' : 'purple';
+  if (proto === 'http' || proto === 'http3') return 'blue';
+  if (proto === 'grpc' || proto === 'grpc_h3') return 'emerald';
+  if (proto === 'etp' || proto === 'udp') return 'amber';
+  return 'purple';
 }
 
 export function duplicateListenerForm(
@@ -582,19 +603,12 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
   if (!addr || lastColon <= 0 || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
     warnings.push('Bind address must be a valid host:port with port 1–65535 (e.g. 0.0.0.0:8080).');
   }
-  if (
-    form.transport === 'udp' &&
-    (form.appProto === 'http' || form.appProto === 'grpc' || form.appProto === 'ai') &&
-    !form.tlsEnabled
-  ) {
+  if (isQuicProtocol(form.protocol) && !form.tlsEnabled) {
     warnings.push(
-      `${listenerProtoLabel(form.transport, form.appProto)} runs over QUIC and requires TLS Termination enabled.`,
+      `${listenerProtoLabel(form.protocol)} runs over QUIC and requires TLS Termination enabled.`,
     );
   }
-  if (form.appProto === 'etp' && form.transport !== 'tcp') {
-    warnings.push('ETP L4 listener requires TCP transport.');
-  }
-  if (form.appProto === 'ai') {
+  if (form.protocol === 'ai' || form.protocol === 'ai_h3') {
     if (!form.ai.quota_etp_id.trim()) {
       warnings.push('AI Gateway listener requires a mandatory Quota ETP (KV or SQL storage ETP).');
     }
@@ -602,10 +616,10 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
       warnings.push('AI Gateway max_body_bytes must be between 1 byte and 16 MiB.');
     }
   }
-  if (form.appProto !== 'raw' && form.appProto !== 'etp' && form.appProto !== 'ai' && (!Number.isFinite(form.samplingRate) || form.samplingRate < 0 || form.samplingRate > 1)) {
+  if (!isL4OrAiProtocol(form.protocol) && (!Number.isFinite(form.samplingRate) || form.samplingRate < 0 || form.samplingRate > 1)) {
     warnings.push('Telemetry sampling rate must be between 0.0 and 1.0.');
   }
-  if (form.appProto === 'http' && form.transport === 'tcp') {
+  if (form.protocol === 'http') {
     if (form.http2.initial_connection_window_size < 65535 || form.http2.initial_stream_window_size < 65535) {
       warnings.push('HTTP/2 initial connection and stream window sizes must be >= 65535 bytes.');
     }
@@ -617,8 +631,8 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
     if (!form.xdp.interface.trim()) {
       warnings.push('XDP ingress requires a network interface name (e.g. eth0 or enp1s0).');
     }
-    if (form.xdp.engine === 'af_xdp' && form.transport !== 'udp') {
-      warnings.push('AF_XDP ingress engine requires UDP transport (use PassFilter for TCP listeners).');
+    if (form.xdp.engine === 'af_xdp' && !isUdpProtocol(form.protocol)) {
+      warnings.push('AF_XDP ingress engine requires a UDP protocol (HTTP/3, gRPC/H3, UDP, or AI/H3).');
     }
     if (form.xdp.engine === 'af_xdp') {
       if (form.xdp.zero_copy && form.xdp.attach_mode === 'skb') {
@@ -650,23 +664,21 @@ function parseDropIpv4List(raw: string): string[] {
 
 export function buildListenerPayload(form: ListenerFormState) {
   const streaming: string[] = [];
-  if (form.appProto !== 'raw' && form.appProto !== 'etp' && form.appProto !== 'ai') {
+  if (!isL4OrAiProtocol(form.protocol)) {
     if (form.streamClient) streaming.push('client');
     if (form.streamServer) streaming.push('server');
   }
   const protocol_config: Record<string, unknown> = {};
-  if (form.appProto === 'http') {
-    if (form.transport === 'udp') {
-      protocol_config.http3 = { ...form.http3 };
-    } else {
-      protocol_config.http1 = serializeHttp1(form.http1);
-      protocol_config.http2 = serializeHttp2(form.http2);
-    }
-  } else if (form.appProto === 'grpc') {
+  if (form.protocol === 'http') {
+    protocol_config.http1 = serializeHttp1(form.http1);
+    protocol_config.http2 = serializeHttp2(form.http2);
+  } else if (form.protocol === 'http3') {
+    protocol_config.http3 = { ...form.http3 };
+  } else if (form.protocol === 'grpc' || form.protocol === 'grpc_h3') {
     protocol_config.grpc = { ...form.grpc };
-  } else if (form.appProto === 'raw' || form.appProto === 'etp') {
+  } else if (form.protocol === 'tcp' || form.protocol === 'udp' || form.protocol === 'etp') {
     protocol_config.raw = { ...form.raw };
-  } else if (form.appProto === 'ai') {
+  } else if (form.protocol === 'ai' || form.protocol === 'ai_h3') {
     const g = form.ai.guardrail;
     const c = form.ai.cache;
     const cleanTerms = g.blocked_terms.map((t) => t.trim()).filter(Boolean);
@@ -734,14 +746,10 @@ export function buildListenerPayload(form: ListenerFormState) {
   return {
     id: form.id.trim(),
     address: form.address.trim(),
-    transport_protocol: form.transport,
-    application_protocol: form.appProto,
+    protocol: form.protocol,
     streaming,
     tls_enabled: form.tlsEnabled,
-    telemetry_sampling:
-      form.appProto === 'raw' || form.appProto === 'etp' || form.appProto === 'ai'
-        ? null
-        : { rate: form.samplingRate },
+    telemetry_sampling: isL4OrAiProtocol(form.protocol) ? null : { rate: form.samplingRate },
     xdp,
     protocol_config,
     enabled: form.enabled,

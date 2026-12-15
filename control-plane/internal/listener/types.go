@@ -125,30 +125,43 @@ type XdpConfig struct {
 }
 
 type Listener struct {
-	ID                  string          `json:"id"`
-	Address             string          `json:"address"`
-	TransportProtocol   string          `json:"transport_protocol"`
-	ApplicationProtocol string          `json:"application_protocol"`
-	Streaming           []string        `json:"streaming"`
-	TLSEnabled          bool            `json:"tls_enabled"`
-	TelemetrySampling   json.RawMessage `json:"telemetry_sampling,omitempty"`
-	XDP                 json.RawMessage `json:"xdp,omitempty"`
-	ProtocolConfig      json.RawMessage `json:"protocol_config"`
-	Enabled             bool            `json:"enabled"`
-	Version             int64           `json:"version"`
-	CreatedAt           time.Time       `json:"created_at"`
-	UpdatedAt           time.Time       `json:"updated_at"`
+	ID                string          `json:"id"`
+	Address           string          `json:"address"`
+	Protocol          string          `json:"protocol"`
+	Streaming         []string        `json:"streaming"`
+	TLSEnabled        bool            `json:"tls_enabled"`
+	TelemetrySampling json.RawMessage `json:"telemetry_sampling,omitempty"`
+	XDP               json.RawMessage `json:"xdp,omitempty"`
+	ProtocolConfig    json.RawMessage `json:"protocol_config"`
+	Enabled           bool            `json:"enabled"`
+	Version           int64           `json:"version"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
 type UpsertRequest struct {
-	ID                  string          `json:"id,omitempty"`
-	Address             string          `json:"address"`
-	TransportProtocol   string          `json:"transport_protocol"`
-	ApplicationProtocol string          `json:"application_protocol"`
-	Streaming           []string        `json:"streaming"`
-	TLSEnabled          bool            `json:"tls_enabled"`
-	TelemetrySampling   json.RawMessage `json:"telemetry_sampling,omitempty"`
-	XDP                 json.RawMessage `json:"xdp,omitempty"`
-	ProtocolConfig      json.RawMessage `json:"protocol_config"`
-	Enabled             *bool           `json:"enabled,omitempty"`
+	ID                string          `json:"id,omitempty"`
+	Address           string          `json:"address"`
+	Protocol          string          `json:"protocol"`
+	Streaming         []string        `json:"streaming"`
+	TLSEnabled        bool            `json:"tls_enabled"`
+	TelemetrySampling json.RawMessage `json:"telemetry_sampling,omitempty"`
+	XDP               json.RawMessage `json:"xdp,omitempty"`
+	ProtocolConfig    json.RawMessage `json:"protocol_config"`
+	Enabled           *bool           `json:"enabled,omitempty"`
+}
+
+func IsUDP(protocol string) bool {
+	return protocol == "http3" || protocol == "grpc_h3" || protocol == "udp" || protocol == "ai_h3"
+}
+
+func IsQUIC(protocol string) bool {
+	return protocol == "http3" || protocol == "grpc_h3" || protocol == "ai_h3"
+}
+
+func SocketTransport(protocol string) string {
+	if IsUDP(protocol) {
+		return "udp"
+	}
+	return "tcp"
 }

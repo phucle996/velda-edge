@@ -77,12 +77,11 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 	}
 
 	badListener := listener.Listener{
-		ID:                  "ai-gw",
-		Address:             "0.0.0.0:9090",
-		TransportProtocol:   "tcp",
-		ApplicationProtocol: "ai",
-		ProtocolConfig:      json.RawMessage(`{"ai":{"quota_etp_id":"missing-etp","model_mappings":[{"model":"llama-3.3-70b","llm_upstream_id":"vllm-cluster"}]}}`),
-		Enabled:             true,
+		ID:             "ai-gw",
+		Address:        "0.0.0.0:9090",
+		Protocol:       "ai",
+		ProtocolConfig: json.RawMessage(`{"ai":{"quota_etp_id":"missing-etp","model_mappings":[{"model":"llama-3.3-70b","llm_upstream_id":"vllm-cluster"}]}}`),
+		Enabled:        true,
 	}
 	if err := syncbranch.ValidateCrossDomain(syncbranch.WorkingDraft{
 		Listeners:    []listener.Listener{badListener},

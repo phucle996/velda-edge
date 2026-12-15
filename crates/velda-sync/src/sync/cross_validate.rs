@@ -74,9 +74,7 @@ pub fn validate_target_upstream_references(
 mod tests {
     use super::*;
     use crate::StreamingMode;
-    use crate::domain::listener::{
-        ListenerApplicationConfig, ListenerConfig, ListenerTlsConfig, ListenerTransportConfig,
-    };
+    use crate::domain::listener::{ListenerApplicationConfig, ListenerConfig, ListenerTlsConfig};
     use crate::domain::route::{RouteConfig, RouteMatch, RouteTimeouts};
     use crate::domain::upstream::{
         EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig,
@@ -87,9 +85,6 @@ mod tests {
         ListenerConfig {
             id: id.into(),
             address: "127.0.0.1:80".into(),
-            transport: ListenerTransportConfig {
-                protocol: "tcp".into(),
-            },
             application: ListenerApplicationConfig {
                 protocol: "http1".into(),
                 streaming,

@@ -344,22 +344,13 @@ pub fn validate_routes_with_listeners(
     routes: &[RouteConfig],
     listeners: &[super::listener::ListenerConfig],
 ) -> Result<(), SyncError> {
-    let listener_map: HashMap<&str, (&str, &str)> = listeners
+    let listener_map: HashMap<&str, &str> = listeners
         .iter()
-        .map(|l| {
-            (
-                l.id.as_str(),
-                (
-                    l.application.protocol.as_str(),
-                    l.transport.protocol.as_str(),
-                ),
-            )
-        })
+        .map(|l| (l.id.as_str(), l.application.protocol.as_str()))
         .collect();
 
     for route in routes {
-        let Some(&(listener_proto, listener_transport)) = listener_map.get(route.listener.as_str())
-        else {
+        let Some(&listener_proto) = listener_map.get(route.listener.as_str()) else {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
                 reason: format!(
@@ -368,15 +359,12 @@ pub fn validate_routes_with_listeners(
                 ),
             });
         };
-        if route.session_affinity.is_some()
-            && (!matches!(listener_proto, "raw" | "udp")
-                || !listener_transport.eq_ignore_ascii_case("udp"))
-        {
+        if route.session_affinity.is_some() && listener_proto != "udp" {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
                 reason: format!(
-                    "Route '{}': session_affinity cannot be applied to listener '{}' (transport='{}', app='{}'); strictly L4 UDP listeners only",
-                    route.id, route.listener, listener_transport, listener_proto
+                    "Route '{}': session_affinity cannot be applied to listener '{}' (protocol='{}'); strictly L4 UDP listeners only",
+                    route.id, route.listener, listener_proto
                 ),
             });
         }
@@ -391,18 +379,16 @@ pub fn validate_routes_with_listeners(
                 ),
             });
         }
-        if !route.etp.is_empty()
-            && (listener_proto != "etp" || !listener_transport.eq_ignore_ascii_case("tcp"))
-        {
+        if !route.etp.is_empty() && listener_proto != "etp" {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
                 reason: format!(
-                    "Route '{}' targets ETP '{}' on listener '{}' ({}/{}); ETP routes require an L4 TCP 'etp' listener",
-                    route.id, route.etp, route.listener, listener_transport, listener_proto
+                    "Route '{}' targets ETP '{}' on listener '{}' (protocol '{}'); ETP routes require an 'etp' listener",
+                    route.id, route.etp, route.listener, listener_proto
                 ),
             });
         }
-        if listener_proto == "ai" {
+        if listener_proto == "ai" || listener_proto == "ai_h3" {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
                 reason: format!(
@@ -730,16 +716,11 @@ mod tests {
 
     #[test]
     fn plugin_protocol_compatibility() {
-        use super::super::listener::{
-            ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
-        };
+        use super::super::listener::{ListenerApplicationConfig, ListenerConfig};
 
         let mk_listener = |id: &str, addr: &str, proto: &str| ListenerConfig {
             id: id.into(),
             address: addr.into(),
-            transport: ListenerTransportConfig {
-                protocol: "tcp".into(),
-            },
             application: ListenerApplicationConfig {
                 protocol: proto.into(),
                 streaming: velda_core::StreamingMode::DISABLED,

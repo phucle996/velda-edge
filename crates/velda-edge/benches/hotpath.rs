@@ -5,7 +5,6 @@ use velda_edge::runtime::pipeline::PipelineTable;
 use velda_edge::runtime::{Runtime, new_shared_runtime};
 use velda_sync::domain::listener::{
     ListenerApplicationConfig, ListenerConfig, ListenerTelemetrySamplingConfig, ListenerTlsConfig,
-    ListenerTransportConfig,
 };
 
 #[global_allocator]
@@ -14,18 +13,15 @@ static ALLOC: BenchAllocator = BenchAllocator;
 fn make_listeners(count: usize) -> Vec<ListenerConfig> {
     (0..count)
         .map(|i| {
-            let (transport, app) = match i % 4 {
-                0 => ("tcp", "http"),
-                1 => ("tcp", "grpc"),
-                2 => ("udp", "http3"),
-                _ => ("tcp", "raw"),
+            let app = match i % 4 {
+                0 => "http",
+                1 => "grpc",
+                2 => "http3",
+                _ => "tcp",
             };
             ListenerConfig {
                 id: format!("listener-{i:04}"),
                 address: format!("127.0.0.1:{}", 10_000 + (i % 50_000)),
-                transport: ListenerTransportConfig {
-                    protocol: transport.into(),
-                },
                 application: ListenerApplicationConfig {
                     protocol: app.into(),
                     streaming: StreamingMode::DISABLED,
@@ -39,7 +35,7 @@ fn make_listeners(count: usize) -> Vec<ListenerConfig> {
                 http3: None,
                 raw: None,
                 ai: None,
-                telemetry_sampling: (app != "raw")
+                telemetry_sampling: (app != "tcp")
                     .then_some(ListenerTelemetrySamplingConfig { rate: 0.01 }),
                 xdp: None,
             }

@@ -6,7 +6,7 @@ use tokio::sync::watch;
 
 use velda_edge::{EdgeConfig, EdgeSupervisor};
 use velda_sync::domain::listener::{
-    ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig, compile_listeners_to_binary,
+    ListenerApplicationConfig, ListenerConfig, compile_listeners_to_binary,
 };
 use velda_sync::post_sync::ipc::{SyncNotification, send_notification};
 
@@ -22,9 +22,6 @@ async fn uds_hot_reload() {
     let initial_listeners = vec![ListenerConfig {
         id: "initial-http".into(),
         address: dummy_addr.to_string(),
-        transport: ListenerTransportConfig {
-            protocol: "tcp".into(),
-        },
         application: ListenerApplicationConfig {
             protocol: "http1".into(),
             streaming: velda_sync::StreamingMode::DISABLED,
@@ -71,9 +68,6 @@ async fn uds_hot_reload() {
         ListenerConfig {
             id: "initial-http".into(),
             address: dummy_addr.to_string(),
-            transport: ListenerTransportConfig {
-                protocol: "tcp".into(),
-            },
             application: ListenerApplicationConfig {
                 protocol: "http1".into(),
                 streaming: velda_sync::StreamingMode::DISABLED,
@@ -93,11 +87,8 @@ async fn uds_hot_reload() {
         ListenerConfig {
             id: "reloaded-tcp".into(),
             address: dynamic_port.to_string(),
-            transport: ListenerTransportConfig {
-                protocol: "tcp".into(),
-            },
             application: ListenerApplicationConfig {
-                protocol: "raw".into(),
+                protocol: "tcp".into(),
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: Default::default(),

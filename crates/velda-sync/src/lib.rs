@@ -12,7 +12,7 @@ pub use sync::{SyncComposition, SyncOutcome, validate_streaming_policy};
 pub use domain::etp::{DomainHeader as EtpDomainHeader, EtpFile, EtpSyncConfig};
 pub use domain::listener::{
     DomainHeader as ListenerDomainHeader, ListenerApplicationConfig, ListenerConfig,
-    ListenerTlsConfig, ListenerTransportConfig, ListenersFile,
+    ListenerTlsConfig, ListenersFile,
 };
 pub use domain::plugin::*;
 pub use domain::route::{

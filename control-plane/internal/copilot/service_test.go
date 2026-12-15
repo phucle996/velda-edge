@@ -170,8 +170,7 @@ func TestPromptCanonicalBundleDryRun(t *testing.T) {
 		"listeners": [{
 			"id": "qa-http-8080",
 			"address": "0.0.0.0:8080",
-			"transport_protocol": "tcp",
-			"application_protocol": "http",
+			"protocol": "http",
 			"streaming": [],
 			"tls_enabled": false,
 			"telemetry_sampling": {"rate": 0.0},

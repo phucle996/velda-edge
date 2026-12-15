@@ -142,6 +142,17 @@ export interface ListResponse<T> {
   total: number;
 }
 
+export type ListenerProtocol =
+  | 'http'
+  | 'http3'
+  | 'grpc'
+  | 'grpc_h3'
+  | 'tcp'
+  | 'udp'
+  | 'etp'
+  | 'ai'
+  | 'ai_h3';
+
 export interface ListenerXdpConfig {
   interface: string;
   engine: 'pass_filter' | 'af_xdp';
@@ -154,8 +165,7 @@ export interface ListenerXdpConfig {
 export interface Listener {
   id: string;
   address: string;
-  transport_protocol: 'tcp' | 'udp';
-  application_protocol: 'http' | 'grpc' | 'raw' | 'etp' | 'ai';
+  protocol: ListenerProtocol;
   streaming: ('client' | 'server')[];
   tls_enabled: boolean;
   telemetry_sampling?: { rate: number } | null;

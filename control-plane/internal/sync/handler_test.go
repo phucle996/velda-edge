@@ -28,13 +28,12 @@ func TestSyncSnapshotHandlerContract(t *testing.T) {
 	prefix := "/v1/"
 	compiled, err := Compile(WorkingDraft{
 		Listeners: []listener.Listener{{
-			ID:                  "http-8080",
-			Address:             "0.0.0.0:8080",
-			TransportProtocol:   "tcp",
-			ApplicationProtocol: "http",
-			Streaming:           []string{},
-			ProtocolConfig:      json.RawMessage(`{}`),
-			Enabled:             true,
+			ID:             "http-8080",
+			Address:        "0.0.0.0:8080",
+			Protocol:       "http",
+			Streaming:      []string{},
+			ProtocolConfig: json.RawMessage(`{}`),
+			Enabled:        true,
 		}},
 		Upstreams: []upstream.Upstream{{
 			ID:                  "api-up",

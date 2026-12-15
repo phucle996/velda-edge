@@ -7,8 +7,7 @@ export const EXAMPLE_E2E_BUNDLE = `{
     {
       "id": "public-http-8080",
       "address": "0.0.0.0:8080",
-      "transport_protocol": "tcp",
-      "application_protocol": "http",
+      "protocol": "http",
       "streaming": [],
       "tls_enabled": false,
       "telemetry_sampling": { "rate": 0.1 },
@@ -135,8 +134,7 @@ export const LISTENER_EXAMPLES: Record<'http' | 'http3' | 'grpc' | 'raw', { titl
     code: `{
   "id": "edge-https-443",
   "address": "0.0.0.0:443",
-  "transport_protocol": "tcp",
-  "application_protocol": "http",
+  "protocol": "http",
   "streaming": ["server"],
   "tls_enabled": true,
   "telemetry_sampling": { "rate": 0.05 },
@@ -173,12 +171,11 @@ export const LISTENER_EXAMPLES: Record<'http' | 'http3' | 'grpc' | 'raw', { titl
   },
   http3: {
     title: 'UDP HTTP/3 (QUIC) Listener (Port 443)',
-    summary: 'Uses UDP transport with mandatory tls_enabled: true and explicit QPACK/stream limits.',
+    summary: 'Uses QUIC/UDP transport implicitly via protocol="http3" with mandatory tls_enabled: true and explicit QPACK/stream limits.',
     code: `{
   "id": "edge-http3-443",
   "address": "0.0.0.0:443",
-  "transport_protocol": "udp",
-  "application_protocol": "http",
+  "protocol": "http3",
   "streaming": [],
   "tls_enabled": true,
   "telemetry_sampling": { "rate": 0.05 },
@@ -201,8 +198,7 @@ export const LISTENER_EXAMPLES: Record<'http' | 'http3' | 'grpc' | 'raw', { titl
     code: `{
   "id": "edge-grpc-9090",
   "address": "0.0.0.0:9090",
-  "transport_protocol": "tcp",
-  "application_protocol": "grpc",
+  "protocol": "grpc",
   "streaming": ["client", "server"],
   "tls_enabled": true,
   "telemetry_sampling": { "rate": 0.1 },
@@ -226,8 +222,7 @@ export const LISTENER_EXAMPLES: Record<'http' | 'http3' | 'grpc' | 'raw', { titl
     code: `{
   "id": "edge-pg-5432",
   "address": "0.0.0.0:5432",
-  "transport_protocol": "tcp",
-  "application_protocol": "raw",
+  "protocol": "tcp",
   "streaming": [],
   "tls_enabled": false,
   "protocol_config": {

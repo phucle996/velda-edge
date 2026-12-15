@@ -73,11 +73,10 @@ export const ENV_VARS_EDGE: EnvVarDoc[] = [
 export const DOMAIN_SCHEMAS: Record<'listeners' | 'upstreams' | 'tls' | 'routes', FieldDoc[]> = {
   listeners: [
     { field: 'id', type: 'string', required: true, values: '[a-z0-9-_]+', notes: 'Unique listener identifier referenced by routes.' },
-    { field: 'address', type: 'string', required: true, values: 'IP:PORT (e.g. 0.0.0.0:443)', notes: 'Must not conflict with another enabled listener on the same transport_protocol.' },
-    { field: 'transport_protocol', type: 'enum', required: true, values: 'tcp | udp', notes: 'Use tcp for HTTP/1.1, HTTP/2, gRPC, Raw TCP; use udp for HTTP/3 (QUIC) or Raw UDP.' },
-    { field: 'application_protocol', type: 'enum', required: true, values: 'http | grpc | raw', notes: 'Explicit protocol isolation: HTTP never evaluates gRPC routes, zero hot-path sniffing.' },
+    { field: 'address', type: 'string', required: true, values: 'IP:PORT (e.g. 0.0.0.0:443)', notes: 'Must not conflict with another enabled listener on the same socket transport (TCP vs UDP).' },
+    { field: 'protocol', type: 'enum', required: true, values: 'http | http3 | grpc | grpc_h3 | tcp | udp | etp | ai | ai_h3', notes: 'Declares both transport (TCP vs UDP) and isolated pipeline upfront: zero hot-path sniffing.' },
     { field: 'streaming', type: 'string[]', required: true, values: '[] | ["client"] | ["server"] | ["client","server"]', notes: 'Declares maximum allowed streaming directions; routes/upstreams must be a subset.' },
-    { field: 'tls_enabled', type: 'boolean', required: true, values: 'true | false', notes: 'Required true when HTTP/3 (udp + http) is enabled. Requires at least one enabled TLS profile.' },
+    { field: 'tls_enabled', type: 'boolean', required: true, values: 'true | false', notes: 'Required true for QUIC protocols (http3, grpc_h3, ai_h3). Requires at least one enabled TLS profile.' },
     { field: 'telemetry_sampling.rate', type: 'number', required: true, values: '0.0 .. 1.0', notes: 'Explicitly declared per-listener trace sampling ratio (0.0 = off, 1.0 = 100%).' },
     { field: 'protocol_config', type: 'object', required: true, values: '{ http1, http2 } | { http3 } | { grpc } | { raw }', notes: 'TCP HTTP listeners require BOTH http1 and http2 blocks declared in full; every numeric field inside the declared protocol block is mandatory and > 0.' },
   ],

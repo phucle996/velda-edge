@@ -30,17 +30,16 @@ var domainDocs = map[string]string{
 	"domain:listener": `### Spec & Examples: domain:listener
 Rules:
 - Explicit protocol isolation: HTTP listeners NEVER route to gRPC upstreams and vice versa.
-- For transport_protocol="tcp", application_protocol="http": BOTH protocol_config.http1 AND protocol_config.http2 are MANDATORY in full (every numeric field > 0).
-- For HTTP/3: transport_protocol="udp", application_protocol="http", tls_enabled=true, protocol_config.http3 mandatory.
-- For gRPC: transport_protocol="tcp", application_protocol="grpc", protocol_config.grpc mandatory.
-- For Raw L4: application_protocol="raw", omit telemetry_sampling, protocol_config.raw mandatory.
+- For protocol="http": BOTH protocol_config.http1 AND protocol_config.http2 are MANDATORY in full (every numeric field > 0).
+- For HTTP/3: protocol="http3", tls_enabled=true, protocol_config.http3 mandatory.
+- For gRPC: protocol="grpc" (or "grpc_h3" with tls_enabled=true), protocol_config.grpc mandatory.
+- For Raw L4: protocol="tcp" or "udp", omit telemetry_sampling, protocol_config.raw mandatory.
 
 Example (TCP HTTP/1.1 + HTTP/2):
 {
   "id": "edge-http-8080",
   "address": "0.0.0.0:8080",
-  "transport_protocol": "tcp",
-  "application_protocol": "http",
+  "protocol": "http",
   "streaming": [],
   "tls_enabled": false,
   "telemetry_sampling": { "rate": 0.0 },
@@ -55,8 +54,7 @@ Example (gRPC):
 {
   "id": "edge-grpc-9090",
   "address": "0.0.0.0:9090",
-  "transport_protocol": "tcp",
-  "application_protocol": "grpc",
+  "protocol": "grpc",
   "streaming": ["client", "server"],
   "tls_enabled": false,
   "telemetry_sampling": { "rate": 0.1 },
@@ -70,8 +68,7 @@ Example (UDP HTTP/3):
 {
   "id": "edge-h3-443",
   "address": "0.0.0.0:443",
-  "transport_protocol": "udp",
-  "application_protocol": "http",
+  "protocol": "http3",
   "streaming": [],
   "tls_enabled": true,
   "telemetry_sampling": { "rate": 0.0 },
@@ -85,8 +82,7 @@ Example (Raw TCP L4):
 {
   "id": "edge-tcp-5432",
   "address": "0.0.0.0:5432",
-  "transport_protocol": "tcp",
-  "application_protocol": "raw",
+  "protocol": "tcp",
   "streaming": [],
   "tls_enabled": false,
   "protocol_config": { "raw": { "copy_buffer_size": 65536, "idle_timeout_ms": 60000 } },
@@ -124,8 +120,8 @@ Example (L7 HTTP/1.1 Static Endpoints):
 
 	"domain:route": `### Spec & Examples: domain:route
 Rules:
-- kind="l7" for http/grpc listeners, kind="l4" for raw listeners.
-- listener_id and upstream_id must exist (or be created in the same bundle) and have compatible application_protocol & streaming capabilities.
+- kind="l7" for http/http3/grpc/grpc_h3 listeners, kind="l4" for tcp/udp/etp listeners.
+- listener_id and upstream_id must exist (or be created in the same bundle) and have compatible protocol & streaming capabilities.
 - timeouts.downstream_idle_ms > 0 is MANDATORY.
 - NEVER attach background plugins (health_probe, log_exporter, metrics_exporter, trace_exporter) to route.plugins — they run globally once enabled.
 - match supports host (exact or *.domain), path (exact), path_prefix (longest-prefix).
@@ -311,7 +307,7 @@ func summarizeDraftInventory(draft *syncbranch.WorkingDraft) string {
 	if len(draft.Listeners) > 0 {
 		items := make([]string, 0, len(draft.Listeners))
 		for _, l := range draft.Listeners {
-			items = append(items, fmt.Sprintf("%s (%s/%s %s)", l.ID, l.TransportProtocol, l.ApplicationProtocol, l.Address))
+			items = append(items, fmt.Sprintf("%s (%s %s)", l.ID, l.Protocol, l.Address))
 		}
 		fmt.Fprintf(&sb, "- listeners (%d): %s\n", len(items), strings.Join(items, ", "))
 	}

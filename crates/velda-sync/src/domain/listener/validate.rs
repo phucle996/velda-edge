@@ -14,11 +14,7 @@ use super::schema::{
     RawListenerConfig,
 };
 
-fn validate_xdp(
-    id: &str,
-    transport_proto: &str,
-    xdp: Option<&ListenerXdpConfig>,
-) -> Result<(), SyncError> {
+fn validate_xdp(id: &str, is_udp: bool, xdp: Option<&ListenerXdpConfig>) -> Result<(), SyncError> {
     let Some(xdp) = xdp else {
         return Ok(());
     };
@@ -31,10 +27,10 @@ fn validate_xdp(
     match xdp.engine.as_str() {
         "pass_filter" => {}
         "af_xdp" => {
-            if !transport_proto.eq_ignore_ascii_case("udp") {
+            if !is_udp {
                 return Err(SyncError::Validation {
                     domain: "listeners".into(),
-                    reason: format!("Listener '{id}' xdp.engine 'af_xdp' requires UDP transport"),
+                    reason: format!("Listener '{id}' xdp.engine 'af_xdp' requires a UDP protocol"),
                 });
             }
         }
@@ -234,8 +230,8 @@ fn validate_telemetry_sampling(
     app_protocol: &str,
     telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
 ) -> Result<(), SyncError> {
-    if app_protocol == "raw" || app_protocol == "etp" || app_protocol == "ai" {
-        if app_protocol != "ai" && telemetry_sampling.is_some() {
+    if matches!(app_protocol, "tcp" | "udp" | "etp" | "ai" | "ai_h3") {
+        if !matches!(app_protocol, "ai" | "ai_h3") && telemetry_sampling.is_some() {
             return Err(SyncError::Validation {
                 domain: "listeners".into(),
                 reason: format!(
@@ -289,9 +285,10 @@ pub fn validate_listeners_with_lkg(
     let mut lkg_bindings = HashSet::new();
     for l in current_lkg {
         if let Ok(addr) = l.address.parse::<SocketAddr>() {
-            let proto = match l.transport.protocol.to_ascii_lowercase().as_str() {
-                "udp" => L4Protocol::Udp,
-                _ => L4Protocol::Tcp,
+            let proto = if l.is_udp() {
+                L4Protocol::Udp
+            } else {
+                L4Protocol::Tcp
             };
             lkg_bindings.insert((proto, addr.port()));
         }
@@ -300,8 +297,6 @@ pub fn validate_listeners_with_lkg(
     for listener in listeners.iter_mut() {
         trim_in_place(&mut listener.id);
         trim_in_place(&mut listener.address);
-        trim_in_place(&mut listener.transport.protocol);
-        listener.transport.protocol.make_ascii_lowercase();
         trim_in_place(&mut listener.application.protocol);
         listener.application.protocol.make_ascii_lowercase();
 
@@ -362,19 +357,21 @@ pub fn validate_listeners_with_lkg(
             });
         }
 
-        let l4_proto = match listener.transport.protocol.as_str() {
-            "tcp" => L4Protocol::Tcp,
-            "udp" => L4Protocol::Udp,
-            other => {
-                return Err(SyncError::Validation {
-                    domain: "listeners".into(),
-                    reason: format!(
-                        "Listener '{}' has unsupported transport protocol '{other}'; must be 'tcp' or 'udp'",
-                        listener.id
-                    ),
-                });
-            }
+        let l4_proto = if listener.is_udp() {
+            L4Protocol::Udp
+        } else {
+            L4Protocol::Tcp
         };
+
+        if listener.is_quic() && !listener.tls.enabled {
+            return Err(SyncError::Validation {
+                domain: "listeners".into(),
+                reason: format!(
+                    "Listener '{}' has QUIC protocol '{}' which requires tls.enabled = true",
+                    listener.id, listener.application.protocol
+                ),
+            });
+        }
 
         match listener.application.protocol.as_str() {
             "http1" => {
@@ -413,7 +410,7 @@ pub fn validate_listeners_with_lkg(
                     validate_http2(&listener.id, h2)?;
                 }
             }
-            "grpc" => {
+            "grpc" | "grpc_h3" => {
                 if listener.http1.is_some()
                     || listener.http2.is_some()
                     || listener.http3.is_some()
@@ -422,8 +419,8 @@ pub fn validate_listeners_with_lkg(
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
                         reason: format!(
-                            "Listener '{}' has protocol 'grpc' but configures conflicting protocol blocks",
-                            listener.id
+                            "Listener '{}' has protocol '{}' but configures conflicting protocol blocks",
+                            listener.id, listener.application.protocol
                         ),
                     });
                 }
@@ -450,11 +447,11 @@ pub fn validate_listeners_with_lkg(
                 }
             }
             "http" => {
-                if listener.grpc.is_some() || listener.raw.is_some() {
+                if listener.grpc.is_some() || listener.raw.is_some() || listener.http3.is_some() {
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
                         reason: format!(
-                            "Listener '{}' has protocol 'http' but configures conflicting protocol blocks (must not specify grpc or raw)",
+                            "Listener '{}' has protocol 'http' but configures conflicting protocol blocks (must not specify http3, grpc, or raw)",
                             listener.id
                         ),
                     });
@@ -465,20 +462,8 @@ pub fn validate_listeners_with_lkg(
                 if let Some(ref h2) = listener.http2 {
                     validate_http2(&listener.id, h2)?;
                 }
-                if let Some(ref h3) = listener.http3 {
-                    validate_http3(&listener.id, h3)?;
-                }
             }
-            "raw" | "etp" => {
-                if listener.application.protocol == "etp" && listener.transport.protocol != "tcp" {
-                    return Err(SyncError::Validation {
-                        domain: "listeners".into(),
-                        reason: format!(
-                            "Listener '{}' has protocol 'etp' which requires transport 'tcp'",
-                            listener.id
-                        ),
-                    });
-                }
+            "tcp" | "udp" | "etp" => {
                 if listener.http1.is_some()
                     || listener.http2.is_some()
                     || listener.grpc.is_some()
@@ -497,25 +482,7 @@ pub fn validate_listeners_with_lkg(
                     validate_raw(&listener.id, raw)?;
                 }
             }
-            "ai" => {
-                if !matches!(listener.transport.protocol.as_str(), "tcp" | "udp") {
-                    return Err(SyncError::Validation {
-                        domain: "listeners".into(),
-                        reason: format!(
-                            "Listener '{}' has protocol 'ai' which requires transport 'tcp' or 'udp'",
-                            listener.id
-                        ),
-                    });
-                }
-                if listener.transport.protocol == "udp" && !listener.tls.enabled {
-                    return Err(SyncError::Validation {
-                        domain: "listeners".into(),
-                        reason: format!(
-                            "Listener '{}' has udp/ai (HTTP/3 QUIC) which requires tls.enabled = true",
-                            listener.id
-                        ),
-                    });
-                }
+            "ai" | "ai_h3" => {
                 if listener.http1.is_some()
                     || listener.http2.is_some()
                     || listener.grpc.is_some()
@@ -525,8 +492,8 @@ pub fn validate_listeners_with_lkg(
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
                         reason: format!(
-                            "Listener '{}' has protocol 'ai' but configures conflicting protocol blocks",
-                            listener.id
+                            "Listener '{}' has protocol '{}' but configures conflicting protocol blocks",
+                            listener.id, listener.application.protocol
                         ),
                     });
                 }
@@ -534,8 +501,8 @@ pub fn validate_listeners_with_lkg(
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
                         reason: format!(
-                            "Listener '{}' has protocol 'ai' and requires an 'ai' configuration block with mandatory 'quota_etp_id'",
-                            listener.id
+                            "Listener '{}' has protocol '{}' and requires an 'ai' configuration block with mandatory 'quota_etp_id'",
+                            listener.id, listener.application.protocol
                         ),
                     });
                 };
@@ -718,15 +685,17 @@ pub fn validate_listeners_with_lkg(
                 return Err(SyncError::Validation {
                     domain: "listeners".into(),
                     reason: format!(
-                        "Listener '{}' has unsupported application protocol '{other}'; must be 'raw', 'etp', 'ai', 'http', 'http1', 'http2', 'http3', or 'grpc'",
+                        "Listener '{}' has unsupported protocol '{other}'; must be 'http', 'http1', 'http2', 'http3', 'grpc', 'grpc_h3', 'tcp', 'udp', 'etp', 'ai', or 'ai_h3'",
                         listener.id
                     ),
                 });
             }
         }
 
-        if matches!(listener.application.protocol.as_str(), "raw" | "etp")
-            && listener.application.streaming.is_streaming_enabled()
+        if matches!(
+            listener.application.protocol.as_str(),
+            "tcp" | "udp" | "etp" | "ai" | "ai_h3"
+        ) && listener.application.streaming.is_streaming_enabled()
         {
             return Err(SyncError::Validation {
                 domain: "listeners".into(),
@@ -744,11 +713,7 @@ pub fn validate_listeners_with_lkg(
             &listener.application.protocol,
             listener.telemetry_sampling,
         )?;
-        validate_xdp(
-            &listener.id,
-            &listener.transport.protocol,
-            listener.xdp.as_ref(),
-        )?;
+        validate_xdp(&listener.id, listener.is_udp(), listener.xdp.as_ref())?;
 
         for &(prev_id, prev_proto, prev_addr) in &parsed_bindings {
             if prev_proto == l4_proto

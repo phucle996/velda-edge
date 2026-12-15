@@ -86,7 +86,7 @@ fn listener_to_binding(
 
     let (ip, port_be) = velda_sock::socket_addr_to_raw(addr);
 
-    if config.transport.protocol.eq_ignore_ascii_case("tcp") {
+    if !config.is_udp() {
         let mut tcp = TcpBinding::new(&config.id, ip, port_be, config.tls.enabled);
         if let Some(cfg) = tcp_config {
             tcp.config = cfg.clone();
@@ -97,7 +97,7 @@ fn listener_to_binding(
             .map(|x| build_xdp_config(&config.id, x, 6, port_be))
             .transpose()?;
         Ok(IngressBinding::Tcp(tcp).with_xdp(xdp))
-    } else if config.transport.protocol.eq_ignore_ascii_case("udp") {
+    } else {
         let mut udp = UdpBinding::new(&config.id, ip, port_be, config.tls.enabled);
         if let Some(cfg) = udp_config {
             udp.config = cfg.clone();
@@ -108,32 +108,20 @@ fn listener_to_binding(
             .map(|x| build_xdp_config(&config.id, x, 17, port_be))
             .transpose()?;
         Ok(IngressBinding::Udp(udp).with_xdp(xdp))
-    } else {
-        Err(EdgeError::InvalidConfig {
-            detail: format!(
-                "unsupported transport protocol '{}' for listener '{}' (must be 'tcp' or 'udp')",
-                config.transport.protocol, config.id
-            ),
-        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_sync::domain::listener::{
-        ListenerApplicationConfig, ListenerTlsConfig, ListenerTransportConfig,
-    };
+    use velda_sync::domain::listener::{ListenerApplicationConfig, ListenerTlsConfig};
 
-    fn listener(id: &str, transport: &str, tls: bool) -> ListenerConfig {
+    fn listener(id: &str, proto: &str, tls: bool) -> ListenerConfig {
         ListenerConfig {
             id: id.into(),
             address: "127.0.0.1:9000".into(),
-            transport: ListenerTransportConfig {
-                protocol: transport.into(),
-            },
             application: ListenerApplicationConfig {
-                protocol: "raw".into(),
+                protocol: proto.into(),
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: ListenerTlsConfig { enabled: tls },
@@ -160,7 +148,9 @@ mod tests {
         assert_eq!(udp.id(), "udp-tls");
         assert!(udp.tls_enabled());
 
-        assert!(listener_to_binding(&listener("bad", "sctp", false), None, None).is_err());
+        let h3 = listener_to_binding(&listener("h3-quic", "http3", true), None, None).unwrap();
+        assert!(h3.is_udp());
+
         assert!(listener_to_binding(&listener(" ", "tcp", false), None, None).is_err());
     }
 }

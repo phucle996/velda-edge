@@ -1,25 +1,23 @@
 use super::*;
 
-fn cfg(id: &str, addr: &str, transport_proto: &str, app_proto: &str) -> ListenerConfig {
+fn cfg(id: &str, addr: &str, proto: &str) -> ListenerConfig {
+    let is_l4 = matches!(proto, "tcp" | "udp" | "etp" | "ai" | "ai_h3");
+    let is_quic = matches!(proto, "http3" | "grpc_h3" | "ai_h3");
     ListenerConfig {
         id: id.into(),
         address: addr.into(),
-        transport: ListenerTransportConfig {
-            protocol: transport_proto.into(),
-        },
         application: ListenerApplicationConfig {
-            protocol: app_proto.into(),
+            protocol: proto.into(),
             streaming: velda_core::StreamingMode::DISABLED,
         },
-        tls: Default::default(),
+        tls: ListenerTlsConfig { enabled: is_quic },
         http1: None,
         http2: None,
         grpc: None,
         http3: None,
         raw: None,
         ai: None,
-        telemetry_sampling: (app_proto != "raw")
-            .then_some(ListenerTelemetrySamplingConfig { rate: 1.0 }),
+        telemetry_sampling: (!is_l4).then_some(ListenerTelemetrySamplingConfig { rate: 1.0 }),
         xdp: None,
     }
 }
@@ -31,7 +29,6 @@ fn parse_and_validate() {
         "listeners": [{
             "id": "http",
             "address": " 0.0.0.0:80 ",
-            "transport": { "protocol": "TCP" },
             "application": { "protocol": "HTTP1", "streaming": [] },
             "tls": { "enabled": false },
             "telemetry_sampling": { "rate": 1.0 },
@@ -42,7 +39,7 @@ fn parse_and_validate() {
     let mut listeners = parse_listeners(json.as_bytes()).unwrap();
     validate_listeners(&mut listeners).unwrap();
     assert_eq!(listeners[0].address, "0.0.0.0:80");
-    assert_eq!(listeners[0].transport.protocol, "tcp");
+    assert!(!listeners[0].is_udp());
     assert_eq!(listeners[0].application.protocol, "http1");
     assert_eq!(
         listeners[0].http1.as_ref().unwrap().max_header_size,
@@ -54,7 +51,6 @@ fn parse_and_validate() {
         "listeners": [{
             "id": "http",
             "address": "0.0.0.0:80",
-            "transport": { "protocol": "tcp" },
             "application": { "protocol": "http1", "streaming": [] },
             "tls": { "enabled": false },
             "telemetry_sampling": { "rate": 1.0 }
@@ -72,7 +68,6 @@ fn reject_invalid_listeners() {
         "listeners": [{
             "id": "http",
             "address": "0.0.0.0:80",
-            "transport": { "protocol": "tcp" },
             "application": { "protocol": "http1" },
             "tls": { "enabled": false }
         }]
@@ -84,7 +79,6 @@ fn reject_invalid_listeners() {
         "listeners": [{
             "id": "http",
             "address": "0.0.0.0:80",
-            "transport": { "protocol": "tcp" },
             "application": { "protocol": "http1", "streaming": [] },
             "tls": { "enabled": false },
             "telemetry_sampling": { "rate": 1.0 },
@@ -95,22 +89,13 @@ fn reject_invalid_listeners() {
     assert!(validate_listeners(&mut listeners).is_err());
 
     assert!(matches!(
-        validate_listeners(&mut [cfg(
-            "bad-transport",
-            "0.0.0.0:80",
-            "unsupported_proto",
-            "http1"
-        )]),
-        Err(SyncError::Validation { .. })
-    ));
-    assert!(matches!(
-        validate_listeners(&mut [cfg("bad-app", "0.0.0.0:80", "tcp", "unsupported_app")]),
+        validate_listeners(&mut [cfg("bad-app", "0.0.0.0:80", "unsupported_app")]),
         Err(SyncError::Validation { .. })
     ));
     assert!(matches!(
         validate_listeners(&mut [
-            cfg("http", "0.0.0.0:80", "tcp", "http1"),
-            cfg("http", "0.0.0.0:8080", "tcp", "http1"),
+            cfg("http", "0.0.0.0:80", "http1"),
+            cfg("http", "0.0.0.0:8080", "http1"),
         ]),
         Err(SyncError::Validation { .. })
     ));
@@ -119,35 +104,30 @@ fn reject_invalid_listeners() {
 #[test]
 fn port_conflicts() {
     let err = validate_listeners(&mut [
-        cfg("http-1", "127.0.0.1:18080", "tcp", "http1"),
-        cfg("tcp-1", "127.0.0.1:18080", "tcp", "raw"),
+        cfg("http-1", "127.0.0.1:18080", "http1"),
+        cfg("tcp-1", "127.0.0.1:18080", "tcp"),
     ])
     .unwrap_err();
     assert!(err.to_string().contains("Internal port conflict"));
 
     let err = validate_listeners(&mut [
-        cfg("all", "0.0.0.0:18081", "tcp", "http1"),
-        cfg("loopback", "127.0.0.1:18081", "tcp", "raw"),
+        cfg("all", "0.0.0.0:18081", "http1"),
+        cfg("loopback", "127.0.0.1:18081", "tcp"),
     ])
     .unwrap_err();
     assert!(err.to_string().contains("Internal port conflict"));
 
     assert!(
         validate_listeners(&mut [
-            cfg("dns-tcp", "127.0.0.1:18082", "tcp", "raw"),
-            cfg("dns-udp", "127.0.0.1:18082", "udp", "raw"),
+            cfg("dns-tcp", "127.0.0.1:18082", "tcp"),
+            cfg("dns-udp", "127.0.0.1:18082", "udp"),
         ])
         .is_ok()
     );
 
     let host_socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = host_socket.local_addr().unwrap().port();
-    let mut listeners = vec![cfg(
-        "host-conflict",
-        &format!("127.0.0.1:{port}"),
-        "tcp",
-        "raw",
-    )];
+    let mut listeners = vec![cfg("host-conflict", &format!("127.0.0.1:{port}"), "tcp")];
     assert!(
         validate_listeners(&mut listeners)
             .unwrap_err()
@@ -160,7 +140,7 @@ fn port_conflicts() {
 
 #[test]
 fn binary_roundtrip() {
-    let listeners = vec![cfg("http", "0.0.0.0:80", "tcp", "http1")];
+    let listeners = vec![cfg("http", "0.0.0.0:80", "http1")];
     let mut binary = compile_listeners_to_binary(&listeners, 5, [0x11u8; 32]).unwrap();
 
     let (header, restored) = unpack_listeners_from_binary(&binary).unwrap();
@@ -179,7 +159,7 @@ fn binary_roundtrip() {
 
 #[test]
 fn streaming_and_http_family() {
-    let mut invalid_raw = vec![cfg("raw-stream", "127.0.0.1:18090", "tcp", "raw")];
+    let mut invalid_raw = vec![cfg("raw-stream", "127.0.0.1:18090", "tcp")];
     invalid_raw[0].application.streaming = velda_core::StreamingMode::SERVER;
     assert!(
         validate_listeners(&mut invalid_raw)
@@ -188,7 +168,7 @@ fn streaming_and_http_family() {
             .contains("does not support L7 streaming")
     );
 
-    let mut valid_h2 = vec![cfg("h2-stream", "127.0.0.1:18091", "tcp", "http2")];
+    let mut valid_h2 = vec![cfg("h2-stream", "127.0.0.1:18091", "http2")];
     valid_h2[0].application.streaming = velda_core::StreamingMode::SERVER;
     assert!(validate_listeners(&mut valid_h2).is_ok());
 
@@ -197,7 +177,6 @@ fn streaming_and_http_family() {
         "listeners": [{
             "id": "web-in",
             "address": "127.0.0.1:61443",
-            "transport": { "protocol": "tcp" },
             "application": { "protocol": "http", "streaming": ["server"] },
             "tls": { "enabled": true },
             "telemetry_sampling": { "rate": 1.0 },
@@ -215,7 +194,6 @@ fn streaming_and_http_family() {
         "listeners": [{
             "id": "web-bad",
             "address": "127.0.0.1:61443",
-            "transport": { "protocol": "tcp" },
             "application": { "protocol": "http", "streaming": [] },
             "tls": { "enabled": true },
             "grpc": { "max_message_size": 8388608 }
@@ -241,7 +219,7 @@ fn parse_example_listeners() {
         .iter()
         .map(|l| l.application.protocol.as_str())
         .collect();
-    assert_eq!(protos, ["http", "http", "grpc", "http", "raw"]);
+    assert_eq!(protos, ["http", "http", "grpc", "http3", "tcp"]);
 }
 
 #[test]
@@ -251,7 +229,6 @@ fn alt_svc_validation() {
         "listeners": [{
             "id": "web-altsvc",
             "address": "127.0.0.1:61445",
-            "transport": { "protocol": "tcp" },
             "application": { "protocol": "http", "streaming": [] },
             "tls": { "enabled": true },
             "telemetry_sampling": { "rate": 1.0 },
@@ -276,7 +253,6 @@ fn alt_svc_validation() {
         "listeners": [{
             "id": "bad-port",
             "address": "127.0.0.1:61446",
-            "transport": { "protocol": "tcp" },
             "application": { "protocol": "http", "streaming": [] },
             "tls": { "enabled": true },
             "http1": { "alt_svc": { "port": 0 } }
@@ -294,7 +270,6 @@ fn alt_svc_validation() {
         "listeners": [{
             "id": "bad-ma",
             "address": "127.0.0.1:61447",
-            "transport": { "protocol": "tcp" },
             "application": { "protocol": "http", "streaming": [] },
             "tls": { "enabled": true },
             "http2": { "alt_svc": { "port": 443, "max_age": 0 } }
@@ -316,7 +291,6 @@ fn telemetry_sampling() {
             {
                 "id": "web-sampled",
                 "address": "127.0.0.1:61448",
-                "transport": { "protocol": "tcp" },
                 "application": { "protocol": "http", "streaming": [] },
                 "tls": { "enabled": false },
                 "telemetry_sampling": { "rate": 0.01 }
@@ -324,7 +298,6 @@ fn telemetry_sampling() {
             {
                 "id": "grpc-sampled",
                 "address": "127.0.0.1:61449",
-                "transport": { "protocol": "tcp" },
                 "application": { "protocol": "grpc", "streaming": [] },
                 "tls": { "enabled": false },
                 "telemetry_sampling": { "rate": 0.25 }
@@ -339,15 +312,15 @@ fn telemetry_sampling() {
 
     for (raw, expected_err) in [
         (
-            r#"{ "schema_version": 1, "listeners": [{ "id": "bad-rate", "address": "127.0.0.1:61450", "transport": { "protocol": "tcp" }, "application": { "protocol": "http1", "streaming": [] }, "tls": { "enabled": false }, "telemetry_sampling": { "rate": 1.5 } }] }"#,
+            r#"{ "schema_version": 1, "listeners": [{ "id": "bad-rate", "address": "127.0.0.1:61450", "application": { "protocol": "http1", "streaming": [] }, "tls": { "enabled": false }, "telemetry_sampling": { "rate": 1.5 } }] }"#,
             "rate",
         ),
         (
-            r#"{ "schema_version": 1, "listeners": [{ "id": "missing", "address": "127.0.0.1:61451", "transport": { "protocol": "tcp" }, "application": { "protocol": "http", "streaming": [] }, "tls": { "enabled": false } }] }"#,
+            r#"{ "schema_version": 1, "listeners": [{ "id": "missing", "address": "127.0.0.1:61451", "application": { "protocol": "http", "streaming": [] }, "tls": { "enabled": false } }] }"#,
             "must explicitly declare 'telemetry_sampling'",
         ),
         (
-            r#"{ "schema_version": 1, "listeners": [{ "id": "raw-bad", "address": "127.0.0.1:61452", "transport": { "protocol": "tcp" }, "application": { "protocol": "raw", "streaming": [] }, "tls": { "enabled": false }, "telemetry_sampling": { "rate": 0.1 } }] }"#,
+            r#"{ "schema_version": 1, "listeners": [{ "id": "raw-bad", "address": "127.0.0.1:61452", "application": { "protocol": "tcp", "streaming": [] }, "tls": { "enabled": false }, "telemetry_sampling": { "rate": 0.1 } }] }"#,
             "does not support telemetry_sampling",
         ),
     ] {
@@ -360,6 +333,6 @@ fn telemetry_sampling() {
         );
     }
 
-    let unknown_key = r#"{ "schema_version": 1, "listeners": [{ "id": "uk", "address": "127.0.0.1:61453", "transport": { "protocol": "tcp" }, "application": { "protocol": "http", "streaming": [] }, "tls": { "enabled": false }, "telemetry_sampling": { "rate": 0.1, "extra": true } }] }"#;
+    let unknown_key = r#"{ "schema_version": 1, "listeners": [{ "id": "uk", "address": "127.0.0.1:61453", "application": { "protocol": "http", "streaming": [] }, "tls": { "enabled": false }, "telemetry_sampling": { "rate": 0.1, "extra": true } }] }"#;
     assert!(parse_listeners(unknown_key.as_bytes()).is_err());
 }

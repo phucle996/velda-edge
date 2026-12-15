@@ -147,11 +147,10 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	}
 
 	if w := doAdmin(http.MethodPost, "/api/v1/listeners", map[string]any{
-		"id":                   "incomplete-lsn",
-		"address":              "0.0.0.0:8080",
-		"transport_protocol":   "tcp",
-		"application_protocol": "http",
-		"protocol_config":      map[string]any{},
+		"id":              "incomplete-lsn",
+		"address":         "0.0.0.0:8080",
+		"protocol":        "http",
+		"protocol_config": map[string]any{},
 	}); w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for incomplete listener, got %d %s", w.Code, w.Body.String())
 	}
@@ -169,12 +168,11 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 
 	var commitIDs []string
 	wLsn := doAdmin(http.MethodPost, "/api/v1/listeners", map[string]any{
-		"id":                   "http-8080",
-		"address":              "0.0.0.0:8080",
-		"transport_protocol":   "tcp",
-		"application_protocol": "http",
-		"streaming":            []string{"server"},
-		"telemetry_sampling":   map[string]any{"rate": 1.0},
+		"id":                 "http-8080",
+		"address":            "0.0.0.0:8080",
+		"protocol":           "http",
+		"streaming":          []string{"server"},
+		"telemetry_sampling": map[string]any{"rate": 1.0},
 		"protocol_config": map[string]any{
 			"http1": map[string]any{
 				"max_body_size":           10485760,

@@ -31,9 +31,9 @@ impl ProtocolFamily {
         match s {
             "raw" | "l4" | "tcp" | "udp" => Some(Self::Raw),
             "http" | "http1" | "http2" | "http3" => Some(Self::Http),
-            "grpc" => Some(Self::Grpc),
+            "grpc" | "grpc_h3" => Some(Self::Grpc),
             "etp" => Some(Self::Etp),
-            "ai" => Some(Self::Ai),
+            "ai" | "ai_h3" => Some(Self::Ai),
             _ => None,
         }
     }

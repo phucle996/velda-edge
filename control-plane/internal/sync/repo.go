@@ -470,10 +470,8 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 			for _, item := range doc.Listeners {
 				id, _ := item["id"].(string)
 				addr, _ := item["address"].(string)
-				tr, _ := item["transport"].(map[string]any)
-				trProto, _ := tr["protocol"].(string)
 				app, _ := item["application"].(map[string]any)
-				appProto, _ := app["protocol"].(string)
+				proto, _ := app["protocol"].(string)
 				streamingBytes, _ := json.Marshal(app["streaming"])
 				if string(streamingBytes) == "null" {
 					streamingBytes = []byte("[]")
@@ -498,9 +496,9 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 				}
 				pcBytes, _ := json.Marshal(pc)
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO listeners (id, address, transport_protocol, application_protocol, streaming_json, tls_enabled, telemetry_sampling_json, xdp_json, protocol_config_json, enabled, version)
-					VALUES (?,?,?,?,?,?,?,?,?,TRUE,1)
-				`, id, addr, trProto, appProto, string(streamingBytes), tlsEnabled, tsArg, xdpArg, string(pcBytes)); err != nil {
+					INSERT INTO listeners (id, address, protocol, streaming_json, tls_enabled, telemetry_sampling_json, xdp_json, protocol_config_json, enabled, version)
+					VALUES (?,?,?,?,?,?,?,?,TRUE,1)
+				`, id, addr, proto, string(streamingBytes), tlsEnabled, tsArg, xdpArg, string(pcBytes)); err != nil {
 					return errx.Internal("restore listener "+id, err)
 				}
 			}

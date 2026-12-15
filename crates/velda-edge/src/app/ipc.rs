@@ -156,8 +156,7 @@ mod tests {
     use std::time::Duration;
     use tempfile::tempdir;
     use velda_sync::domain::listener::{
-        ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
-        compile_listeners_to_binary,
+        ListenerApplicationConfig, ListenerConfig, compile_listeners_to_binary,
     };
     use velda_sync::post_sync::ipc::send_notification;
 
@@ -171,11 +170,8 @@ mod tests {
         let listeners = vec![ListenerConfig {
             id: "ipc-test".into(),
             address: "127.0.0.1:9099".into(),
-            transport: ListenerTransportConfig {
-                protocol: "tcp".into(),
-            },
             application: ListenerApplicationConfig {
-                protocol: "raw".into(),
+                protocol: "tcp".into(),
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
             tls: Default::default(),

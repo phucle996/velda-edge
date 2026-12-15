@@ -79,15 +79,15 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		if !l.Enabled {
 			continue
 		}
-		if l.TransportProtocol == "udp" && (l.ApplicationProtocol == "http" || l.ApplicationProtocol == "grpc") && !l.TLSEnabled {
-			return errx.Validation("missing_tls", fmt.Sprintf("listener %q: udp/%s (QUIC) requires tls.enabled = true", l.ID, l.ApplicationProtocol))
+		if listener.IsQUIC(l.Protocol) && !l.TLSEnabled {
+			return errx.Validation("missing_tls", fmt.Sprintf("listener %q: %s (QUIC) requires tls.enabled = true", l.ID, l.Protocol))
 		}
 		if l.TLSEnabled {
 			hasTLSListener = true
 		}
 		for _, prev := range enabledListeners {
-			if prev.TransportProtocol == l.TransportProtocol && listener.AddressesOverlap(prev.Address, l.Address) {
-				return errx.Validation("listener_port_conflict", fmt.Sprintf("listeners %q (%s://%s) and %q (%s://%s) conflict on bind address", prev.ID, prev.TransportProtocol, prev.Address, l.ID, l.TransportProtocol, l.Address))
+			if listener.SocketTransport(prev.Protocol) == listener.SocketTransport(l.Protocol) && listener.AddressesOverlap(prev.Address, l.Address) {
+				return errx.Validation("listener_port_conflict", fmt.Sprintf("listeners %q (%s://%s) and %q (%s://%s) conflict on bind address", prev.ID, listener.SocketTransport(prev.Protocol), prev.Address, l.ID, listener.SocketTransport(l.Protocol), l.Address))
 			}
 		}
 		enabledListeners = append(enabledListeners, l)
@@ -172,7 +172,7 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 	}
 
 	for _, l := range enabledListeners {
-		if l.ApplicationProtocol != "ai" {
+		if l.Protocol != "ai" && l.Protocol != "ai_h3" {
 			continue
 		}
 		var pc listener.ProtocolConfig
@@ -326,8 +326,7 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		if !ok {
 			return errx.Validation("unknown_route_listener", fmt.Sprintf("route %q references unknown or disabled listener %q", rt.ID, rt.ListenerID))
 		}
-		lsnProto := strings.ToLower(strings.TrimSpace(lsn.ApplicationProtocol))
-		lsnTrans := strings.ToLower(strings.TrimSpace(lsn.TransportProtocol))
+		lsnProto := strings.ToLower(strings.TrimSpace(lsn.Protocol))
 
 		if rt.ETPID != "" {
 			if rt.UpstreamID != "" || rt.ContainerID != "" {
@@ -336,8 +335,8 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			if _, ok := etpMap[rt.ETPID]; !ok {
 				return errx.Validation("unknown_route_etp", fmt.Sprintf("route %q references unknown or disabled ETP %q", rt.ID, rt.ETPID))
 			}
-			if rt.Kind != "l4" || lsnProto != "etp" || lsnTrans != "tcp" {
-				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: ETP %q requires an L4 TCP 'etp' listener, got %s/%s/%s", rt.ID, rt.ETPID, rt.Kind, lsnTrans, lsnProto))
+			if rt.Kind != "l4" || lsnProto != "etp" {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: ETP %q requires an L4 'etp' listener, got %s/%s", rt.ID, rt.ETPID, rt.Kind, lsnProto))
 			}
 		} else if rt.ContainerID != "" {
 			if rt.UpstreamID != "" {
@@ -346,7 +345,7 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			if _, ok := containerMap[rt.ContainerID]; !ok {
 				return errx.Validation("unknown_route_container", fmt.Sprintf("route %q references unknown or disabled container %q", rt.ID, rt.ContainerID))
 			}
-			if rt.Kind != "l7" || lsnProto != "http" {
+			if rt.Kind != "l7" || (lsnProto != "http" && lsnProto != "http3") {
 				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: container %q requires an L7 HTTP listener, got %s/%s", rt.ID, rt.ContainerID, rt.Kind, lsnProto))
 			}
 		} else {
@@ -362,29 +361,29 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			upsTrans := strings.ToLower(strings.TrimSpace(ups.TransportProtocol))
 
 			switch lsnProto {
-			case "http":
+			case "http", "http3":
 				if rt.Kind != "l7" {
 					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: HTTP listener %q requires route kind 'l7', got %q", rt.ID, lsn.ID, rt.Kind))
 				}
 				if upsProto != "http1" && upsProto != "http2" && upsProto != "http3" {
 					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: HTTP listener %q cannot route to %q upstream %q (must be http1, http2, or http3)", rt.ID, lsn.ID, upsProto, ups.ID))
 				}
-			case "grpc":
+			case "grpc", "grpc_h3":
 				if rt.Kind != "l7" {
 					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q requires route kind 'l7', got %q", rt.ID, lsn.ID, rt.Kind))
 				}
 				if upsProto != "grpc" {
 					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q cannot route to %q upstream %q (must be grpc)", rt.ID, lsn.ID, upsProto, ups.ID))
 				}
-			case "raw":
+			case "tcp", "udp":
 				if rt.Kind != "l4" {
-					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw L4 listener %q requires route kind 'l4', got %q", rt.ID, lsn.ID, rt.Kind))
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: L4 %s listener %q requires route kind 'l4', got %q", rt.ID, lsnProto, lsn.ID, rt.Kind))
 				}
 				if upsProto != "raw" {
-					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw L4 listener %q cannot route to %q upstream %q (must be raw)", rt.ID, lsn.ID, upsProto, ups.ID))
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: L4 %s listener %q cannot route to %q upstream %q (must be raw)", rt.ID, lsnProto, lsn.ID, upsProto, ups.ID))
 				}
-				if lsnTrans != upsTrans {
-					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw listener %q transport %q does not match upstream %q transport %q", rt.ID, lsn.ID, lsnTrans, ups.ID, upsTrans))
+				if lsnProto != upsTrans && !(lsnProto == "tcp" && upsTrans == "rdma") {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: L4 %s listener %q does not match upstream %q transport %q", rt.ID, lsnProto, lsn.ID, ups.ID, upsTrans))
 				}
 			}
 
@@ -708,13 +707,12 @@ func buildListenersDomain(items []listener.Listener) (json.RawMessage, error) {
 			continue
 		}
 		app := map[string]any{
-			"protocol":  l.ApplicationProtocol,
+			"protocol":  l.Protocol,
 			"streaming": l.Streaming,
 		}
 		entry := map[string]any{
 			"id":          l.ID,
 			"address":     l.Address,
-			"transport":   map[string]any{"protocol": l.TransportProtocol},
 			"application": app,
 			"tls":         map[string]any{"enabled": l.TLSEnabled},
 		}

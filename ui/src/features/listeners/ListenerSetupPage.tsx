@@ -38,6 +38,9 @@ import {
   duplicateListenerForm,
   getListenerValidationWarnings,
   hydrateListenerForm,
+  isL4OrAiProtocol,
+  isQuicProtocol,
+  isUdpProtocol,
   listenerProtoLabel,
   listenerProtoTone,
   type AppProto,
@@ -154,14 +157,14 @@ export function ListenerSetupPage() {
   }, [editingListener, routes]);
 
   const streamingSummary = useMemo(() => {
-    if (form.appProto === 'raw') return 'L4 direct';
-    if (form.appProto === 'etp') return 'L4 ETP Router';
-    if (form.appProto === 'ai') return 'SSE stream: true';
+    if (form.protocol === 'tcp' || form.protocol === 'udp') return 'L4 direct';
+    if (form.protocol === 'etp') return 'L4 ETP Router';
+    if (form.protocol === 'ai' || form.protocol === 'ai_h3') return 'SSE stream: true';
     if (form.streamClient && form.streamServer) return 'duplex';
     if (form.streamClient) return 'client';
     if (form.streamServer) return 'server';
     return 'buffered';
-  }, [form.appProto, form.streamClient, form.streamServer]);
+  }, [form.protocol, form.streamClient, form.streamServer]);
 
   const handleSave = async (message: string) => {
     const targetId = editingListener ? editingListener.id : payload.id;
@@ -234,8 +237,8 @@ export function ListenerSetupPage() {
                     ? `Clone ${duplicateId}`
                     : 'New Listener'}
               </h1>
-              <Badge tone={listenerProtoTone(form.transport, form.appProto)} className="mono">
-                {listenerProtoLabel(form.transport, form.appProto)}
+              <Badge tone={listenerProtoTone(form.protocol)} className="mono">
+                {listenerProtoLabel(form.protocol)}
               </Badge>
               <Badge tone={form.ingressMode === 'xdp' ? 'purple' : 'neutral'} className="mono">
                 {form.ingressMode === 'xdp'
@@ -336,7 +339,7 @@ export function ListenerSetupPage() {
                   </label>
                 }
               >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <Field label="Listener ID" hint="slug" required>
                     <Input
                       className="mono"
@@ -355,54 +358,30 @@ export function ListenerSetupPage() {
                       placeholder="0.0.0.0:8080"
                     />
                   </Field>
-                  <Field label="Transport Protocol" required>
+                  <Field label="Protocol" required>
                     <Select
-                      value={form.transport}
-                      disabled={!canWrite}
-                      onChange={(e) => {
-                        const nextTransport = e.target.value as 'tcp' | 'udp';
-                        const needsQuicTls =
-                          nextTransport === 'udp' &&
-                          (form.appProto === 'http' ||
-                            form.appProto === 'grpc' ||
-                            form.appProto === 'ai');
-                        updateForm({
-                          transport: nextTransport,
-                          ...(needsQuicTls ? { tlsEnabled: true } : {}),
-                          ...(nextTransport === 'tcp' && form.xdp.engine === 'af_xdp'
-                            ? { xdp: { ...form.xdp, engine: 'pass_filter' } }
-                            : {}),
-                        });
-                      }}
-                    >
-                      <option value="tcp">TCP (HTTP/1.1, HTTP/2, gRPC, AI)</option>
-                      <option value="udp">UDP (HTTP/3 QUIC, gRPC/QUIC, AI/H3, Raw)</option>
-                    </Select>
-                  </Field>
-                  <Field label="Protocol Family" required>
-                    <Select
-                      value={form.appProto}
+                      value={form.protocol}
                       disabled={!canWrite}
                       onChange={(e) => {
                         const next = e.target.value as AppProto;
-                        const needsQuicTls =
-                          form.transport === 'udp' &&
-                          (next === 'http' || next === 'grpc' || next === 'ai');
                         updateForm({
-                          appProto: next,
-                          ...(next === 'etp' ? { transport: 'tcp' } : {}),
-                          ...(next === 'etp' && form.xdp.engine === 'af_xdp'
+                          protocol: next,
+                          ...(isQuicProtocol(next) ? { tlsEnabled: true } : {}),
+                          ...(!isUdpProtocol(next) && form.xdp.engine === 'af_xdp'
                             ? { xdp: { ...form.xdp, engine: 'pass_filter' } }
                             : {}),
-                          ...(needsQuicTls ? { tlsEnabled: true } : {}),
                         });
                       }}
                     >
-                      <option value="http">http (HTTP/1.1, H2, H3)</option>
-                      <option value="grpc">grpc (gRPC H2 / QUIC)</option>
-                      <option value="raw">raw (L4 TCP / UDP)</option>
+                      <option value="http">http (HTTP/1.1 &amp; HTTP/2)</option>
+                      <option value="http3">http3 (HTTP/3 QUIC)</option>
+                      <option value="grpc">grpc (gRPC HTTP/2)</option>
+                      <option value="grpc_h3">grpc_h3 (gRPC QUIC)</option>
+                      <option value="tcp">tcp (L4 Direct TCP)</option>
+                      <option value="udp">udp (L4 Direct UDP)</option>
                       <option value="etp">etp (L4 Binary ETP Router)</option>
-                      <option value="ai">ai (Native OpenAI AI Gateway)</option>
+                      <option value="ai">ai (AI Gateway H1/H2)</option>
+                      <option value="ai_h3">ai_h3 (AI Gateway HTTP/3)</option>
                     </Select>
                   </Field>
                 </div>
@@ -418,7 +397,7 @@ export function ListenerSetupPage() {
                     <span>TLS Termination (matches profiles under TLS / mTLS)</span>
                   </label>
 
-                  {form.appProto !== 'raw' && form.appProto !== 'etp' && form.appProto !== 'ai' && (
+                  {!isL4OrAiProtocol(form.protocol) && (
                     <div className="flex items-center gap-4">
                       <span className="text-[11.5px] font-medium text-slate-500 dark:text-[#8E95A5]">
                         Streaming:
@@ -529,8 +508,9 @@ export function ListenerSetupPage() {
                           }
                         >
                           <option value="pass_filter">PassFilter (TCP &amp; UDP driver filter)</option>
-                          <option value="af_xdp" disabled={form.transport !== 'udp'}>
-                            AF_XDP (UDP UMEM kernel-bypass){form.transport !== 'udp' ? ' — UDP only' : ''}
+                          <option value="af_xdp" disabled={!isUdpProtocol(form.protocol)}>
+                            AF_XDP (UDP UMEM kernel-bypass)
+                            {!isUdpProtocol(form.protocol) ? ' — UDP protocols only' : ''}
                           </option>
                         </Select>
                       </Field>
@@ -608,7 +588,7 @@ export function ListenerSetupPage() {
                 )}
               </Panel>
 
-              {form.appProto !== 'raw' && form.appProto !== 'etp' && form.appProto !== 'ai' && (
+              {!isL4OrAiProtocol(form.protocol) && (
                 <Panel
                   title="Telemetry Sampling"
                   subtitle="Explicit per-listener observability sampling ratio (0.0 disables, 1.0 samples 100% of requests)."
@@ -645,7 +625,7 @@ export function ListenerSetupPage() {
               )}
 
               <ProtocolConfigFields
-                appProto={form.appProto}
+                protocol={form.protocol}
                 form={form}
                 etps={etps}
                 llmUpstreams={llmUpstreams}
@@ -666,11 +646,8 @@ export function ListenerSetupPage() {
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-slate-500 dark:text-[#8E95A5]">Protocol</dt>
                 <dd className="flex items-center gap-1">
-                  <Badge tone="neutral" className="mono">
-                    {form.transport.toUpperCase()}
-                  </Badge>
-                  <Badge tone={listenerProtoTone(form.transport, form.appProto)} className="mono">
-                    {listenerProtoLabel(form.transport, form.appProto)}
+                  <Badge tone={listenerProtoTone(form.protocol)} className="mono">
+                    {listenerProtoLabel(form.protocol)}
                   </Badge>
                 </dd>
               </div>
@@ -704,7 +681,7 @@ export function ListenerSetupPage() {
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-slate-500 dark:text-[#8E95A5]">Sampling</dt>
                 <dd className="mono text-[#24292E] dark:text-[#F0F2F5]">
-                  {form.appProto === 'raw' || form.appProto === 'etp'
+                  {isL4OrAiProtocol(form.protocol)
                     ? '—'
                     : `${Math.round(Math.max(0, Math.min(1, form.samplingRate)) * 100)}%`}
                 </dd>

@@ -220,26 +220,18 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		return errx.Validation("invalid_address", fmt.Sprintf("listener port %q must be between 1 and 65535", portStr))
 	}
 
-	req.TransportProtocol = strings.ToLower(strings.TrimSpace(req.TransportProtocol))
-	if req.TransportProtocol != "tcp" && req.TransportProtocol != "udp" {
-		return errx.Validation("invalid_transport", "transport_protocol is required and must be 'tcp' or 'udp'")
-	}
-
-	req.ApplicationProtocol = strings.ToLower(strings.TrimSpace(req.ApplicationProtocol))
-	switch req.ApplicationProtocol {
-	case "http", "grpc", "raw", "etp", "ai":
+	req.Protocol = strings.ToLower(strings.TrimSpace(req.Protocol))
+	switch req.Protocol {
+	case "http", "http3", "grpc", "grpc_h3", "tcp", "udp", "etp", "ai", "ai_h3":
 	default:
-		return errx.Validation("invalid_application", "application_protocol is required and must be a protocol family: http, grpc, raw, etp, or ai")
+		return errx.Validation("invalid_protocol", "protocol is required and must be one of: http, http3, grpc, grpc_h3, tcp, udp, etp, ai, ai_h3")
 	}
 
-	if req.ApplicationProtocol == "etp" && req.TransportProtocol != "tcp" {
-		return errx.Validation("invalid_transport", "etp listener requires transport_protocol = 'tcp'")
+	if IsQUIC(req.Protocol) && !req.TLSEnabled {
+		return errx.Validation("missing_tls", fmt.Sprintf("%s listener requires tls_enabled = true (QUIC mandates TLS 1.3)", req.Protocol))
 	}
 
-	if req.TransportProtocol == "udp" && (req.ApplicationProtocol == "http" || req.ApplicationProtocol == "grpc" || req.ApplicationProtocol == "ai") && !req.TLSEnabled {
-		return errx.Validation("missing_tls", fmt.Sprintf("udp/%s listener requires tls_enabled = true (QUIC mandates TLS 1.3)", req.ApplicationProtocol))
-	}
-
+	isNonL7Stream := req.Protocol == "tcp" || req.Protocol == "udp" || req.Protocol == "etp" || req.Protocol == "ai" || req.Protocol == "ai_h3"
 	cleanStreaming := make([]string, 0, len(req.Streaming))
 	seen := map[string]bool{}
 	for _, s := range req.Streaming {
@@ -247,8 +239,8 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		if v != "client" && v != "server" {
 			return errx.Validation("invalid_streaming", fmt.Sprintf("invalid streaming mode %q (expected client or server)", s))
 		}
-		if req.ApplicationProtocol == "raw" || req.ApplicationProtocol == "etp" || req.ApplicationProtocol == "ai" {
-			return errx.Validation("invalid_streaming", req.ApplicationProtocol+" listener does not support L7 streaming flags")
+		if isNonL7Stream {
+			return errx.Validation("invalid_streaming", req.Protocol+" listener does not support L7 streaming flags")
 		}
 		if !seen[v] {
 			seen[v] = true
@@ -257,7 +249,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 	req.Streaming = cleanStreaming
 
-	if req.ApplicationProtocol == "raw" || req.ApplicationProtocol == "etp" || req.ApplicationProtocol == "ai" {
+	if isNonL7Stream {
 		req.TelemetrySampling = nil
 	} else {
 		if len(req.TelemetrySampling) == 0 || string(req.TelemetrySampling) == "null" {
@@ -282,33 +274,31 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 
 	var normalized ProtocolConfig
-	switch req.ApplicationProtocol {
+	switch req.Protocol {
 	case "http":
-		if req.TransportProtocol == "udp" {
-			if err := validateHttp3(pc.Http3); err != nil {
-				return err
-			}
-			normalized = ProtocolConfig{Http3: pc.Http3}
-		} else {
-			if err := validateHttp1(pc.Http1); err != nil {
-				return err
-			}
-			if err := validateHttp2(pc.Http2); err != nil {
-				return err
-			}
-			normalized = ProtocolConfig{Http1: pc.Http1, Http2: pc.Http2}
+		if err := validateHttp1(pc.Http1); err != nil {
+			return err
 		}
-	case "grpc":
+		if err := validateHttp2(pc.Http2); err != nil {
+			return err
+		}
+		normalized = ProtocolConfig{Http1: pc.Http1, Http2: pc.Http2}
+	case "http3":
+		if err := validateHttp3(pc.Http3); err != nil {
+			return err
+		}
+		normalized = ProtocolConfig{Http3: pc.Http3}
+	case "grpc", "grpc_h3":
 		if err := validateGrpc(pc.Grpc); err != nil {
 			return err
 		}
 		normalized = ProtocolConfig{Grpc: pc.Grpc}
-	case "raw", "etp":
+	case "tcp", "udp", "etp":
 		if err := validateRaw(pc.Raw); err != nil {
 			return err
 		}
 		normalized = ProtocolConfig{Raw: pc.Raw}
-	case "ai":
+	case "ai", "ai_h3":
 		if err := validateAi(pc.Ai); err != nil {
 			return err
 		}
@@ -334,8 +324,8 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		switch xdp.Engine {
 		case "pass_filter":
 		case "af_xdp":
-			if req.TransportProtocol != "udp" {
-				return errx.Validation("invalid_xdp", "xdp.engine 'af_xdp' requires UDP transport")
+			if !IsUDP(req.Protocol) {
+				return errx.Validation("invalid_xdp", "xdp.engine 'af_xdp' requires a UDP protocol (http3, grpc_h3, udp, or ai_h3)")
 			}
 		default:
 			return errx.Validation("invalid_xdp", "xdp.engine must be 'pass_filter' or 'af_xdp'")

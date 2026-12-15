@@ -990,14 +990,14 @@ function AiSection({
 }
 
 export function ProtocolConfigFields({
-  appProto,
+  protocol,
   form,
   etps = [],
   llmUpstreams = [],
   disabled,
   onChange,
 }: {
-  appProto: AppProto;
+  protocol: AppProto;
   form: ListenerFormState;
   etps?: ETP[];
   llmUpstreams?: LlmUpstream[];
@@ -1006,7 +1006,7 @@ export function ProtocolConfigFields({
 }) {
   return (
     <>
-      {appProto === 'http' && form.transport === 'tcp' && (
+      {protocol === 'http' && (
         <>
           <Http1Section
             value={form.http1}
@@ -1020,28 +1020,28 @@ export function ProtocolConfigFields({
           />
         </>
       )}
-      {appProto === 'http' && form.transport === 'udp' && (
+      {protocol === 'http3' && (
         <Http3Section
           value={form.http3}
           disabled={disabled}
           onChange={(http3) => onChange({ http3 })}
         />
       )}
-      {appProto === 'grpc' && (
+      {(protocol === 'grpc' || protocol === 'grpc_h3') && (
         <GrpcSection
           value={form.grpc}
           disabled={disabled}
           onChange={(grpc) => onChange({ grpc })}
         />
       )}
-      {(appProto === 'raw' || appProto === 'etp') && (
+      {(protocol === 'tcp' || protocol === 'udp' || protocol === 'etp') && (
         <RawSection
           value={form.raw}
           disabled={disabled}
           onChange={(raw) => onChange({ raw })}
         />
       )}
-      {appProto === 'ai' && (
+      {(protocol === 'ai' || protocol === 'ai_h3') && (
         <AiSection
           value={form.ai}
           etps={etps}

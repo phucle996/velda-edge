@@ -4,9 +4,6 @@
     {
       "id": "http-in",
       "address": "127.0.0.1:61080",
-      "transport": {
-        "protocol": "tcp"
-      },
       "application": {
         "protocol": "http",
         "streaming": []
@@ -28,9 +25,6 @@
     {
       "id": "web-in",
       "address": "127.0.0.1:61443",
-      "transport": {
-        "protocol": "tcp"
-      },
       "application": {
         "protocol": "http",
         "streaming": [
@@ -67,9 +61,6 @@
     {
       "id": "grpc-in",
       "address": "127.0.0.1:61051",
-      "transport": {
-        "protocol": "tcp"
-      },
       "application": {
         "protocol": "grpc",
         "streaming": [
@@ -96,11 +87,8 @@
     {
       "id": "h3-in",
       "address": "127.0.0.1:61444",
-      "transport": {
-        "protocol": "udp"
-      },
       "application": {
-        "protocol": "http",
+        "protocol": "http3",
         "streaming": []
       },
       "tls": {
@@ -121,11 +109,8 @@
     {
       "id": "tcp-ingress",
       "address": "127.0.0.1:61900",
-      "transport": {
-        "protocol": "tcp"
-      },
       "application": {
-        "protocol": "raw",
+        "protocol": "tcp",
         "streaming": []
       },
       "tls": {

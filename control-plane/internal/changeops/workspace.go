@@ -292,8 +292,8 @@ func (s *Service) saveListener(isCreate bool) gin.HandlerFunc {
 				errx.Write(c, errx.Conflict("duplicate_listener_id", fmt.Sprintf("listener %q already exists", id), nil))
 				return
 			}
-			if it.ID != id && reqEnabled && it.Enabled && it.TransportProtocol == req.TransportProtocol && listener.AddressesOverlap(it.Address, req.Address) {
-				errx.Write(c, errx.Conflict("listener_port_conflict", fmt.Sprintf("bind address %s://%s conflicts with listener %q (%s://%s)", req.TransportProtocol, req.Address, it.ID, it.TransportProtocol, it.Address), nil))
+			if it.ID != id && reqEnabled && it.Enabled && listener.SocketTransport(it.Protocol) == listener.SocketTransport(req.Protocol) && listener.AddressesOverlap(it.Address, req.Address) {
+				errx.Write(c, errx.Conflict("listener_port_conflict", fmt.Sprintf("bind address %s://%s conflicts with listener %q (%s://%s)", listener.SocketTransport(req.Protocol), req.Address, it.ID, listener.SocketTransport(it.Protocol), it.Address), nil))
 				return
 			}
 		}

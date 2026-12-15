@@ -171,9 +171,10 @@ pub fn build_plugin_table(
     for l in listeners {
         if let Ok(addr) = l.address.parse::<std::net::SocketAddr>() {
             let (ip, port_be) = velda_sock::socket_addr_to_raw(addr);
-            let proto = match l.transport.protocol.to_ascii_lowercase().as_str() {
-                "udp" => velda_sock::socket::SocketProtocol::Udp,
-                _ => velda_sock::socket::SocketProtocol::Tcp,
+            let proto = if l.is_udp() {
+                velda_sock::socket::SocketProtocol::Udp
+            } else {
+                velda_sock::socket::SocketProtocol::Tcp
             };
             desired_traffic.push((ip, port_be, proto, l.id.clone()));
         }
@@ -280,9 +281,7 @@ mod tests {
     #[test]
     fn route_plugin_plans() {
         use velda_core::StreamingMode;
-        use velda_sync::domain::listener::{
-            ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
-        };
+        use velda_sync::domain::listener::{ListenerApplicationConfig, ListenerConfig};
         use velda_sync::domain::route::{RouteConfig, RouteMatch, RouteTimeouts};
         use velda_sync::domain::upstream::parse_upstreams;
 
@@ -312,9 +311,6 @@ mod tests {
         let listeners = vec![ListenerConfig {
             id: "http-in".into(),
             address: "0.0.0.0:8080".into(),
-            transport: ListenerTransportConfig {
-                protocol: "tcp".into(),
-            },
             application: ListenerApplicationConfig {
                 protocol: "http1".into(),
                 streaming: StreamingMode::DISABLED,
