@@ -18,18 +18,33 @@ pub struct RunningGateway {
     pub shadow: Vec<ShadowHandle>,
     pub traffic_handles: Vec<TrafficHandleSlot>,
     pub engine_handle: IngressHandle,
-    worker_threads: Vec<std::thread::JoinHandle<()>>,
+    frontline_threads: Vec<std::thread::JoinHandle<()>>,
+    shadow_threads: Vec<std::thread::JoinHandle<()>>,
+    shadow_shutdown_tx: watch::Sender<bool>,
     supervisor_driver: tokio::task::JoinHandle<()>,
 }
 
 impl RunningGateway {
     pub async fn shutdown_and_join(self) -> Result<(), EdgeError> {
-        let worker_threads = self.worker_threads;
+        let frontline_threads = self.frontline_threads;
+        let shadow_threads = self.shadow_threads;
+        let shadow_shutdown_tx = self.shadow_shutdown_tx;
         let join_res = tokio::task::spawn_blocking(move || {
             let mut first_err = None;
-            for handle in worker_threads {
+            for handle in frontline_threads {
                 if let Err(e) = handle.join() {
-                    tracing::error!("Worker thread panicked: {:?}", e);
+                    tracing::error!("Frontline worker thread panicked: {:?}", e);
+                    if first_err.is_none() {
+                        first_err = Some(EdgeError::Internal("Worker thread panicked".into()));
+                    }
+                }
+            }
+            // Release shadow workers only after all frontline workers finished draining in-flight
+            // requests so shadow-owned ETP/background reactors stay alive during drain.
+            let _ = shadow_shutdown_tx.send(true);
+            for handle in shadow_threads {
+                if let Err(e) = handle.join() {
+                    tracing::error!("Shadow worker thread panicked: {:?}", e);
                     if first_err.is_none() {
                         first_err = Some(EdgeError::Internal("Worker thread panicked".into()));
                     }
@@ -81,6 +96,8 @@ pub fn start_gateway(
     let (supervisor, supervisor_driver) = spawn_supervisor(shutdown.clone());
 
     let pair_count = shard_contexts.len();
+    super::drain::init_worker_drain(pair_count);
+    let (shadow_shutdown_tx, shadow_shutdown_rx) = watch::channel(false);
     tracing::info!(
         l3_domains = etp_lane_plan.l3_domains,
         etp_lanes = etp_lane_plan.total_lanes,
@@ -88,7 +105,8 @@ pub fn start_gateway(
         workers = pair_count,
         "Planned L3-aligned linear ETP lanes (ceil(cores_in_l3 / 8))"
     );
-    let mut worker_threads = Vec::with_capacity(pair_count * 2);
+    let mut frontline_threads = Vec::with_capacity(pair_count);
+    let mut shadow_threads = Vec::with_capacity(pair_count);
     let mut traffic_handles = Vec::with_capacity(pair_count);
     let mut shadow = Vec::with_capacity(pair_count);
     let registry = global_worker_registry();
@@ -128,11 +146,11 @@ pub fn start_gateway(
             lane_ctx,
             cpu_pinning,
             shared_runtime.clone(),
-            shutdown.clone(),
+            shadow_shutdown_rx.clone(),
             traffic_handle_rx,
         );
         registry.set_state(w_id, WorkerRole::Shadow, WorkerState::Running);
-        worker_threads.push(shadow_join);
+        shadow_threads.push(shadow_join);
 
         let frontline_join = spawn_frontline_worker(
             lane_ctx,
@@ -145,7 +163,7 @@ pub fn start_gateway(
             Arc::clone(&traffic_slot),
             shutdown.clone(),
         )?;
-        worker_threads.push(frontline_join);
+        frontline_threads.push(frontline_join);
         traffic_handles.push(traffic_slot);
         shadow.push(shadow_handle);
     }
@@ -155,7 +173,9 @@ pub fn start_gateway(
         shadow,
         traffic_handles,
         engine_handle,
-        worker_threads,
+        frontline_threads,
+        shadow_threads,
+        shadow_shutdown_tx,
         supervisor_driver,
     })
 }

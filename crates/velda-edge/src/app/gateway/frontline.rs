@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use tokio::sync::watch;
 use velda_core::worker::{
     WorkerId, WorkerLaneContext, WorkerRole, WorkerState, global_worker_registry,
@@ -105,6 +107,14 @@ pub(super) fn spawn_frontline_worker(
                     );
                 }
                 reg.set_state(w_id, WorkerRole::Traffic, WorkerState::Draining);
+                let remaining = super::drain::drain_worker_inflight(Duration::from_secs(15)).await;
+                if remaining > 0 {
+                    tracing::warn!(
+                        worker = worker_id,
+                        remaining,
+                        "Graceful drain timeout reached with requests still in flight"
+                    );
+                }
             });
 
             reg.set_state(w_id, WorkerRole::Traffic, WorkerState::Stopped);

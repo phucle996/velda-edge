@@ -1,3 +1,4 @@
+pub(crate) mod drain;
 mod frontline;
 mod shadow;
 mod supervisor;

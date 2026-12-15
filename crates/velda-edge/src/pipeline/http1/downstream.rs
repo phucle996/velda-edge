@@ -18,6 +18,7 @@ use velda_sock::Connection;
 use velda_tls::TlsServerEngine;
 
 use super::pipe;
+use crate::app::gateway::drain::{enter_inflight_request, is_worker_draining};
 use crate::pipeline::DownstreamMeta;
 use crate::runtime::SharedRuntime;
 use crate::upstream::HttpUpstream;
@@ -825,9 +826,10 @@ pub(crate) async fn run_http1_loop<IO>(
             }
         };
 
+        let _inflight = enter_inflight_request();
         requests_served += 1;
         let reach_max_keepalive = requests_served >= config.max_keepalive_requests;
-        if reach_max_keepalive {
+        if reach_max_keepalive || is_worker_draining() {
             conn.close_requested = true;
         }
         let rt = runtime.load();
@@ -1472,7 +1474,7 @@ pub(crate) async fn run_http1_loop<IO>(
             break;
         }
 
-        if reach_max_keepalive || conn.close_requested {
+        if reach_max_keepalive || conn.close_requested || is_worker_draining() {
             tracing::debug!(
                 listener = %meta.listener_id,
                 requests_served,

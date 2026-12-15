@@ -30,6 +30,7 @@ use super::{
     header_has_close, lookup_ai_cache, parse_content_length, parse_status_code,
     store_ai_cache_miss, write_vectored_all,
 };
+use crate::app::gateway::drain::enter_inflight_request;
 use crate::pipeline::http3::{
     Http3Responder, Http3WorkerPool, get_or_init_h3_workers, send_outgoing_packets,
 };
@@ -132,6 +133,7 @@ async fn handle_ai_h3_request(
     fallback_max_body: usize,
     runtime: SharedRuntime,
 ) {
+    let _inflight = enter_inflight_request();
     let rt = runtime.load();
     let ai_rt = rt.ai.clone();
     let Some(listener) = ai_rt.listener(listener_hash).cloned() else {

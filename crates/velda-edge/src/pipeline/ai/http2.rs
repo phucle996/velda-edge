@@ -34,6 +34,7 @@ use super::{
     header_has_close, lookup_ai_cache, parse_content_length, parse_status_code,
     store_ai_cache_miss, write_vectored_all,
 };
+use crate::app::gateway::drain::enter_inflight_request;
 use crate::runtime::SharedRuntime;
 use crate::runtime::ai::AiCacheRuntime;
 use crate::upstream::ai::AiUpstream;
@@ -133,6 +134,7 @@ async fn handle_ai_h2_stream(
     listener: Arc<crate::runtime::ai::AiListenerRuntime>,
     max_body_bytes: usize,
 ) {
+    let _inflight = enter_inflight_request();
     let now_unix = velda_core::clock::coarse_sec();
     let method_bytes = req_head.method.as_str().as_bytes();
     let raw_path = req_head

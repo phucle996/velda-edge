@@ -26,6 +26,7 @@ use super::{
     header_has_chunked, header_has_close, lookup_ai_cache, parse_content_length, parse_status_code,
     reason_phrase, shrink_scratch, store_ai_cache_miss, write_vectored_all,
 };
+use crate::app::gateway::drain::{enter_inflight_request, is_worker_draining};
 use crate::runtime::SharedRuntime;
 use crate::runtime::ai::{AiCacheRuntime, AiGatewayRuntime, AiListenerRuntime};
 use crate::upstream::ai::AiUpstream;
@@ -390,6 +391,9 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             listener.max_body_bytes
         };
 
+        if is_worker_draining() && read_buf.is_empty() {
+            return;
+        }
         let req = match read_http_head(&mut stream, &mut read_buf, idle_timeout).await {
             Ok(Some(r)) => r,
             Ok(None) => return,
@@ -399,7 +403,8 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             }
         };
 
-        let keep_alive = req.keep_alive;
+        let _inflight = enter_inflight_request();
+        let keep_alive = req.keep_alive && !is_worker_draining();
         let now_unix = velda_core::clock::coarse_sec();
 
         let endpoint_res =
@@ -743,6 +748,9 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
             Err(UpstreamForwardErr::MidStreamIo) => return,
+        }
+        if is_worker_draining() {
+            return;
         }
     }
 }
