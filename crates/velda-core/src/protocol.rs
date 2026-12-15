@@ -1,23 +1,27 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ProtocolFamily {
-    Raw,
+pub enum Protocol {
+    Tcp,
+    Udp,
     Http,
-    GrpcTcp,
-    GrpcUdp,
+    Http3,
+    GrpcH2,
+    GrpcH3,
     Etp,
     Ai,
 }
 
-impl ProtocolFamily {
+impl Protocol {
     #[inline]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "raw" | "l4" | "tcp" | "udp" => Some(Self::Raw),
-            "http" | "http1" | "http2" | "http3" => Some(Self::Http),
-            "grpc" => Some(Self::GrpcTcp),
-            "grpc_h3" => Some(Self::GrpcUdp),
+            "tcp" => Some(Self::Tcp),
+            "udp" => Some(Self::Udp),
+            "http" | "http1" | "http2" => Some(Self::Http),
+            "http3" => Some(Self::Http3),
+            "grpc_h2" => Some(Self::GrpcH2),
+            "grpc_h3" => Some(Self::GrpcH3),
             "etp" => Some(Self::Etp),
-            "ai" | "ai_h3" => Some(Self::Ai),
+            "ai" => Some(Self::Ai),
             _ => None,
         }
     }
@@ -28,22 +32,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_family() {
-        assert_eq!(ProtocolFamily::parse("http"), Some(ProtocolFamily::Http));
-        assert_eq!(ProtocolFamily::parse("http1"), Some(ProtocolFamily::Http));
-        assert_eq!(ProtocolFamily::parse("http2"), Some(ProtocolFamily::Http));
-        assert_eq!(ProtocolFamily::parse("http3"), Some(ProtocolFamily::Http));
-        assert_eq!(ProtocolFamily::parse("grpc"), Some(ProtocolFamily::GrpcTcp));
-        assert_eq!(
-            ProtocolFamily::parse("grpc_h3"),
-            Some(ProtocolFamily::GrpcUdp)
-        );
-        assert_eq!(ProtocolFamily::parse("raw"), Some(ProtocolFamily::Raw));
-        assert_eq!(ProtocolFamily::parse("tcp"), Some(ProtocolFamily::Raw));
-        assert_eq!(ProtocolFamily::parse("udp"), Some(ProtocolFamily::Raw));
-        assert_eq!(ProtocolFamily::parse("etp"), Some(ProtocolFamily::Etp));
-        assert_eq!(ProtocolFamily::parse("ai"), Some(ProtocolFamily::Ai));
-        assert_eq!(ProtocolFamily::parse("ai_h3"), Some(ProtocolFamily::Ai));
-        assert_eq!(ProtocolFamily::parse("unknown"), None);
+    fn parse_protocol() {
+        assert_eq!(Protocol::parse("tcp"), Some(Protocol::Tcp));
+        assert_eq!(Protocol::parse("udp"), Some(Protocol::Udp));
+        assert_eq!(Protocol::parse("http"), Some(Protocol::Http));
+        assert_eq!(Protocol::parse("http1"), Some(Protocol::Http));
+        assert_eq!(Protocol::parse("http2"), Some(Protocol::Http));
+        assert_eq!(Protocol::parse("http3"), Some(Protocol::Http3));
+        assert_eq!(Protocol::parse("grpc_h2"), Some(Protocol::GrpcH2));
+        assert_eq!(Protocol::parse("grpc_h3"), Some(Protocol::GrpcH3));
+        assert_eq!(Protocol::parse("etp"), Some(Protocol::Etp));
+        assert_eq!(Protocol::parse("ai"), Some(Protocol::Ai));
+        assert_eq!(Protocol::parse("raw"), None);
+        assert_eq!(Protocol::parse("grpc"), None);
+        assert_eq!(Protocol::parse("ai_h3"), None);
+        assert_eq!(Protocol::parse("unknown"), None);
     }
 }

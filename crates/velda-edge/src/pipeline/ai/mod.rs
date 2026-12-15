@@ -1,6 +1,5 @@
 pub mod http1;
 pub mod http2;
-pub mod http3;
 
 use std::io::IoSlice;
 use std::sync::Arc;
@@ -728,5 +727,3 @@ pub async fn handle_ai_tcp(
         .await;
     }
 }
-
-pub(crate) use http3::handle_ai_http3_udp;

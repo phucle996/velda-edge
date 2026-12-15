@@ -44,30 +44,27 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 
 	req.ApplicationProtocol = strings.ToLower(strings.TrimSpace(req.ApplicationProtocol))
 	switch req.ApplicationProtocol {
-	case "http1", "http2", "http3", "grpc", "raw":
+	case "tcp", "udp", "http1", "http2", "http3", "grpc_h2", "grpc_h3":
 	default:
-		return errx.Validation("invalid_application", "application_protocol is required and must be http1, http2, http3, grpc, or raw")
+		return errx.Validation("invalid_application", "application_protocol is required and must be tcp, udp, http1, http2, http3, grpc_h2, or grpc_h3")
 	}
 
 	switch req.ApplicationProtocol {
-	case "http1", "http2":
+	case "tcp", "http1", "http2", "grpc_h2":
 		if req.TransportProtocol != "tcp" && req.TransportProtocol != "rdma" {
 			return errx.Validation("protocol_mismatch", fmt.Sprintf("%s upstream requires tcp or rdma transport", req.ApplicationProtocol))
 		}
-	case "http3":
+	case "http3", "grpc_h3":
 		if req.TransportProtocol != "quic" && req.TransportProtocol != "udp" {
-			return errx.Validation("protocol_mismatch", "http3 upstream requires quic or udp transport")
+			return errx.Validation("protocol_mismatch", fmt.Sprintf("%s upstream requires quic or udp transport", req.ApplicationProtocol))
 		}
-	case "grpc":
-		if req.TransportProtocol != "tcp" && req.TransportProtocol != "quic" && req.TransportProtocol != "rdma" {
-			return errx.Validation("protocol_mismatch", "grpc upstream requires tcp, quic, or rdma transport")
-		}
-	case "raw":
-		if req.TransportProtocol != "tcp" && req.TransportProtocol != "udp" && req.TransportProtocol != "rdma" {
-			return errx.Validation("protocol_mismatch", "raw upstream requires tcp, udp, or rdma transport")
+	case "udp":
+		if req.TransportProtocol != "udp" {
+			return errx.Validation("protocol_mismatch", "udp upstream requires udp transport")
 		}
 	}
 
+	isL4 := req.ApplicationProtocol == "tcp" || req.ApplicationProtocol == "udp"
 	cleanStreaming := make([]string, 0, len(req.Streaming))
 	seen := map[string]bool{}
 	for _, s := range req.Streaming {
@@ -75,8 +72,8 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		if v != "client" && v != "server" {
 			return errx.Validation("invalid_streaming", fmt.Sprintf("invalid streaming mode %q", s))
 		}
-		if req.ApplicationProtocol == "raw" {
-			return errx.Validation("invalid_streaming", "raw upstream does not support L7 streaming")
+		if isL4 {
+			return errx.Validation("invalid_streaming", req.ApplicationProtocol+" upstream does not support L7 streaming")
 		}
 		if !seen[v] {
 			seen[v] = true
@@ -177,7 +174,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 	req.Pool, _ = json.Marshal(pool)
 
-	if req.ApplicationProtocol == "raw" {
+	if isL4 {
 		req.Buffer = nil
 	} else {
 		if len(req.Buffer) == 0 || string(req.Buffer) == "null" {

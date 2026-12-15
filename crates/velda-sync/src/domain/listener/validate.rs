@@ -11,7 +11,7 @@ use super::host_port::{
 use super::schema::{
     AltSvcConfig, GrpcListenerConfig, Http1ListenerConfig, Http2ListenerConfig,
     Http3ListenerConfig, ListenerConfig, ListenerTelemetrySamplingConfig, ListenerXdpConfig,
-    RawListenerConfig,
+    TcpListenerConfig,
 };
 
 fn validate_xdp(id: &str, is_udp: bool, xdp: Option<&ListenerXdpConfig>) -> Result<(), SyncError> {
@@ -230,8 +230,8 @@ fn validate_telemetry_sampling(
     app_protocol: &str,
     telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
 ) -> Result<(), SyncError> {
-    if matches!(app_protocol, "tcp" | "udp" | "etp" | "ai" | "ai_h3") {
-        if !matches!(app_protocol, "ai" | "ai_h3") && telemetry_sampling.is_some() {
+    if matches!(app_protocol, "tcp" | "udp" | "etp" | "ai") {
+        if app_protocol != "ai" && telemetry_sampling.is_some() {
             return Err(SyncError::Validation {
                 domain: "listeners".into(),
                 reason: format!(
@@ -264,9 +264,9 @@ fn validate_telemetry_sampling(
     Ok(())
 }
 
-fn validate_raw(id: &str, raw: &RawListenerConfig) -> Result<(), SyncError> {
-    check_idle_timeout(id, raw.idle_timeout_ms)?;
-    check_nonzero_fields(id, &[("copy_buffer_size", raw.copy_buffer_size == Some(0))])
+fn validate_tcp(id: &str, tcp: &TcpListenerConfig) -> Result<(), SyncError> {
+    check_idle_timeout(id, tcp.idle_timeout_ms)?;
+    check_nonzero_fields(id, &[("copy_buffer_size", tcp.copy_buffer_size == Some(0))])
 }
 
 pub fn validate_listeners(listeners: &mut [ListenerConfig]) -> Result<(), SyncError> {
@@ -378,7 +378,8 @@ pub fn validate_listeners_with_lkg(
                 if listener.http2.is_some()
                     || listener.grpc.is_some()
                     || listener.http3.is_some()
-                    || listener.raw.is_some()
+                    || listener.tcp.is_some()
+                    || listener.ai.is_some()
                 {
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
@@ -396,7 +397,8 @@ pub fn validate_listeners_with_lkg(
                 if listener.http1.is_some()
                     || listener.grpc.is_some()
                     || listener.http3.is_some()
-                    || listener.raw.is_some()
+                    || listener.tcp.is_some()
+                    || listener.ai.is_some()
                 {
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
@@ -410,11 +412,12 @@ pub fn validate_listeners_with_lkg(
                     validate_http2(&listener.id, h2)?;
                 }
             }
-            "grpc" | "grpc_h3" => {
+            "grpc_h2" | "grpc_h3" => {
                 if listener.http1.is_some()
                     || listener.http2.is_some()
                     || listener.http3.is_some()
-                    || listener.raw.is_some()
+                    || listener.tcp.is_some()
+                    || listener.ai.is_some()
                 {
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
@@ -432,7 +435,8 @@ pub fn validate_listeners_with_lkg(
                 if listener.http1.is_some()
                     || listener.http2.is_some()
                     || listener.grpc.is_some()
-                    || listener.raw.is_some()
+                    || listener.tcp.is_some()
+                    || listener.ai.is_some()
                 {
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
@@ -447,11 +451,15 @@ pub fn validate_listeners_with_lkg(
                 }
             }
             "http" => {
-                if listener.grpc.is_some() || listener.raw.is_some() || listener.http3.is_some() {
+                if listener.grpc.is_some()
+                    || listener.tcp.is_some()
+                    || listener.http3.is_some()
+                    || listener.ai.is_some()
+                {
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
                         reason: format!(
-                            "Listener '{}' has protocol 'http' but configures conflicting protocol blocks (must not specify http3, grpc, or raw)",
+                            "Listener '{}' has protocol 'http' but configures conflicting protocol blocks (must not specify http3, grpc, tcp, or ai)",
                             listener.id
                         ),
                     });
@@ -463,7 +471,7 @@ pub fn validate_listeners_with_lkg(
                     validate_http2(&listener.id, h2)?;
                 }
             }
-            "tcp" | "udp" | "etp" => {
+            "tcp" | "etp" => {
                 if listener.http1.is_some()
                     || listener.http2.is_some()
                     || listener.grpc.is_some()
@@ -478,22 +486,39 @@ pub fn validate_listeners_with_lkg(
                         ),
                     });
                 }
-                if let Some(ref raw) = listener.raw {
-                    validate_raw(&listener.id, raw)?;
+                if let Some(ref tcp) = listener.tcp {
+                    validate_tcp(&listener.id, tcp)?;
                 }
             }
-            "ai" | "ai_h3" => {
+            "udp" => {
                 if listener.http1.is_some()
                     || listener.http2.is_some()
                     || listener.grpc.is_some()
                     || listener.http3.is_some()
-                    || listener.raw.is_some()
+                    || listener.tcp.is_some()
+                    || listener.ai.is_some()
                 {
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
                         reason: format!(
-                            "Listener '{}' has protocol '{}' but configures conflicting protocol blocks",
-                            listener.id, listener.application.protocol
+                            "Listener '{}' has protocol 'udp' but configures conflicting protocol blocks",
+                            listener.id
+                        ),
+                    });
+                }
+            }
+            "ai" => {
+                if listener.http1.is_some()
+                    || listener.http2.is_some()
+                    || listener.grpc.is_some()
+                    || listener.http3.is_some()
+                    || listener.tcp.is_some()
+                {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "Listener '{}' has protocol 'ai' but configures conflicting protocol blocks",
+                            listener.id
                         ),
                     });
                 }
@@ -685,7 +710,7 @@ pub fn validate_listeners_with_lkg(
                 return Err(SyncError::Validation {
                     domain: "listeners".into(),
                     reason: format!(
-                        "Listener '{}' has unsupported protocol '{other}'; must be 'http', 'http1', 'http2', 'http3', 'grpc', 'grpc_h3', 'tcp', 'udp', 'etp', 'ai', or 'ai_h3'",
+                        "Listener '{}' has unsupported protocol '{other}'; must be 'http', 'http1', 'http2', 'http3', 'grpc_h2', 'grpc_h3', 'tcp', 'udp', 'etp', or 'ai'",
                         listener.id
                     ),
                 });
@@ -694,7 +719,7 @@ pub fn validate_listeners_with_lkg(
 
         if matches!(
             listener.application.protocol.as_str(),
-            "tcp" | "udp" | "etp" | "ai" | "ai_h3"
+            "tcp" | "udp" | "etp" | "ai"
         ) && listener.application.streaming.is_streaming_enabled()
         {
             return Err(SyncError::Validation {

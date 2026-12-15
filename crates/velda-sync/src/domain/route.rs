@@ -388,7 +388,7 @@ pub fn validate_routes_with_listeners(
                 ),
             });
         }
-        if listener_proto == "ai" || listener_proto == "ai_h3" {
+        if listener_proto == "ai" {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
                 reason: format!(
@@ -456,17 +456,17 @@ fn check_plugin_protocol_family(
 ) -> Result<(), SyncError> {
     if let Some(proto) = &route.match_rule.protocol {
         let proto_lower = proto.to_ascii_lowercase();
-        if expected_proto == "grpc" && proto_lower != "grpc" {
+        if expected_proto == "grpc" && !matches!(proto_lower.as_str(), "grpc_h2" | "grpc_h3") {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
                 reason: format!(
-                    "Route '{}': plugin '{}' (kind '{}') can only be applied to 'grpc' routes, found protocol '{}'",
+                    "Route '{}': plugin '{}' (kind '{}') can only be applied to gRPC routes ('grpc_h2' or 'grpc_h3'), found protocol '{}'",
                     route.id, plugin.id, plugin.kind, proto
                 ),
             });
         }
         if expected_proto == "http"
-            && matches!(proto_lower.as_str(), "grpc" | "raw" | "tcp" | "udp")
+            && matches!(proto_lower.as_str(), "grpc_h2" | "grpc_h3" | "tcp" | "udp")
         {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
@@ -481,9 +481,12 @@ fn check_plugin_protocol_family(
     if let Some(l_proto) = listener_proto {
         let is_mismatch = match expected_proto {
             "http" => !matches!(l_proto, "http" | "http1" | "http2" | "http3"),
-            "grpc" => l_proto != "grpc",
-            "l7" => !matches!(l_proto, "http" | "http1" | "http2" | "http3" | "grpc"),
-            "raw" => !matches!(l_proto, "raw" | "tcp" | "udp"),
+            "grpc" => !matches!(l_proto, "grpc_h2" | "grpc_h3"),
+            "l7" => !matches!(
+                l_proto,
+                "http" | "http1" | "http2" | "http3" | "grpc_h2" | "grpc_h3"
+            ),
+            "l4" => !matches!(l_proto, "tcp" | "udp"),
             other => l_proto != other,
         };
         if is_mismatch {
@@ -730,7 +733,7 @@ mod tests {
             http2: None,
             http3: None,
             grpc: None,
-            raw: None,
+            tcp: None,
             ai: None,
             telemetry_sampling: None,
             xdp: None,
@@ -742,9 +745,9 @@ mod tests {
         };
 
         let listeners = vec![
-            mk_listener("grpc-in", "0.0.0.0:50051", "grpc"),
+            mk_listener("grpc-in", "0.0.0.0:50051", "grpc_h2"),
             mk_listener("http-in", "0.0.0.0:80", "http"),
-            mk_listener("raw-in", "0.0.0.0:9000", "raw"),
+            mk_listener("tcp-in", "0.0.0.0:9000", "tcp"),
         ];
         let plugins = vec![
             mk_plugin("fi-edge", "fault_injection"),
@@ -761,7 +764,7 @@ mod tests {
             "grpc-in",
             RouteMatch {
                 path_prefix: Some("/order.v1.OrderService".into()),
-                protocol: Some("grpc".into()),
+                protocol: Some("grpc_h2".into()),
                 ..Default::default()
             },
         );
@@ -778,10 +781,10 @@ mod tests {
         http_r.phase_plugins.pre_upstream = vec!["fi-edge".into()];
         assert!(validate_routes_with_plugins(&[grpc_r, http_r], &plugins, &listeners).is_ok());
 
-        let mut raw_r = sample_route("bad-raw-route", "l4", "raw-in", RouteMatch::default());
-        raw_r.phase_plugins.pre_upstream = vec!["fi-edge".into()];
+        let mut tcp_r = sample_route("bad-tcp-route", "l4", "tcp-in", RouteMatch::default());
+        tcp_r.phase_plugins.pre_upstream = vec!["fi-edge".into()];
         assert!(
-            validate_routes_with_plugins(&[raw_r], &plugins, &listeners)
+            validate_routes_with_plugins(&[tcp_r], &plugins, &listeners)
                 .unwrap_err()
                 .to_string()
                 .contains("strictly restricted to 'l7'")

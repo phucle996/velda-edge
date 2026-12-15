@@ -145,7 +145,7 @@ pub(crate) fn build_tcp_pipeline_runner(
                 })
             })
         }
-        Some(TcpPipeline::Raw { config }) => {
+        Some(TcpPipeline::Tcp { config }) => {
             let lid = Arc::clone(&lid);
             Arc::new(move |connection: Connection| {
                 let rt = runtime.load();
@@ -261,7 +261,7 @@ pub(crate) fn build_udp_pipeline_runner(
                 },
             )
         }
-        Some(UdpPipeline::Raw { config }) => {
+        Some(UdpPipeline::Udp { config }) => {
             let lid = Arc::clone(&lid);
             Arc::new(
                 move |_id: Arc<str>, socket: Arc<UdpSocket>, datagram: Datagram| {
@@ -270,28 +270,6 @@ pub(crate) fn build_udp_pipeline_runner(
                     Box::pin(async move {
                         let rt_guard = rt.load();
                         udp::handle_l4_udp(lid, socket, datagram, config, &rt_guard).await;
-                    })
-                },
-            )
-        }
-        Some(UdpPipeline::Ai { max_body_bytes, .. }) => {
-            let lid = Arc::clone(&lid);
-            let workers = http3::get_or_init_h3_workers(&lid, &runtime);
-            Arc::new(
-                move |_id: Arc<str>, socket: Arc<UdpSocket>, datagram: Datagram| {
-                    let rt = runtime.clone();
-                    let lid = Arc::clone(&lid);
-                    let workers = workers.clone();
-                    Box::pin(async move {
-                        ai::handle_ai_http3_udp(
-                            lid,
-                            socket,
-                            datagram,
-                            max_body_bytes,
-                            &rt,
-                            workers.as_ref(),
-                        )
-                        .await;
                     })
                 },
             )

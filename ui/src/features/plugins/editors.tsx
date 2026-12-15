@@ -299,7 +299,9 @@ export function UpstreamPicker({
   onChange: (upstreamId: string) => void;
 }) {
   const compatible = upstreams.filter(
-    (u) => u.enabled !== false && (!excludeRaw || u.application_protocol !== 'raw'),
+    (u) =>
+      u.enabled !== false &&
+      (!excludeRaw || (u.application_protocol !== 'tcp' && u.application_protocol !== 'udp')),
   );
   const exists = value ? compatible.some((u) => u.id === value) : false;
   return (

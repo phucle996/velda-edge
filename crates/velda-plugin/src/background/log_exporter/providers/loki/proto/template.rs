@@ -30,7 +30,8 @@ const fn varint_len(mut val: u64) -> usize {
 struct LokiProtoLabels {
     http_labels: String,
     grpc_labels: String,
-    raw_labels: String,
+    tcp_labels: String,
+    udp_labels: String,
 }
 
 impl LokiProtoLabels {
@@ -66,7 +67,8 @@ impl LokiProtoLabels {
         Self {
             http_labels: build_labels(service_name, "http", static_labels),
             grpc_labels: build_labels(service_name, "grpc", static_labels),
-            raw_labels: build_labels(service_name, "raw", static_labels),
+            tcp_labels: build_labels(service_name, "tcp", static_labels),
+            udp_labels: build_labels(service_name, "udp", static_labels),
         }
     }
 }
@@ -75,7 +77,8 @@ pub(crate) struct LokiProtoFormatter {
     labels: LokiProtoLabels,
     http_entries_buf: Vec<u8>,
     grpc_entries_buf: Vec<u8>,
-    raw_entries_buf: Vec<u8>,
+    tcp_entries_buf: Vec<u8>,
+    udp_entries_buf: Vec<u8>,
     line_buf: Vec<u8>,
 }
 
@@ -85,7 +88,8 @@ impl LokiProtoFormatter {
             labels: LokiProtoLabels::new(service_name, static_labels),
             http_entries_buf: Vec::with_capacity(16 * 1024),
             grpc_entries_buf: Vec::with_capacity(8 * 1024),
-            raw_entries_buf: Vec::with_capacity(4 * 1024),
+            tcp_entries_buf: Vec::with_capacity(4 * 1024),
+            udp_entries_buf: Vec::with_capacity(4 * 1024),
             line_buf: Vec::with_capacity(512),
         }
     }
@@ -98,7 +102,8 @@ impl LokiProtoFormatter {
         out.clear();
         self.http_entries_buf.clear();
         self.grpc_entries_buf.clear();
-        self.raw_entries_buf.clear();
+        self.tcp_entries_buf.clear();
+        self.udp_entries_buf.clear();
 
         let mut total_records = 0usize;
 
@@ -173,8 +178,9 @@ impl LokiProtoFormatter {
                     WireProtocol::H1 | WireProtocol::H2 | WireProtocol::H3 => {
                         &mut self.http_entries_buf
                     }
-                    WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => &mut self.grpc_entries_buf,
-                    WireProtocol::RawTcp | WireProtocol::RawUdp => &mut self.raw_entries_buf,
+                    WireProtocol::GrpcH2 | WireProtocol::GrpcH3 => &mut self.grpc_entries_buf,
+                    WireProtocol::Tcp => &mut self.tcp_entries_buf,
+                    WireProtocol::Udp => &mut self.udp_entries_buf,
                 };
                 Self::encode_entry_into(target_buf, seconds, nanos, &self.line_buf);
             }
@@ -192,8 +198,12 @@ impl LokiProtoFormatter {
             Self::encode_stream_into(out, &self.labels.grpc_labels, &self.grpc_entries_buf);
         }
 
-        if !self.raw_entries_buf.is_empty() {
-            Self::encode_stream_into(out, &self.labels.raw_labels, &self.raw_entries_buf);
+        if !self.tcp_entries_buf.is_empty() {
+            Self::encode_stream_into(out, &self.labels.tcp_labels, &self.tcp_entries_buf);
+        }
+
+        if !self.udp_entries_buf.is_empty() {
+            Self::encode_stream_into(out, &self.labels.udp_labels, &self.udp_entries_buf);
         }
 
         total_records

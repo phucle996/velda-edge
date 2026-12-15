@@ -31,7 +31,7 @@ async fn uds_hot_reload() {
         http2: None,
         grpc: None,
         http3: None,
-        raw: None,
+        tcp: None,
         ai: None,
         telemetry_sampling: Some(
             velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
@@ -77,7 +77,7 @@ async fn uds_hot_reload() {
             http2: None,
             grpc: None,
             http3: None,
-            raw: None,
+            tcp: None,
             ai: None,
             telemetry_sampling: Some(
                 velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
@@ -96,7 +96,7 @@ async fn uds_hot_reload() {
             http2: None,
             grpc: None,
             http3: None,
-            raw: None,
+            tcp: None,
             ai: None,
             telemetry_sampling: None,
             xdp: None,

@@ -33,12 +33,12 @@ import {
 } from '../../components/ui';
 import { appProtoLabel, appProtoTone, formatDurationMs } from './schema';
 
-type ProtoGroupFilter = 'all' | 'http' | 'grpc' | 'raw' | 'disabled';
+type ProtoGroupFilter = 'all' | 'http' | 'grpc' | 'l4' | 'disabled';
 type ModeFilter = 'all' | 'endpoints' | 'dns';
 
-function protoGroup(u: Upstream): 'http' | 'grpc' | 'raw' {
-  if (u.application_protocol === 'grpc') return 'grpc';
-  if (u.application_protocol === 'raw') return 'raw';
+function protoGroup(u: Upstream): 'http' | 'grpc' | 'l4' {
+  if (u.application_protocol === 'grpc_h2' || u.application_protocol === 'grpc_h3') return 'grpc';
+  if (u.application_protocol === 'tcp' || u.application_protocol === 'udp') return 'l4';
   return 'http';
 }
 
@@ -89,7 +89,7 @@ export function UpstreamsPage() {
   }, [routes]);
 
   const counts = useMemo(() => {
-    const c = { total: items.length, http: 0, grpc: 0, raw: 0, disabled: 0 };
+    const c = { total: items.length, http: 0, grpc: 0, l4: 0, disabled: 0 };
     for (const u of items) {
       c[protoGroup(u)] += 1;
       if (!u.enabled) c.disabled += 1;
@@ -170,7 +170,7 @@ export function UpstreamsPage() {
               { key: 'all', label: 'All', count: counts.total },
               { key: 'http', label: 'HTTP', count: counts.http },
               { key: 'grpc', label: 'gRPC', count: counts.grpc },
-              { key: 'raw', label: 'Raw', count: counts.raw },
+              { key: 'l4', label: 'TCP / UDP', count: counts.l4 },
               ...(counts.disabled > 0
                 ? [{ key: 'disabled' as const, label: 'Disabled', count: counts.disabled }]
                 : []),

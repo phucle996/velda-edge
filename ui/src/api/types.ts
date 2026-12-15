@@ -143,15 +143,14 @@ export interface ListResponse<T> {
 }
 
 export type ListenerProtocol =
-  | 'http'
-  | 'http3'
-  | 'grpc'
-  | 'grpc_h3'
   | 'tcp'
   | 'udp'
+  | 'http'
+  | 'http3'
+  | 'grpc_h2'
+  | 'grpc_h3'
   | 'etp'
-  | 'ai'
-  | 'ai_h3';
+  | 'ai';
 
 export interface ListenerXdpConfig {
   interface: string;
@@ -230,7 +229,7 @@ export interface Upstream {
   id: string;
   mode: 'endpoints' | 'dns';
   transport_protocol: 'tcp' | 'udp' | 'quic' | 'rdma';
-  application_protocol: 'http1' | 'http2' | 'http3' | 'grpc' | 'raw';
+  application_protocol: 'tcp' | 'udp' | 'http1' | 'http2' | 'http3' | 'grpc_h2' | 'grpc_h3';
   streaming: ('client' | 'server')[];
   target?: Record<string, unknown> | null;
   resolver?: Record<string, unknown> | null;

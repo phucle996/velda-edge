@@ -172,7 +172,7 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 	}
 
 	for _, l := range enabledListeners {
-		if l.Protocol != "ai" && l.Protocol != "ai_h3" {
+		if l.Protocol != "ai" {
 			continue
 		}
 		var pc listener.ProtocolConfig
@@ -269,8 +269,9 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 				if !exists {
 					return errx.Validation("unknown_canary_upstream", fmt.Sprintf("plugin %q targets canary_upstream %q which does not exist", p.ID, target))
 				}
-				if strings.EqualFold(strings.TrimSpace(ups.ApplicationProtocol), "raw") {
-					return errx.Validation("protocol_mismatch", fmt.Sprintf("plugin %q cannot target raw L4 upstream %q as canary_upstream", p.ID, target))
+				upsApp := strings.ToLower(strings.TrimSpace(ups.ApplicationProtocol))
+				if upsApp == "tcp" || upsApp == "udp" {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("plugin %q cannot target L4 %s upstream %q as canary_upstream", p.ID, upsApp, target))
 				}
 			}
 			if p.Kind == "request_mirror" {
@@ -283,8 +284,9 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 				if !exists {
 					return errx.Validation("unknown_mirror_upstream", fmt.Sprintf("plugin %q targets mirror_upstream %q which does not exist", p.ID, target))
 				}
-				if strings.EqualFold(strings.TrimSpace(ups.ApplicationProtocol), "raw") {
-					return errx.Validation("protocol_mismatch", fmt.Sprintf("plugin %q cannot target raw L4 upstream %q as mirror_upstream", p.ID, target))
+				upsApp := strings.ToLower(strings.TrimSpace(ups.ApplicationProtocol))
+				if upsApp == "tcp" || upsApp == "udp" {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("plugin %q cannot target L4 %s upstream %q as mirror_upstream", p.ID, upsApp, target))
 				}
 			}
 			if p.Kind == "http_cache_lookup" || p.Kind == "http_cache_store" {
@@ -368,19 +370,19 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 				if upsProto != "http1" && upsProto != "http2" && upsProto != "http3" {
 					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: HTTP listener %q cannot route to %q upstream %q (must be http1, http2, or http3)", rt.ID, lsn.ID, upsProto, ups.ID))
 				}
-			case "grpc", "grpc_h3":
+			case "grpc_h2", "grpc_h3":
 				if rt.Kind != "l7" {
 					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q requires route kind 'l7', got %q", rt.ID, lsn.ID, rt.Kind))
 				}
-				if upsProto != "grpc" {
-					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q cannot route to %q upstream %q (must be grpc)", rt.ID, lsn.ID, upsProto, ups.ID))
+				if upsProto != "grpc_h2" && upsProto != "grpc_h3" {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q cannot route to %q upstream %q (must be grpc_h2 or grpc_h3)", rt.ID, lsn.ID, upsProto, ups.ID))
 				}
 			case "tcp", "udp":
 				if rt.Kind != "l4" {
 					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: L4 %s listener %q requires route kind 'l4', got %q", rt.ID, lsnProto, lsn.ID, rt.Kind))
 				}
-				if upsProto != "raw" {
-					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: L4 %s listener %q cannot route to %q upstream %q (must be raw)", rt.ID, lsnProto, lsn.ID, upsProto, ups.ID))
+				if upsProto != lsnProto {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: L4 %s listener %q cannot route to %q upstream %q (must be %s)", rt.ID, lsnProto, lsn.ID, upsProto, ups.ID, lsnProto))
 				}
 				if lsnProto != upsTrans && !(lsnProto == "tcp" && upsTrans == "rdma") {
 					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: L4 %s listener %q does not match upstream %q transport %q", rt.ID, lsnProto, lsn.ID, ups.ID, upsTrans))
@@ -413,14 +415,14 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			if plg.Phase == "background" {
 				return errx.Validation("background_plugin_on_route", fmt.Sprintf("route %q cannot attach background plugin %q", rt.ID, pid))
 			}
-			if lsnProto == "grpc" && isHTTPOnlyPlugin(plg.Kind) {
+			if (lsnProto == "grpc_h2" || lsnProto == "grpc_h3") && isHTTPOnlyPlugin(plg.Kind) {
 				return errx.Validation("unsupported_plugin_protocol", fmt.Sprintf("route %q on gRPC listener %q cannot attach HTTP-only plugin %q (kind %q)", rt.ID, lsn.ID, pid, plg.Kind))
 			}
 			if lsnProto == "ai" {
 				return errx.Validation("ai_listener_no_routes", fmt.Sprintf("route %q cannot attach to AI listener %q (AI listeners route directly via model_mappings)", rt.ID, lsn.ID))
 			}
-			if lsnProto == "raw" {
-				return errx.Validation("unsupported_plugin_protocol", fmt.Sprintf("route %q on raw L4 listener %q cannot attach L7 plugin %q", rt.ID, lsn.ID, pid))
+			if lsnProto == "tcp" || lsnProto == "udp" || lsnProto == "etp" {
+				return errx.Validation("unsupported_plugin_protocol", fmt.Sprintf("route %q on L4 %s listener %q cannot attach L7 plugin %q", rt.ID, lsnProto, lsn.ID, pid))
 			}
 		}
 	}
@@ -725,7 +727,7 @@ func buildListenersDomain(items []listener.Listener) (json.RawMessage, error) {
 		if len(l.ProtocolConfig) > 0 {
 			var extra map[string]json.RawMessage
 			if json.Unmarshal(l.ProtocolConfig, &extra) == nil {
-				for _, k := range []string{"http1", "http2", "http3", "grpc", "raw", "ai"} {
+				for _, k := range []string{"http1", "http2", "http3", "grpc", "tcp", "ai"} {
 					if v, ok := extra[k]; ok && len(v) > 0 && string(v) != "null" {
 						entry[k] = v
 					}

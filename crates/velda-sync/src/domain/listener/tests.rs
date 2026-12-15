@@ -1,8 +1,8 @@
 use super::*;
 
 fn cfg(id: &str, addr: &str, proto: &str) -> ListenerConfig {
-    let is_l4 = matches!(proto, "tcp" | "udp" | "etp" | "ai" | "ai_h3");
-    let is_quic = matches!(proto, "http3" | "grpc_h3" | "ai_h3");
+    let is_l4 = matches!(proto, "tcp" | "udp" | "etp" | "ai");
+    let is_quic = matches!(proto, "http3" | "grpc_h3");
     ListenerConfig {
         id: id.into(),
         address: addr.into(),
@@ -15,7 +15,7 @@ fn cfg(id: &str, addr: &str, proto: &str) -> ListenerConfig {
         http2: None,
         grpc: None,
         http3: None,
-        raw: None,
+        tcp: None,
         ai: None,
         telemetry_sampling: (!is_l4).then_some(ListenerTelemetrySamplingConfig { rate: 1.0 }),
         xdp: None,
@@ -219,7 +219,7 @@ fn parse_example_listeners() {
         .iter()
         .map(|l| l.application.protocol.as_str())
         .collect();
-    assert_eq!(protos, ["http", "http", "grpc", "http3", "tcp"]);
+    assert_eq!(protos, ["http", "http", "grpc_h2", "http3", "tcp"]);
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn telemetry_sampling() {
             {
                 "id": "grpc-sampled",
                 "address": "127.0.0.1:61449",
-                "application": { "protocol": "grpc", "streaming": [] },
+                "application": { "protocol": "grpc_h2", "streaming": [] },
                 "tls": { "enabled": false },
                 "telemetry_sampling": { "rate": 0.25 }
             }

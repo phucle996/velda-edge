@@ -60,7 +60,7 @@ type GrpcConfig struct {
 	MaxCallDurationMs       uint64 `json:"max_call_duration_ms"`
 }
 
-type RawConfig struct {
+type TcpConfig struct {
 	CopyBufferSize uint64 `json:"copy_buffer_size"`
 	IdleTimeoutMs  uint64 `json:"idle_timeout_ms"`
 }
@@ -107,7 +107,7 @@ type ProtocolConfig struct {
 	Http2 *Http2Config `json:"http2,omitempty"`
 	Http3 *Http3Config `json:"http3,omitempty"`
 	Grpc  *GrpcConfig  `json:"grpc,omitempty"`
-	Raw   *RawConfig   `json:"raw,omitempty"`
+	Tcp   *TcpConfig   `json:"tcp,omitempty"`
 	Ai    *AiConfig    `json:"ai,omitempty"`
 }
 
@@ -152,11 +152,11 @@ type UpsertRequest struct {
 }
 
 func IsUDP(protocol string) bool {
-	return protocol == "http3" || protocol == "grpc_h3" || protocol == "udp" || protocol == "ai_h3"
+	return protocol == "http3" || protocol == "grpc_h3" || protocol == "udp"
 }
 
 func IsQUIC(protocol string) bool {
-	return protocol == "http3" || protocol == "grpc_h3" || protocol == "ai_h3"
+	return protocol == "http3" || protocol == "grpc_h3"
 }
 
 func SocketTransport(protocol string) string {

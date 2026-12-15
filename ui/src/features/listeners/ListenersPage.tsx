@@ -79,10 +79,10 @@ export function ListenersPage() {
   const counts = useMemo(() => {
     const c = { total: items.length, http: 0, grpc: 0, l4: 0, etp: 0, ai: 0, disabled: 0 };
     for (const l of items) {
-      if (l.protocol === 'grpc' || l.protocol === 'grpc_h3') c.grpc += 1;
+      if (l.protocol === 'grpc_h2' || l.protocol === 'grpc_h3') c.grpc += 1;
       else if (l.protocol === 'tcp' || l.protocol === 'udp') c.l4 += 1;
       else if (l.protocol === 'etp') c.etp += 1;
-      else if (l.protocol === 'ai' || l.protocol === 'ai_h3') c.ai += 1;
+      else if (l.protocol === 'ai') c.ai += 1;
       else c.http += 1;
       if (!l.enabled) c.disabled += 1;
     }
@@ -109,10 +109,10 @@ export function ListenersPage() {
     const filtered = items.filter((i) => {
       if (protoFilter === 'disabled' && i.enabled) return false;
       if (protoFilter === 'http' && i.protocol !== 'http' && i.protocol !== 'http3') return false;
-      if (protoFilter === 'grpc' && i.protocol !== 'grpc' && i.protocol !== 'grpc_h3') return false;
+      if (protoFilter === 'grpc' && i.protocol !== 'grpc_h2' && i.protocol !== 'grpc_h3') return false;
       if (protoFilter === 'l4' && i.protocol !== 'tcp' && i.protocol !== 'udp') return false;
       if (protoFilter === 'etp' && i.protocol !== 'etp') return false;
-      if (protoFilter === 'ai' && i.protocol !== 'ai' && i.protocol !== 'ai_h3') return false;
+      if (protoFilter === 'ai' && i.protocol !== 'ai') return false;
       if (!q) return true;
       return (
         i.id.toLowerCase().includes(q) ||

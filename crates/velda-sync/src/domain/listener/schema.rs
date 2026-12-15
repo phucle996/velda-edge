@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub use super::super::DomainHeader;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 5;
+pub const CURRENT_COMPILER_VERSION: u32 = 6;
 pub(super) const TAG_LISTENERS: [u8; 8] = *b"LISTENER";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,7 +131,7 @@ pub struct Http3ListenerConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct RawListenerConfig {
+pub struct TcpListenerConfig {
     #[serde(default)]
     pub copy_buffer_size: Option<usize>,
     #[serde(default)]
@@ -283,7 +283,7 @@ pub struct ListenerConfig {
     #[serde(default)]
     pub http3: Option<Http3ListenerConfig>,
     #[serde(default)]
-    pub raw: Option<RawListenerConfig>,
+    pub tcp: Option<TcpListenerConfig>,
     #[serde(default)]
     pub ai: Option<AiListenerConfig>,
     #[serde(default)]
@@ -304,15 +304,12 @@ impl ListenerConfig {
         p.eq_ignore_ascii_case("http3")
             || p.eq_ignore_ascii_case("grpc_h3")
             || p.eq_ignore_ascii_case("udp")
-            || p.eq_ignore_ascii_case("ai_h3")
     }
 
     #[inline]
     pub fn is_quic(&self) -> bool {
         let p = self.application.protocol.as_str();
-        p.eq_ignore_ascii_case("http3")
-            || p.eq_ignore_ascii_case("grpc_h3")
-            || p.eq_ignore_ascii_case("ai_h3")
+        p.eq_ignore_ascii_case("http3") || p.eq_ignore_ascii_case("grpc_h3")
     }
 }
 

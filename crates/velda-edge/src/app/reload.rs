@@ -88,9 +88,7 @@ pub fn load_initial_runtime(
 
     if let Some(tls) = tls_server.as_ref() {
         for listener in &listeners {
-            if listener.application.protocol.eq_ignore_ascii_case("http3")
-                || listener.application.protocol.eq_ignore_ascii_case("ai_h3")
-            {
+            if listener.application.protocol.eq_ignore_ascii_case("http3") {
                 let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
             } else if listener
                 .application
@@ -498,9 +496,7 @@ pub async fn apply_reload(
         let mut active_h3: Vec<&str> = Vec::new();
         let mut active_grpc_udp: Vec<&str> = Vec::new();
         for listener in &candidate_arc.config.listeners {
-            if listener.application.protocol.eq_ignore_ascii_case("http3")
-                || listener.application.protocol.eq_ignore_ascii_case("ai_h3")
-            {
+            if listener.application.protocol.eq_ignore_ascii_case("http3") {
                 active_h3.push(listener.id.as_str());
                 if let Some(tls) = candidate_arc.tls_server.as_ref() {
                     let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
@@ -565,7 +561,7 @@ mod tests {
             http2: None,
             grpc: None,
             http3: None,
-            raw: None,
+            tcp: None,
             ai: None,
             telemetry_sampling: Some(
                 velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },

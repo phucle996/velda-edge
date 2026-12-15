@@ -43,6 +43,7 @@ import {
   formatDurationMs,
   getUpstreamValidationWarnings,
   hydrateUpstreamForm,
+  isL4UpstreamApp,
   type UpstreamAppProto,
   type UpstreamFormState,
   type UpstreamTransport,
@@ -174,15 +175,9 @@ export function UpstreamSetupPage() {
 
   const handleAppProtoChange = (nextApp: UpstreamAppProto) => {
     const allowed = allowedTransportsForApp(nextApp);
-    const nextTransport =
-      nextApp === 'grpc' && form.appProto === 'http3'
-        ? 'tcp'
-        : allowed.includes(form.transport)
-          ? form.transport
-          : allowed[0];
+    const nextTransport = allowed.includes(form.transport) ? form.transport : allowed[0];
     const nextAlpn = defaultAlpnForApp(nextApp, nextTransport);
-    const needsQuicTls =
-      nextApp === 'http3' || (nextApp === 'grpc' && nextTransport === 'quic');
+    const needsQuicTls = nextApp === 'http3' || nextApp === 'grpc_h3';
     let nextTlsEnabled = form.tls.enabled;
     if (nextTransport === 'rdma') {
       nextTlsEnabled = false;
@@ -207,8 +202,7 @@ export function UpstreamSetupPage() {
   };
 
   const handleTransportChange = (nextTransport: UpstreamTransport) => {
-    const needsQuicTls =
-      form.appProto === 'http3' || (form.appProto === 'grpc' && nextTransport === 'quic');
+    const needsQuicTls = form.appProto === 'http3' || form.appProto === 'grpc_h3';
     let nextTlsEnabled = form.tls.enabled;
     if (nextTransport === 'rdma') {
       nextTlsEnabled = false;
@@ -419,11 +413,13 @@ export function UpstreamSetupPage() {
                       disabled={!canWrite}
                       onChange={(e) => handleAppProtoChange(e.target.value as UpstreamAppProto)}
                     >
-                      <option value="http1">http1 (HTTP/1.1)</option>
-                      <option value="http2">http2 (HTTP/2)</option>
-                      <option value="http3">http3 (HTTP/3 QUIC)</option>
-                      <option value="grpc">grpc (gRPC)</option>
-                      <option value="raw">raw (L4 Direct)</option>
+                      <option value="http1">http1 (HTTP/1.1 · TCP/RDMA)</option>
+                      <option value="http2">http2 (HTTP/2 · TCP/RDMA)</option>
+                      <option value="http3">http3 (HTTP/3 · QUIC/UDP)</option>
+                      <option value="grpc_h2">grpc_h2 (gRPC over H2 · TCP/RDMA)</option>
+                      <option value="grpc_h3">grpc_h3 (gRPC over H3 · QUIC/UDP)</option>
+                      <option value="tcp">tcp (L4 Direct TCP/RDMA)</option>
+                      <option value="udp">udp (L4 Direct UDP)</option>
                     </Select>
                   </Field>
                   <Field label="Transport Protocol" required>
@@ -456,7 +452,7 @@ export function UpstreamSetupPage() {
                   </Field>
                 </div>
 
-                {form.appProto !== 'raw' && (
+                {!isL4UpstreamApp(form.appProto) && (
                   <div className="flex flex-wrap items-center gap-4 pt-3 mt-3 border-t border-slate-100 dark:border-[#242830]">
                     <span className="text-[11.5px] font-medium text-slate-500 dark:text-[#8E95A5]">
                       Upstream Streaming:
@@ -772,7 +768,7 @@ export function UpstreamSetupPage() {
                 </div>
               </Panel>
 
-              {form.appProto !== 'raw' && (
+              {!isL4UpstreamApp(form.appProto) && (
                 <Panel
                   title="Proxy Buffering"
                   subtitle="Explicit request/response buffer limits for L7 upstream forwarding."

@@ -60,7 +60,7 @@ export function resolveListenerProtocol(listener?: Listener): RouteProtocol | nu
     case 'http':
     case 'http3':
       return 'http';
-    case 'grpc':
+    case 'grpc_h2':
     case 'grpc_h3':
       return 'grpc';
     case 'tcp':
@@ -70,7 +70,6 @@ export function resolveListenerProtocol(listener?: Listener): RouteProtocol | nu
     case 'etp':
       return 'etp';
     case 'ai':
-    case 'ai_h3':
       return null;
   }
 }
@@ -98,11 +97,14 @@ export function isUpstreamCompatible(upstream: Upstream, proto: RouteProtocol): 
         upstream.application_protocol === 'http3'
       );
     case 'grpc':
-      return upstream.application_protocol === 'grpc';
+      return (
+        upstream.application_protocol === 'grpc_h2' ||
+        upstream.application_protocol === 'grpc_h3'
+      );
     case 'tcp':
-      return upstream.application_protocol === 'raw' && upstream.transport_protocol === 'tcp';
+      return upstream.application_protocol === 'tcp';
     case 'udp':
-      return upstream.application_protocol === 'raw' && upstream.transport_protocol === 'udp';
+      return upstream.application_protocol === 'udp';
     case 'etp':
       return false;
   }

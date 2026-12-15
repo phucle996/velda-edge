@@ -3,15 +3,15 @@ import type { Listener, ListenerProtocol } from '../../api/types';
 export type AppProto = ListenerProtocol;
 
 export function isUdpProtocol(proto: ListenerProtocol): boolean {
-  return proto === 'http3' || proto === 'grpc_h3' || proto === 'udp' || proto === 'ai_h3';
+  return proto === 'http3' || proto === 'grpc_h3' || proto === 'udp';
 }
 
 export function isQuicProtocol(proto: ListenerProtocol): boolean {
-  return proto === 'http3' || proto === 'grpc_h3' || proto === 'ai_h3';
+  return proto === 'http3' || proto === 'grpc_h3';
 }
 
 export function isL4OrAiProtocol(proto: ListenerProtocol): boolean {
-  return proto === 'tcp' || proto === 'udp' || proto === 'etp' || proto === 'ai' || proto === 'ai_h3';
+  return proto === 'tcp' || proto === 'udp' || proto === 'etp' || proto === 'ai';
 }
 
 export interface AltSvcForm {
@@ -70,7 +70,7 @@ export interface GrpcForm {
   max_call_duration_ms: number;
 }
 
-export interface RawForm {
+export interface TcpForm {
   copy_buffer_size: number;
   idle_timeout_ms: number;
 }
@@ -136,7 +136,7 @@ export interface ListenerFormState {
   http2: Http2Form;
   http3: Http3Form;
   grpc: GrpcForm;
-  raw: RawForm;
+  tcp: TcpForm;
   ai: AiForm;
 }
 
@@ -205,7 +205,7 @@ const DEFAULT_GRPC: GrpcForm = {
   max_call_duration_ms: 300_000,
 };
 
-const DEFAULT_RAW: RawForm = {
+const DEFAULT_TCP: TcpForm = {
   copy_buffer_size: 64 * 1024,
   idle_timeout_ms: 60_000,
 };
@@ -347,12 +347,12 @@ function hydrateGrpc(raw: unknown): GrpcForm {
   };
 }
 
-function hydrateRaw(raw: unknown): RawForm {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_RAW };
+function hydrateTcp(raw: unknown): TcpForm {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_TCP };
   const r = raw as Record<string, unknown>;
   return {
-    copy_buffer_size: posNum(r.copy_buffer_size, DEFAULT_RAW.copy_buffer_size),
-    idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_RAW.idle_timeout_ms),
+    copy_buffer_size: posNum(r.copy_buffer_size, DEFAULT_TCP.copy_buffer_size),
+    idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_TCP.idle_timeout_ms),
   };
 }
 
@@ -439,7 +439,7 @@ export function createDefaultListenerForm(): ListenerFormState {
     http2: { ...DEFAULT_HTTP2, alt_svc: { ...DEFAULT_ALT_SVC } },
     http3: { ...DEFAULT_HTTP3 },
     grpc: { ...DEFAULT_GRPC },
-    raw: { ...DEFAULT_RAW },
+    tcp: { ...DEFAULT_TCP },
     ai: {
       ...DEFAULT_AI,
       model_mappings: [],
@@ -479,7 +479,7 @@ export function hydrateListenerForm(item: Listener): ListenerFormState {
     http2: hydrateHttp2(pc.http2),
     http3: hydrateHttp3(pc.http3),
     grpc: hydrateGrpc(pc.grpc),
-    raw: hydrateRaw(pc.raw),
+    tcp: hydrateTcp(pc.tcp),
     ai: hydrateAi(pc.ai),
   };
 }
@@ -555,8 +555,8 @@ export function listenerProtoLabel(proto: ListenerProtocol): string {
       return 'HTTP';
     case 'http3':
       return 'HTTP/3';
-    case 'grpc':
-      return 'gRPC';
+    case 'grpc_h2':
+      return 'gRPC/H2';
     case 'grpc_h3':
       return 'gRPC/H3';
     case 'tcp':
@@ -567,8 +567,6 @@ export function listenerProtoLabel(proto: ListenerProtocol): string {
       return 'ETP';
     case 'ai':
       return 'AI Gateway';
-    case 'ai_h3':
-      return 'AI/H3';
   }
 }
 
@@ -576,7 +574,7 @@ export function listenerProtoTone(
   proto: ListenerProtocol,
 ): 'blue' | 'emerald' | 'purple' | 'amber' {
   if (proto === 'http' || proto === 'http3') return 'blue';
-  if (proto === 'grpc' || proto === 'grpc_h3') return 'emerald';
+  if (proto === 'grpc_h2' || proto === 'grpc_h3') return 'emerald';
   if (proto === 'etp' || proto === 'udp') return 'amber';
   return 'purple';
 }
@@ -608,7 +606,7 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
       `${listenerProtoLabel(form.protocol)} runs over QUIC and requires TLS Termination enabled.`,
     );
   }
-  if (form.protocol === 'ai' || form.protocol === 'ai_h3') {
+  if (form.protocol === 'ai') {
     if (!form.ai.quota_etp_id.trim()) {
       warnings.push('AI Gateway listener requires a mandatory Quota ETP (KV or SQL storage ETP).');
     }
@@ -632,7 +630,7 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
       warnings.push('XDP ingress requires a network interface name (e.g. eth0 or enp1s0).');
     }
     if (form.xdp.engine === 'af_xdp' && !isUdpProtocol(form.protocol)) {
-      warnings.push('AF_XDP ingress engine requires a UDP protocol (HTTP/3, gRPC/H3, UDP, or AI/H3).');
+      warnings.push('AF_XDP ingress engine requires a UDP protocol (HTTP/3, gRPC/H3, or UDP).');
     }
     if (form.xdp.engine === 'af_xdp') {
       if (form.xdp.zero_copy && form.xdp.attach_mode === 'skb') {
@@ -674,11 +672,11 @@ export function buildListenerPayload(form: ListenerFormState) {
     protocol_config.http2 = serializeHttp2(form.http2);
   } else if (form.protocol === 'http3') {
     protocol_config.http3 = { ...form.http3 };
-  } else if (form.protocol === 'grpc' || form.protocol === 'grpc_h3') {
+  } else if (form.protocol === 'grpc_h2' || form.protocol === 'grpc_h3') {
     protocol_config.grpc = { ...form.grpc };
-  } else if (form.protocol === 'tcp' || form.protocol === 'udp' || form.protocol === 'etp') {
-    protocol_config.raw = { ...form.raw };
-  } else if (form.protocol === 'ai' || form.protocol === 'ai_h3') {
+  } else if (form.protocol === 'tcp' || form.protocol === 'etp') {
+    protocol_config.tcp = { ...form.tcp };
+  } else if (form.protocol === 'ai') {
     const g = form.ai.guardrail;
     const c = form.ai.cache;
     const cleanTerms = g.blocked_terms.map((t) => t.trim()).filter(Boolean);

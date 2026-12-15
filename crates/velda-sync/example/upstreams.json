@@ -95,7 +95,7 @@
       "mode": "endpoints",
       "protocol": {
         "transport": "tcp",
-        "application": "grpc",
+        "application": "grpc_h2",
         "streaming": [
           "client",
           "server"
@@ -168,7 +168,7 @@
       "mode": "endpoints",
       "protocol": {
         "transport": "tcp",
-        "application": "raw",
+        "application": "tcp",
         "streaming": []
       },
       "endpoints": [

@@ -233,31 +233,15 @@ impl PipeKind {
     }
 
     #[inline(always)]
-    pub const fn is_http(self) -> bool {
-        (self as u8) < 36
-    }
-
-    #[inline(always)]
-    pub const fn is_grpc(self) -> bool {
-        let v = self as u8;
-        v >= 36 && v < 60
-    }
-
-    #[inline(always)]
-    pub const fn is_raw(self) -> bool {
-        (self as u8) >= 60
-    }
-
-    #[inline(always)]
     pub const fn downstream_protocol(self) -> WireProtocol {
         match self as u8 {
             0..=11 => WireProtocol::H1,
             12..=23 => WireProtocol::H2,
             24..=35 => WireProtocol::H3,
-            36..=47 => WireProtocol::GrpcTcp,
-            48..=59 => WireProtocol::GrpcUdp,
-            60 | 61 => WireProtocol::RawTcp,
-            62 | 63 => WireProtocol::RawUdp,
+            36..=47 => WireProtocol::GrpcH2,
+            48..=59 => WireProtocol::GrpcH3,
+            60 | 61 => WireProtocol::Tcp,
+            62 | 63 => WireProtocol::Udp,
             _ => WireProtocol::H1,
         }
     }
@@ -268,10 +252,10 @@ impl PipeKind {
             0..=3 | 12..=15 | 24..=27 => WireProtocol::H1,
             4..=7 | 16..=19 | 28..=31 => WireProtocol::H2,
             8..=11 | 20..=23 | 32..=35 => WireProtocol::H3,
-            36..=39 | 44..=51 | 56..=59 => WireProtocol::GrpcTcp,
-            40..=43 | 52..=55 => WireProtocol::GrpcUdp,
-            60 | 61 => WireProtocol::RawTcp,
-            62 | 63 => WireProtocol::RawUdp,
+            36..=39 | 44..=51 | 56..=59 => WireProtocol::GrpcH2,
+            40..=43 | 52..=55 => WireProtocol::GrpcH3,
+            60 | 61 => WireProtocol::Tcp,
+            62 | 63 => WireProtocol::Udp,
             _ => WireProtocol::H1,
         }
     }
@@ -399,8 +383,8 @@ mod tests {
             WireProtocol::H2
         );
         assert_eq!(PipeKind::BufferedH2H3.upstream_protocol(), WireProtocol::H3);
-        assert_eq!(PipeKind::TcpTcp.downstream_protocol(), WireProtocol::RawTcp);
-        assert_eq!(PipeKind::TcpTcp.upstream_protocol(), WireProtocol::RawTcp);
+        assert_eq!(PipeKind::TcpTcp.downstream_protocol(), WireProtocol::Tcp);
+        assert_eq!(PipeKind::TcpTcp.upstream_protocol(), WireProtocol::Tcp);
         assert_eq!(PipeKind::BufferedH1H1.strategy_str(), "buffered");
         assert_eq!(PipeKind::ServerStreamH1H1.strategy_str(), "server_stream");
         assert_eq!(PipeKind::ClientStreamH1H1.strategy_str(), "client_stream");

@@ -32,8 +32,9 @@ Rules:
 - Explicit protocol isolation: HTTP listeners NEVER route to gRPC upstreams and vice versa.
 - For protocol="http": BOTH protocol_config.http1 AND protocol_config.http2 are MANDATORY in full (every numeric field > 0).
 - For HTTP/3: protocol="http3", tls_enabled=true, protocol_config.http3 mandatory.
-- For gRPC: protocol="grpc" (or "grpc_h3" with tls_enabled=true), protocol_config.grpc mandatory.
-- For Raw L4: protocol="tcp" or "udp", omit telemetry_sampling, protocol_config.raw mandatory.
+- For gRPC: protocol="grpc_h2" (TCP) or "grpc_h3" (UDP/QUIC with tls_enabled=true), protocol_config.grpc mandatory.
+- For L4 TCP: protocol="tcp", omit telemetry_sampling, protocol_config.tcp mandatory.
+- For L4 UDP: protocol="udp", omit telemetry_sampling, protocol_config={}.
 
 Example (TCP HTTP/1.1 + HTTP/2):
 {
@@ -54,7 +55,7 @@ Example (gRPC):
 {
   "id": "edge-grpc-9090",
   "address": "0.0.0.0:9090",
-  "protocol": "grpc",
+  "protocol": "grpc_h2",
   "streaming": ["client", "server"],
   "tls_enabled": false,
   "telemetry_sampling": { "rate": 0.1 },
@@ -78,21 +79,21 @@ Example (UDP HTTP/3):
   "enabled": true
 }
 
-Example (Raw TCP L4):
+Example (L4 TCP):
 {
   "id": "edge-tcp-5432",
   "address": "0.0.0.0:5432",
   "protocol": "tcp",
   "streaming": [],
   "tls_enabled": false,
-  "protocol_config": { "raw": { "copy_buffer_size": 65536, "idle_timeout_ms": 60000 } },
+  "protocol_config": { "tcp": { "copy_buffer_size": 65536, "idle_timeout_ms": 60000 } },
   "enabled": true
 }`,
 
 	"domain:upstream": `### Spec & Examples: domain:upstream
 Rules:
-- For L7 upstreams (http1|http2|http3|grpc), timeouts (connect_ms, idle_ms, request_ms), pool (all 5 fields), buffer (all 6 fields), and health_check (BOTH passive AND active) are ALL MANDATORY in full (every numeric field > 0).
-- For Raw L4 upstreams (application_protocol="raw"): omit buffer, and use check_type="tcp" (omit path & expected_statuses) in health_check.active.
+- For L7 upstreams (http1|http2|http3|grpc_h2|grpc_h3), timeouts (connect_ms, idle_ms, request_ms), pool (all 5 fields), buffer (all 6 fields), and health_check (BOTH passive AND active) are ALL MANDATORY in full (every numeric field > 0).
+- For L4 upstreams (application_protocol="tcp" or "udp"): omit buffer, and use check_type="tcp" (omit path & expected_statuses) in health_check.active.
 - mode="dns" uses target: { "hostname": "api.internal", "port": 8080 } instead of endpoints.
 - LB algorithms: round_robin, weighted_round_robin, least_conn, random, p2c, maglev, ring_hash, hash.
 
@@ -120,7 +121,7 @@ Example (L7 HTTP/1.1 Static Endpoints):
 
 	"domain:route": `### Spec & Examples: domain:route
 Rules:
-- kind="l7" for http/http3/grpc/grpc_h3 listeners, kind="l4" for tcp/udp/etp listeners.
+- kind="l7" for http/http3/grpc_h2/grpc_h3 listeners, kind="l4" for tcp/udp/etp listeners.
 - listener_id and upstream_id must exist (or be created in the same bundle) and have compatible protocol & streaming capabilities.
 - timeouts.downstream_idle_ms > 0 is MANDATORY.
 - NEVER attach background plugins (health_probe, log_exporter, metrics_exporter, trace_exporter) to route.plugins — they run globally once enabled.

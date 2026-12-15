@@ -72,12 +72,12 @@ func validateGrpc(c *GrpcConfig) error {
 	return nil
 }
 
-func validateRaw(c *RawConfig) error {
+func validateTcp(c *TcpConfig) error {
 	if c == nil {
-		return errx.Validation("missing_raw_config", "protocol_config.raw must be explicitly declared")
+		return errx.Validation("missing_tcp_config", "protocol_config.tcp must be explicitly declared")
 	}
 	if c.CopyBufferSize == 0 || c.IdleTimeoutMs == 0 {
-		return errx.Validation("invalid_raw_config", "protocol_config.raw copy_buffer_size and idle_timeout_ms are mandatory and must be > 0")
+		return errx.Validation("invalid_tcp_config", "protocol_config.tcp copy_buffer_size and idle_timeout_ms are mandatory and must be > 0")
 	}
 	return nil
 }
@@ -222,16 +222,16 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 
 	req.Protocol = strings.ToLower(strings.TrimSpace(req.Protocol))
 	switch req.Protocol {
-	case "http", "http3", "grpc", "grpc_h3", "tcp", "udp", "etp", "ai", "ai_h3":
+	case "tcp", "udp", "http", "http3", "grpc_h2", "grpc_h3", "etp", "ai":
 	default:
-		return errx.Validation("invalid_protocol", "protocol is required and must be one of: http, http3, grpc, grpc_h3, tcp, udp, etp, ai, ai_h3")
+		return errx.Validation("invalid_protocol", "protocol is required and must be one of: tcp, udp, http, http3, grpc_h2, grpc_h3, etp, ai")
 	}
 
 	if IsQUIC(req.Protocol) && !req.TLSEnabled {
 		return errx.Validation("missing_tls", fmt.Sprintf("%s listener requires tls_enabled = true (QUIC mandates TLS 1.3)", req.Protocol))
 	}
 
-	isNonL7Stream := req.Protocol == "tcp" || req.Protocol == "udp" || req.Protocol == "etp" || req.Protocol == "ai" || req.Protocol == "ai_h3"
+	isNonL7Stream := req.Protocol == "tcp" || req.Protocol == "udp" || req.Protocol == "etp" || req.Protocol == "ai"
 	cleanStreaming := make([]string, 0, len(req.Streaming))
 	seen := map[string]bool{}
 	for _, s := range req.Streaming {
@@ -265,12 +265,13 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		req.TelemetrySampling, _ = json.Marshal(ts)
 	}
 
-	if len(req.ProtocolConfig) == 0 || string(req.ProtocolConfig) == "null" {
-		return errx.Validation("missing_protocol_config", "protocol_config must be explicitly declared in full")
-	}
 	var pc ProtocolConfig
-	if err := json.Unmarshal(req.ProtocolConfig, &pc); err != nil {
-		return errx.Validation("invalid_protocol_config", fmt.Sprintf("invalid protocol_config JSON: %v", err))
+	if len(req.ProtocolConfig) > 0 && string(req.ProtocolConfig) != "null" {
+		if err := json.Unmarshal(req.ProtocolConfig, &pc); err != nil {
+			return errx.Validation("invalid_protocol_config", fmt.Sprintf("invalid protocol_config JSON: %v", err))
+		}
+	} else if req.Protocol != "udp" {
+		return errx.Validation("missing_protocol_config", "protocol_config must be explicitly declared in full")
 	}
 
 	var normalized ProtocolConfig
@@ -288,17 +289,19 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 			return err
 		}
 		normalized = ProtocolConfig{Http3: pc.Http3}
-	case "grpc", "grpc_h3":
+	case "grpc_h2", "grpc_h3":
 		if err := validateGrpc(pc.Grpc); err != nil {
 			return err
 		}
 		normalized = ProtocolConfig{Grpc: pc.Grpc}
-	case "tcp", "udp", "etp":
-		if err := validateRaw(pc.Raw); err != nil {
+	case "tcp", "etp":
+		if err := validateTcp(pc.Tcp); err != nil {
 			return err
 		}
-		normalized = ProtocolConfig{Raw: pc.Raw}
-	case "ai", "ai_h3":
+		normalized = ProtocolConfig{Tcp: pc.Tcp}
+	case "udp":
+		normalized = ProtocolConfig{}
+	case "ai":
 		if err := validateAi(pc.Ai); err != nil {
 			return err
 		}
@@ -325,7 +328,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		case "pass_filter":
 		case "af_xdp":
 			if !IsUDP(req.Protocol) {
-				return errx.Validation("invalid_xdp", "xdp.engine 'af_xdp' requires a UDP protocol (http3, grpc_h3, udp, or ai_h3)")
+				return errx.Validation("invalid_xdp", "xdp.engine 'af_xdp' requires a UDP protocol (http3, grpc_h3, or udp)")
 			}
 		default:
 			return errx.Validation("invalid_xdp", "xdp.engine must be 'pass_filter' or 'af_xdp'")

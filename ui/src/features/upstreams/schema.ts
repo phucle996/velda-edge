@@ -145,17 +145,22 @@ export const DEFAULT_TLS: UpstreamTlsForm = {
   client_key_pem: '',
 };
 
+export function isL4UpstreamApp(appProto: UpstreamAppProto): boolean {
+  return appProto === 'tcp' || appProto === 'udp';
+}
+
 export function allowedTransportsForApp(appProto: UpstreamAppProto): UpstreamTransport[] {
   switch (appProto) {
     case 'http1':
     case 'http2':
+    case 'grpc_h2':
+    case 'tcp':
       return ['tcp', 'rdma'];
     case 'http3':
+    case 'grpc_h3':
       return ['quic', 'udp'];
-    case 'grpc':
-      return ['tcp', 'quic', 'rdma'];
-    case 'raw':
-      return ['tcp', 'udp', 'rdma'];
+    case 'udp':
+      return ['udp'];
   }
 }
 
@@ -167,12 +172,13 @@ export function expectedAlpnForApp(
     case 'http1':
       return transport === 'tcp' ? 'http/1.1' : null;
     case 'http2':
-      return transport === 'tcp' ? 'h2' : null;
-    case 'grpc':
+    case 'grpc_h2':
       return transport === 'tcp' ? 'h2' : null;
     case 'http3':
       return 'h3';
-    case 'raw':
+    case 'grpc_h3':
+    case 'tcp':
+    case 'udp':
       return null;
   }
 }
@@ -181,7 +187,7 @@ export function defaultAlpnForApp(
   appProto: UpstreamAppProto,
   transport: UpstreamTransport = 'tcp',
 ): string {
-  if (appProto === 'grpc' && (transport === 'quic' || transport === 'udp')) {
+  if (appProto === 'grpc_h3') {
     return 'grpc-exp, h3';
   }
   return expectedAlpnForApp(appProto, transport) ?? 'h2, http/1.1';
@@ -195,10 +201,14 @@ export function appProtoLabel(appProto: UpstreamAppProto): string {
       return 'HTTP/2';
     case 'http3':
       return 'HTTP/3';
-    case 'grpc':
-      return 'gRPC';
-    case 'raw':
-      return 'RAW';
+    case 'grpc_h2':
+      return 'gRPC/H2';
+    case 'grpc_h3':
+      return 'gRPC/H3';
+    case 'tcp':
+      return 'TCP';
+    case 'udp':
+      return 'UDP';
   }
 }
 
@@ -208,10 +218,13 @@ export function appProtoTone(appProto: UpstreamAppProto): 'blue' | 'emerald' | '
     case 'http2':
     case 'http3':
       return 'blue';
-    case 'grpc':
+    case 'grpc_h2':
+    case 'grpc_h3':
       return 'emerald';
-    case 'raw':
+    case 'tcp':
       return 'purple';
+    case 'udp':
+      return 'amber';
   }
 }
 
@@ -394,7 +407,7 @@ export function duplicateUpstreamForm(
 
 export function buildUpstreamPayload(form: UpstreamFormState) {
   const streaming: string[] = [];
-  if (form.appProto !== 'raw') {
+  if (!isL4UpstreamApp(form.appProto)) {
     if (form.streamClient) streaming.push('client');
     if (form.streamServer) streaming.push('server');
   }
@@ -457,7 +470,7 @@ export function buildUpstreamPayload(form: UpstreamFormState) {
     load_balancer: { algorithm: form.lbAlgo },
     timeouts: { ...form.timeouts },
     pool: { ...form.pool },
-    buffer: form.appProto === 'raw' ? null : { ...form.buffer },
+    buffer: isL4UpstreamApp(form.appProto) ? null : { ...form.buffer },
     health_check: {
       passive: {
         enabled: form.health.passive_enabled,
@@ -494,9 +507,7 @@ export function getUpstreamValidationWarnings(form: UpstreamFormState): string[]
       warnings.push('Custom DNS resolver requires at least one nameserver (host:port).');
     }
   }
-  const isQuic =
-    form.appProto === 'http3' ||
-    (form.appProto === 'grpc' && (form.transport === 'quic' || form.transport === 'udp'));
+  const isQuic = form.appProto === 'http3' || form.appProto === 'grpc_h3';
   if (isQuic && !form.tls.enabled) {
     warnings.push(
       `${appProtoLabel(form.appProto)} over ${form.transport.toUpperCase()} requires Upstream TLS with a non-empty SNI.`,

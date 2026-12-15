@@ -15,7 +15,7 @@ fn make_listeners(count: usize) -> Vec<ListenerConfig> {
         .map(|i| {
             let app = match i % 4 {
                 0 => "http",
-                1 => "grpc",
+                1 => "grpc_h2",
                 2 => "http3",
                 _ => "tcp",
             };
@@ -33,7 +33,7 @@ fn make_listeners(count: usize) -> Vec<ListenerConfig> {
                 http2: None,
                 grpc: None,
                 http3: None,
-                raw: None,
+                tcp: None,
                 ai: None,
                 telemetry_sampling: (app != "tcp")
                     .then_some(ListenerTelemetrySamplingConfig { rate: 0.01 }),

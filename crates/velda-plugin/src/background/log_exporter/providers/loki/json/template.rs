@@ -39,7 +39,8 @@ fn write_json_escaped(out: &mut Vec<u8>, s: &[u8]) {
 struct LokiStreamTemplate {
     http_prefix: Vec<u8>,
     grpc_prefix: Vec<u8>,
-    raw_prefix: Vec<u8>,
+    tcp_prefix: Vec<u8>,
+    udp_prefix: Vec<u8>,
 }
 
 impl LokiStreamTemplate {
@@ -69,7 +70,8 @@ impl LokiStreamTemplate {
         Self {
             http_prefix: build_header(service_name, "http", static_labels),
             grpc_prefix: build_header(service_name, "grpc", static_labels),
-            raw_prefix: build_header(service_name, "raw", static_labels),
+            tcp_prefix: build_header(service_name, "tcp", static_labels),
+            udp_prefix: build_header(service_name, "udp", static_labels),
         }
     }
 }
@@ -78,7 +80,8 @@ pub(crate) struct LokiJsonFormatter {
     template: LokiStreamTemplate,
     http_values: Vec<u8>,
     grpc_values: Vec<u8>,
-    raw_values: Vec<u8>,
+    tcp_values: Vec<u8>,
+    udp_values: Vec<u8>,
 }
 
 impl LokiJsonFormatter {
@@ -87,7 +90,8 @@ impl LokiJsonFormatter {
             template: LokiStreamTemplate::new(service_name, static_labels),
             http_values: Vec::with_capacity(16 * 1024),
             grpc_values: Vec::with_capacity(8 * 1024),
-            raw_values: Vec::with_capacity(4 * 1024),
+            tcp_values: Vec::with_capacity(4 * 1024),
+            udp_values: Vec::with_capacity(4 * 1024),
         }
     }
 
@@ -99,7 +103,8 @@ impl LokiJsonFormatter {
         out.clear();
         self.http_values.clear();
         self.grpc_values.clear();
-        self.raw_values.clear();
+        self.tcp_values.clear();
+        self.udp_values.clear();
 
         let mut total_records = 0usize;
 
@@ -131,8 +136,9 @@ impl LokiJsonFormatter {
 
                 let dst = match downstream_protocol {
                     WireProtocol::H1 | WireProtocol::H2 | WireProtocol::H3 => &mut self.http_values,
-                    WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => &mut self.grpc_values,
-                    WireProtocol::RawTcp | WireProtocol::RawUdp => &mut self.raw_values,
+                    WireProtocol::GrpcH2 | WireProtocol::GrpcH3 => &mut self.grpc_values,
+                    WireProtocol::Tcp => &mut self.tcp_values,
+                    WireProtocol::Udp => &mut self.udp_values,
                 };
                 if !dst.is_empty() {
                     dst.push(b',');
@@ -203,12 +209,22 @@ impl LokiJsonFormatter {
             out.extend_from_slice(b"]}");
         }
 
-        if !self.raw_values.is_empty() {
+        if !self.tcp_values.is_empty() {
             if !first_stream {
                 out.push(b',');
             }
-            out.extend_from_slice(&self.template.raw_prefix);
-            out.extend_from_slice(&self.raw_values);
+            first_stream = false;
+            out.extend_from_slice(&self.template.tcp_prefix);
+            out.extend_from_slice(&self.tcp_values);
+            out.extend_from_slice(b"]}");
+        }
+
+        if !self.udp_values.is_empty() {
+            if !first_stream {
+                out.push(b',');
+            }
+            out.extend_from_slice(&self.template.udp_prefix);
+            out.extend_from_slice(&self.udp_values);
             out.extend_from_slice(b"]}");
         }
 

@@ -30,9 +30,14 @@ pub fn build_router(
             let protocol_str = route.match_rule.protocol.as_deref().unwrap_or("tcp");
 
             if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
-                let up_family = velda_core::ProtocolFamily::parse(&up.protocol.application)
-                    .or_else(|| velda_core::ProtocolFamily::parse(&up.protocol.transport));
-                if up_family != Some(velda_core::ProtocolFamily::Raw) {
+                let route_proto = velda_core::Protocol::parse(protocol_str);
+                let up_proto = velda_core::Protocol::parse(&up.protocol.application);
+                if route_proto != up_proto
+                    || !matches!(
+                        route_proto,
+                        Some(velda_core::Protocol::Tcp | velda_core::Protocol::Udp)
+                    )
+                {
                     return Err(EdgeError::InvalidConfig {
                         detail: format!(
                             "Cross-protocol violation: L4 {} route '{}' targets upstream '{}' with incompatible protocol '{}/{}'",
@@ -104,7 +109,7 @@ pub fn build_router(
             }
 
             let protocol_str = match route.match_rule.protocol.as_deref() {
-                Some("grpc") => "grpc",
+                Some("grpc_h2") => "grpc_h2",
                 Some("grpc_h3") => "grpc_h3",
                 Some("http1") => "http1",
                 Some("http2") => "http2",
@@ -124,7 +129,7 @@ pub fn build_router(
                         "http" => "http",
                         "http1" => "http1",
                         "http2" => "http2",
-                        "grpc" => "grpc",
+                        "grpc_h2" => "grpc_h2",
                         "grpc_h3" => "grpc_h3",
                         other => {
                             return Err(EdgeError::InvalidConfig {
@@ -144,7 +149,7 @@ pub fn build_router(
             };
 
             if !route.container.is_empty() {
-                if matches!(protocol_str, "grpc" | "grpc_h3") {
+                if matches!(protocol_str, "grpc_h2" | "grpc_h3") {
                     return Err(EdgeError::InvalidConfig {
                         detail: format!(
                             "Cross-protocol violation: gRPC route '{}' cannot target HTTP container '{}'",
@@ -153,33 +158,23 @@ pub fn build_router(
                     });
                 }
             } else if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
-                let route_family = velda_core::ProtocolFamily::parse(protocol_str);
-                let up_family = match (
-                    up.protocol.application.as_str(),
-                    up.protocol.transport.as_str(),
-                ) {
-                    ("grpc", "udp" | "quic") => Some(velda_core::ProtocolFamily::GrpcUdp),
-                    (app, _) => velda_core::ProtocolFamily::parse(app),
-                };
-                let compatible = route_family == up_family
-                    || matches!(
-                        (route_family, up_family),
-                        (
-                            Some(
-                                velda_core::ProtocolFamily::GrpcTcp
-                                    | velda_core::ProtocolFamily::GrpcUdp
-                            ),
-                            Some(
-                                velda_core::ProtocolFamily::GrpcTcp
-                                    | velda_core::ProtocolFamily::GrpcUdp
-                            ),
-                        )
-                    );
+                let route_proto = velda_core::Protocol::parse(protocol_str);
+                let up_proto = velda_core::Protocol::parse(&up.protocol.application);
+                let compatible = matches!(
+                    (route_proto, up_proto),
+                    (
+                        Some(velda_core::Protocol::Http | velda_core::Protocol::Http3),
+                        Some(velda_core::Protocol::Http | velda_core::Protocol::Http3),
+                    ) | (
+                        Some(velda_core::Protocol::GrpcH2 | velda_core::Protocol::GrpcH3),
+                        Some(velda_core::Protocol::GrpcH2 | velda_core::Protocol::GrpcH3),
+                    )
+                );
                 if !compatible {
                     return Err(EdgeError::InvalidConfig {
                         detail: format!(
-                            "Cross-protocol violation: L7 {:?} route '{}' targets upstream '{}' with incompatible protocol family {:?}",
-                            route_family, route.id, up.id, up_family
+                            "Cross-protocol violation: L7 {:?} route '{}' targets upstream '{}' with incompatible protocol {:?}",
+                            route_proto, route.id, up.id, up_proto
                         ),
                     });
                 }
@@ -214,7 +209,7 @@ pub fn build_router(
                         .add_http1_route(http1_route)
                         .add_http2_route(http2_route);
                 }
-                "grpc" | "grpc_h3" => {
+                "grpc_h2" | "grpc_h3" => {
                     let raw_service = route
                         .match_rule
                         .path
@@ -311,7 +306,7 @@ mod tests {
             http2: None,
             grpc: None,
             http3: None,
-            raw: None,
+            tcp: None,
             ai: None,
             telemetry_sampling: None,
             xdp: None,
@@ -438,8 +433,8 @@ mod tests {
         ];
 
         let upstreams = vec![
-            test_upstream("postgres-backend", "tcp", "raw", "127.0.0.1:5432"),
-            test_upstream("dns-backend", "udp", "raw", "127.0.0.1:53"),
+            test_upstream("postgres-backend", "tcp", "tcp", "127.0.0.1:5432"),
+            test_upstream("dns-backend", "udp", "udp", "127.0.0.1:53"),
             test_upstream("http-backend", "tcp", "http1", "127.0.0.1:8081"),
         ];
 

@@ -163,7 +163,7 @@ mod tests {
         let mut out = Vec::new();
         format_single_record_text(&grpc, &mut out);
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("\"POST /package.Service/Method grpc/tcp\" "));
+        assert!(s.contains("\"POST /package.Service/Method grpc/h2\" "));
         assert!(s.contains("status_code=08 reason=rate_limited"));
     }
 }

@@ -159,7 +159,7 @@ export function ListenerSetupPage() {
   const streamingSummary = useMemo(() => {
     if (form.protocol === 'tcp' || form.protocol === 'udp') return 'L4 direct';
     if (form.protocol === 'etp') return 'L4 ETP Router';
-    if (form.protocol === 'ai' || form.protocol === 'ai_h3') return 'SSE stream: true';
+    if (form.protocol === 'ai') return 'SSE stream: true';
     if (form.streamClient && form.streamServer) return 'duplex';
     if (form.streamClient) return 'client';
     if (form.streamServer) return 'server';
@@ -373,15 +373,14 @@ export function ListenerSetupPage() {
                         });
                       }}
                     >
-                      <option value="http">http (HTTP/1.1 &amp; HTTP/2)</option>
-                      <option value="http3">http3 (HTTP/3 QUIC)</option>
-                      <option value="grpc">grpc (gRPC HTTP/2)</option>
-                      <option value="grpc_h3">grpc_h3 (gRPC QUIC)</option>
+                      <option value="http">http (HTTP/1.1 &amp; HTTP/2 · TCP)</option>
+                      <option value="http3">http3 (HTTP/3 · UDP/QUIC)</option>
+                      <option value="grpc_h2">grpc_h2 (gRPC over H2 · TCP)</option>
+                      <option value="grpc_h3">grpc_h3 (gRPC over H3 · UDP/QUIC)</option>
                       <option value="tcp">tcp (L4 Direct TCP)</option>
                       <option value="udp">udp (L4 Direct UDP)</option>
-                      <option value="etp">etp (L4 Binary ETP Router)</option>
-                      <option value="ai">ai (AI Gateway H1/H2)</option>
-                      <option value="ai_h3">ai_h3 (AI Gateway HTTP/3)</option>
+                      <option value="etp">etp (ETP Router · TCP)</option>
+                      <option value="ai">ai (AI Gateway · TCP)</option>
                     </Select>
                   </Field>
                 </div>

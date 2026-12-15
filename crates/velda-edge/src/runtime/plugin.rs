@@ -2,7 +2,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHasher};
-use velda_core::{ProtocolFamily, StreamingMode};
+use velda_core::{Protocol, StreamingMode};
 use velda_plugin::{
     BackgroundPhasePlan, LoadedPlugin, MAX_GATEWAY_PLUGINS, MAX_PHASE_PLUGINS, PluginArena,
     RoutePluginPlan, TaskKind, TaskPlan, build_route_plugin_plan_phased, build_task_plan,
@@ -201,13 +201,12 @@ pub fn build_plugin_table(
         }
 
         let listener = listener_map.get(route.listener.as_str()).copied();
-        let (protocol_family, streaming_mode) = if let Some(l) = listener {
-            let family =
-                ProtocolFamily::parse(&l.application.protocol).unwrap_or(ProtocolFamily::Http);
+        let (protocol, streaming_mode) = if let Some(l) = listener {
+            let proto = Protocol::parse(&l.application.protocol).unwrap_or(Protocol::Http);
             let streaming = l.application.streaming;
-            (family, streaming)
+            (proto, streaming)
         } else {
-            (ProtocolFamily::Http, StreamingMode::DISABLED)
+            (Protocol::Http, StreamingMode::DISABLED)
         };
 
         let plan = build_route_plugin_plan_phased(
@@ -216,7 +215,7 @@ pub fn build_plugin_table(
             &route.phase_plugins.pre_upstream,
             &route.phase_plugins.post_response,
             &arena,
-            protocol_family,
+            protocol,
             streaming_mode,
         )
         .map_err(|e| EdgeError::InvalidConfig {
@@ -320,7 +319,7 @@ mod tests {
             http2: None,
             http3: None,
             grpc: None,
-            raw: None,
+            tcp: None,
             ai: None,
             telemetry_sampling: None,
             xdp: None,

@@ -489,7 +489,7 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 					xdpArg = string(b)
 				}
 				pc := map[string]any{}
-				for _, k := range []string{"http1", "http2", "http3", "grpc", "raw", "ai"} {
+				for _, k := range []string{"http1", "http2", "http3", "grpc", "tcp", "ai"} {
 					if v, ok := item[k]; ok && v != nil {
 						pc[k] = v
 					}

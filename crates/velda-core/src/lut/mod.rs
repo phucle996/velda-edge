@@ -12,7 +12,7 @@ pub use ip::{
 };
 pub use method::{HTTP_METHOD_NAMES, HttpMethod};
 pub use pipe::{PIPE_NAMES, PipeKind};
-pub use protocol::{WIRE_PROTOCOL_FAMILIES, WIRE_PROTOCOL_NAMES, WireProtocol};
+pub use protocol::{WIRE_PROTOCOL_NAMES, WireProtocol};
 pub use state_machine::{REASON_NAMES, REASON_SPECS, Reason, ReasonSpec};
 pub use user_agent::{UA_FAMILY_NAMES, UA_OS_NAMES, UaFamily, UaOs, classify_user_agent};
 

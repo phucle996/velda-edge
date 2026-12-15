@@ -303,9 +303,7 @@ impl AiGatewayRuntime {
         let mut listeners = FxHashMap::default();
 
         for l in listeners_cfg {
-            if !l.application.protocol.eq_ignore_ascii_case("ai")
-                && !l.application.protocol.eq_ignore_ascii_case("ai_h3")
-            {
+            if !l.application.protocol.eq_ignore_ascii_case("ai") {
                 continue;
             }
             let Some(ref l_ai) = l.ai else {

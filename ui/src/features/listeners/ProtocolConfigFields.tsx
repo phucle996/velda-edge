@@ -13,7 +13,7 @@ import {
   type Http2Form,
   type Http3Form,
   type ListenerFormState,
-  type RawForm,
+  type TcpForm,
 } from './schema';
 
 const ALLOWED_QUOTA_ETP_KINDS = new Set([
@@ -520,19 +520,19 @@ function GrpcSection({
   );
 }
 
-function RawSection({
+function TcpSection({
   value,
   disabled,
   onChange,
 }: {
-  value: RawForm;
+  value: TcpForm;
   disabled?: boolean;
-  onChange: (next: RawForm) => void;
+  onChange: (next: TcpForm) => void;
 }) {
   return (
     <Panel
-      title="Protocol Config · Raw L4"
-      subtitle="Explicit L4 tunnel copy buffer size and idle session timeout."
+      title="Protocol Config · L4 TCP"
+      subtitle="Explicit L4 TCP tunnel copy buffer size and idle session timeout."
     >
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Copy Buffer Size" hint={formatBytes(value.copy_buffer_size)} required>
@@ -1027,21 +1027,21 @@ export function ProtocolConfigFields({
           onChange={(http3) => onChange({ http3 })}
         />
       )}
-      {(protocol === 'grpc' || protocol === 'grpc_h3') && (
+      {(protocol === 'grpc_h2' || protocol === 'grpc_h3') && (
         <GrpcSection
           value={form.grpc}
           disabled={disabled}
           onChange={(grpc) => onChange({ grpc })}
         />
       )}
-      {(protocol === 'tcp' || protocol === 'udp' || protocol === 'etp') && (
-        <RawSection
-          value={form.raw}
+      {(protocol === 'tcp' || protocol === 'etp') && (
+        <TcpSection
+          value={form.tcp}
           disabled={disabled}
-          onChange={(raw) => onChange({ raw })}
+          onChange={(tcp) => onChange({ tcp })}
         />
       )}
-      {(protocol === 'ai' || protocol === 'ai_h3') && (
+      {protocol === 'ai' && (
         <AiSection
           value={form.ai}
           etps={etps}

@@ -6,7 +6,7 @@ pub use super::DomainHeader;
 use super::{compile_vlda_artifact, tls as tls_domain, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 1;
+pub const CURRENT_COMPILER_VERSION: u32 = 2;
 const TAG_UPSTREAMS: [u8; 8] = *b"UPSTREAM";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,32 +336,33 @@ where
 
         if !matches!(
             upstream.protocol.application.as_str(),
-            "raw" | "http1" | "http2" | "http3" | "grpc"
+            "tcp" | "udp" | "http1" | "http2" | "http3" | "grpc_h2" | "grpc_h3"
         ) {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
                 reason: format!(
-                    "Upstream '{}': unsupported protocol application '{}'; must be 'raw', 'http1', 'http2', 'http3', or 'grpc'",
+                    "Upstream '{}': unsupported protocol application '{}'; must be 'tcp', 'udp', 'http1', 'http2', 'http3', 'grpc_h2', or 'grpc_h3'",
                     upstream.id, upstream.protocol.application
                 ),
             });
         }
 
-        if upstream.protocol.application == "raw"
+        if matches!(upstream.protocol.application.as_str(), "tcp" | "udp")
             && upstream.protocol.streaming.is_streaming_enabled()
         {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
                 reason: format!(
-                    "Upstream '{}' has streaming mode '{}' enabled, but protocol 'raw' does not support L7 streaming; must be 'disable'",
+                    "Upstream '{}' has streaming mode '{}' enabled, but protocol '{}' does not support L7 streaming; must be 'disable'",
                     upstream.id,
-                    upstream.protocol.streaming.as_str()
+                    upstream.protocol.streaming.as_str(),
+                    upstream.protocol.application
                 ),
             });
         }
 
         match upstream.protocol.application.as_str() {
-            "http1" | "http2"
+            "http1" | "http2" | "grpc_h2" | "tcp"
                 if !matches!(upstream.protocol.transport.as_str(), "tcp" | "rdma") =>
             {
                 return Err(SyncError::Validation {
@@ -372,34 +373,22 @@ where
                     ),
                 });
             }
-            "http3" if !matches!(upstream.protocol.transport.as_str(), "quic" | "udp") => {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': HTTP/3 requires 'quic' or 'udp' transport, found '{}'",
-                        upstream.id, upstream.protocol.transport
-                    ),
-                });
-            }
-            "grpc"
-                if !matches!(
-                    upstream.protocol.transport.as_str(),
-                    "tcp" | "quic" | "rdma"
-                ) =>
+            "http3" | "grpc_h3"
+                if !matches!(upstream.protocol.transport.as_str(), "quic" | "udp") =>
             {
                 return Err(SyncError::Validation {
                     domain: "upstreams".into(),
                     reason: format!(
-                        "Upstream '{}': gRPC requires 'tcp', 'quic', or 'rdma' transport, found '{}'",
-                        upstream.id, upstream.protocol.transport
+                        "Upstream '{}': '{}' requires 'quic' or 'udp' transport, found '{}'",
+                        upstream.id, upstream.protocol.application, upstream.protocol.transport
                     ),
                 });
             }
-            "raw" if !matches!(upstream.protocol.transport.as_str(), "tcp" | "udp" | "rdma") => {
+            "udp" if upstream.protocol.transport != "udp" => {
                 return Err(SyncError::Validation {
                     domain: "upstreams".into(),
                     reason: format!(
-                        "Upstream '{}': raw application requires 'tcp', 'udp', or 'rdma' transport, found '{}'",
+                        "Upstream '{}': 'udp' application requires 'udp' transport, found '{}'",
                         upstream.id, upstream.protocol.transport
                     ),
                 });
@@ -961,7 +950,7 @@ mod tests {
             "upstreams": [{
                 "id": "u_hc_fail",
                 "mode": "endpoints",
-                "protocol": { "transport": "tcp", "application": "raw", "streaming": [] },
+                "protocol": { "transport": "tcp", "application": "tcp", "streaming": [] },
                 "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }],
                 "load_balancer": { "algorithm": "round_robin" },
                 "timeouts": { "connect_ms": 500, "idle_ms": 30000 },
@@ -1050,10 +1039,10 @@ mod tests {
     #[test]
     fn mandatory_fields() {
         for raw in [
-            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "raw", "streaming": [] }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" } }] }"#,
-            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "raw", "streaming": [] }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" }, "timeouts": { "idle_ms": 30000 } }] }"#,
-            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "raw", "streaming": [] }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" }, "timeouts": { "connect_ms": 500 } }] }"#,
-            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "raw" }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" }, "timeouts": { "connect_ms": 500, "idle_ms": 30000 } }] }"#,
+            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "tcp", "streaming": [] }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" } }] }"#,
+            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "tcp", "streaming": [] }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" }, "timeouts": { "idle_ms": 30000 } }] }"#,
+            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "tcp", "streaming": [] }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" }, "timeouts": { "connect_ms": 500 } }] }"#,
+            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "tcp" }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" }, "timeouts": { "connect_ms": 500, "idle_ms": 30000 } }] }"#,
         ] {
             assert!(parse_upstreams(raw.as_bytes()).is_err());
         }
@@ -1116,11 +1105,11 @@ mod tests {
 
     #[test]
     fn streaming_validation() {
-        let mut invalid_raw = mock_upstream_config("raw-stream");
-        invalid_raw.protocol.application = "raw".into();
-        invalid_raw.protocol.streaming = velda_core::StreamingMode::SERVER;
+        let mut invalid_tcp = mock_upstream_config("tcp-stream");
+        invalid_tcp.protocol.application = "tcp".into();
+        invalid_tcp.protocol.streaming = velda_core::StreamingMode::SERVER;
         assert!(
-            validate_upstreams(&mut [invalid_raw])
+            validate_upstreams(&mut [invalid_tcp])
                 .unwrap_err()
                 .to_string()
                 .contains("does not support L7 streaming")
@@ -1145,12 +1134,12 @@ mod tests {
             reason: "RoCE v2 active",
         };
 
-        let mut u_raw = mock_upstream_config("rdma-raw");
-        u_raw.protocol.transport = "rdma".into();
-        u_raw.protocol.application = "raw".into();
+        let mut u_tcp = mock_upstream_config("rdma-tcp");
+        u_tcp.protocol.transport = "rdma".into();
+        u_tcp.protocol.application = "tcp".into();
 
         let host_has_rdma = velda_core::hardware::probe_rdma().is_available;
-        let res = validate_upstreams(&mut [u_raw.clone()]);
+        let res = validate_upstreams(&mut [u_tcp.clone()]);
         if host_has_rdma {
             assert!(res.is_ok());
         } else {
@@ -1163,7 +1152,7 @@ mod tests {
 
         let mut u_grpc = mock_upstream_config("rdma-grpc");
         u_grpc.protocol.transport = "rdma".into();
-        u_grpc.protocol.application = "grpc".into();
+        u_grpc.protocol.application = "grpc_h2".into();
         let err = validate_upstreams_internal(&mut [u_grpc.clone()], || {
             velda_core::hardware::RdmaProfile::none("simulated unequipped hardware")
         })
@@ -1171,7 +1160,7 @@ mod tests {
         assert!(err.to_string().contains("simulated unequipped hardware"));
 
         assert!(
-            validate_upstreams_internal(&mut [u_raw.clone(), u_grpc], || active_profile).is_ok()
+            validate_upstreams_internal(&mut [u_tcp.clone(), u_grpc], || active_profile).is_ok()
         );
 
         let mut u_http1_rdma = mock_upstream_config("rdma-http1");
@@ -1210,7 +1199,7 @@ mod tests {
         std::fs::write(gid_dir.join("0"), "RoCE v2\n").unwrap();
 
         assert!(
-            validate_upstreams_internal(&mut [u_raw], || {
+            validate_upstreams_internal(&mut [u_tcp], || {
                 velda_core::hardware::rdma::probe_rdma_from(test_dir.path())
             })
             .is_ok()

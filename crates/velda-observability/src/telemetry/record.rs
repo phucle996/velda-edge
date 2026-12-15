@@ -336,8 +336,8 @@ impl TelemetryRecord {
         }
         match self.downstream_protocol() {
             WireProtocol::H1 | WireProtocol::H2 | WireProtocol::H3 => self.status_code >= 500,
-            WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => self.status_code != 0,
-            WireProtocol::RawTcp | WireProtocol::RawUdp => false,
+            WireProtocol::GrpcH2 | WireProtocol::GrpcH3 => self.status_code != 0,
+            WireProtocol::Tcp | WireProtocol::Udp => false,
         }
     }
 
@@ -362,7 +362,7 @@ impl TelemetryRecord {
                 }
                 "info"
             }
-            WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => match self.status_code {
+            WireProtocol::GrpcH2 | WireProtocol::GrpcH3 => match self.status_code {
                 0 => {
                     if matches!(self.reason, Reason::Ok) {
                         "info"
@@ -373,7 +373,7 @@ impl TelemetryRecord {
                 2 | 4 | 13 | 14 | 15 => "error",
                 _ => "warn",
             },
-            WireProtocol::RawTcp | WireProtocol::RawUdp => {
+            WireProtocol::Tcp | WireProtocol::Udp => {
                 if matches!(self.reason, Reason::Ok) {
                     "info"
                 } else {
@@ -386,7 +386,7 @@ impl TelemetryRecord {
     #[inline(always)]
     pub fn write_status_code_text(&self, out: &mut Vec<u8>) {
         match self.downstream_protocol() {
-            WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => {
+            WireProtocol::GrpcH2 | WireProtocol::GrpcH3 => {
                 let code = self.status_code;
                 if code < 100 {
                     out.push(b'0' + (code / 10) as u8);

@@ -198,7 +198,7 @@ export const LISTENER_EXAMPLES: Record<'http' | 'http3' | 'grpc' | 'raw', { titl
     code: `{
   "id": "edge-grpc-9090",
   "address": "0.0.0.0:9090",
-  "protocol": "grpc",
+  "protocol": "grpc_h2",
   "streaming": ["client", "server"],
   "tls_enabled": true,
   "telemetry_sampling": { "rate": 0.1 },
@@ -217,8 +217,8 @@ export const LISTENER_EXAMPLES: Record<'http' | 'http3' | 'grpc' | 'raw', { titl
 }`,
   },
   raw: {
-    title: 'Raw L4 TCP Pass-Through Listener (Port 5432)',
-    summary: 'Direct L4 forwarding without L7 parsing (omit telemetry_sampling for raw listeners).',
+    title: 'L4 Direct TCP Pass-Through Listener (Port 5432)',
+    summary: 'Direct L4 TCP forwarding without L7 parsing (omit telemetry_sampling for L4 listeners).',
     code: `{
   "id": "edge-pg-5432",
   "address": "0.0.0.0:5432",
@@ -226,7 +226,7 @@ export const LISTENER_EXAMPLES: Record<'http' | 'http3' | 'grpc' | 'raw', { titl
   "streaming": [],
   "tls_enabled": false,
   "protocol_config": {
-    "raw": {
+    "tcp": {
       "copy_buffer_size": 65536,
       "idle_timeout_ms": 300000
     }
@@ -290,7 +290,7 @@ export const UPSTREAM_EXAMPLES: Record<'l7_endpoints' | 'dns_grpc' | 'raw_l4', {
   "id": "inference-grpc-pool",
   "mode": "dns",
   "transport_protocol": "tcp",
-  "application_protocol": "grpc",
+  "application_protocol": "grpc_h2",
   "streaming": ["client", "server"],
   "target": { "hostname": "inference.svc.cluster.local", "port": 50051 },
   "load_balancer": { "algorithm": "least_conn" },
@@ -325,13 +325,13 @@ export const UPSTREAM_EXAMPLES: Record<'l7_endpoints' | 'dns_grpc' | 'raw_l4', {
 }`,
   },
   raw_l4: {
-    title: 'Raw L4 TCP Upstream (Omit L7 Buffer)',
-    summary: 'Raw L4 pools omit the L7 buffer block and use TCP active health checks.',
+    title: 'L4 TCP Upstream (Omit L7 Buffer)',
+    summary: 'L4 TCP pools omit the L7 buffer block and use TCP active health checks.',
     code: `{
   "id": "pg-primary-l4",
   "mode": "endpoints",
   "transport_protocol": "tcp",
-  "application_protocol": "raw",
+  "application_protocol": "tcp",
   "streaming": [],
   "endpoints": [{ "address": "10.0.20.5:5432", "weight": 100 }],
   "load_balancer": { "algorithm": "round_robin" },

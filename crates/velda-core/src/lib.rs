@@ -21,7 +21,7 @@ pub use memory::header::{
 };
 
 pub use lut::{HttpMethod, PipeKind, Reason, ReasonSpec, UaFamily, UaOs, WireProtocol};
-pub use protocol::ProtocolFamily;
+pub use protocol::Protocol;
 pub use streaming::StreamingMode;
 
 pub use l4::request::{L4Request, TransportProtocol};

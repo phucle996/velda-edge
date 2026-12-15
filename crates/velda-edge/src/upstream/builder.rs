@@ -229,12 +229,10 @@ pub fn build_upstreams(
         let app = config.protocol.application.to_ascii_lowercase();
 
         let is_rdma = transport == "rdma";
-        let is_quic =
-            app == "http3" || (app == "grpc" && matches!(transport.as_str(), "quic" | "udp"));
+        let is_quic = matches!(app.as_str(), "http3" | "grpc_h3");
         let expected_alpn = match app.as_str() {
             "http1" if !is_rdma => Some("http/1.1"),
-            "http2" if !is_rdma => Some("h2"),
-            "grpc" if !is_quic && !is_rdma => Some("h2"),
+            "http2" | "grpc_h2" if !is_rdma => Some("h2"),
             "http3" => Some("h3"),
             _ => None,
         };
@@ -291,7 +289,7 @@ pub fn build_upstreams(
         let uid = idx as u16;
 
         match app.as_str() {
-            "grpc" => {
+            "grpc_h2" => {
                 if is_rdma {
                     let mut rdma_config =
                         velda_rdma::RdmaConfig::for_streaming(config.protocol.streaming, None);
@@ -306,35 +304,6 @@ pub fn build_upstreams(
                             max_streams,
                         )))),
                     );
-                } else if matches!(transport.as_str(), "quic" | "udp") {
-                    let Some(sni) = target_sni else { continue };
-                    let quic_client_config = match compile_quic_config(
-                        config,
-                        &sni,
-                        &["grpc-exp", "h3"],
-                    ) {
-                        Ok(cfg) => cfg,
-                        Err(e) => {
-                            tracing::error!(
-                                upstream = %config.id,
-                                application = %app,
-                                error = %e,
-                                "Upstream rejected: Failed to compile QUIC TLS client configuration"
-                            );
-                            continue;
-                        }
-                    };
-                    grpc_map.insert(
-                        uid,
-                        Arc::new(GrpcUpstream::Udp(Arc::new(GrpcUdpUpstream::new(
-                            inner,
-                            sni,
-                            config.protocol.streaming,
-                            shard_count,
-                            max_streams,
-                            quic_client_config,
-                        )))),
-                    );
                 } else {
                     grpc_map.insert(
                         uid,
@@ -347,6 +316,33 @@ pub fn build_upstreams(
                         )))),
                     );
                 }
+            }
+            "grpc_h3" => {
+                let Some(sni) = target_sni else { continue };
+                let quic_client_config =
+                    match compile_quic_config(config, &sni, &["grpc-exp", "h3"]) {
+                        Ok(cfg) => cfg,
+                        Err(e) => {
+                            tracing::error!(
+                                upstream = %config.id,
+                                application = %app,
+                                error = %e,
+                                "Upstream rejected: Failed to compile QUIC TLS client configuration"
+                            );
+                            continue;
+                        }
+                    };
+                grpc_map.insert(
+                    uid,
+                    Arc::new(GrpcUpstream::Udp(Arc::new(GrpcUdpUpstream::new(
+                        inner,
+                        sni,
+                        config.protocol.streaming,
+                        shard_count,
+                        max_streams,
+                        quic_client_config,
+                    )))),
+                );
             }
             "http3" => {
                 let Some(sni) = target_sni else { continue };
@@ -419,7 +415,7 @@ pub fn build_upstreams(
                     )))),
                 );
             }
-            "raw" | "tcp" | "rdma" if is_rdma => {
+            "tcp" if is_rdma => {
                 let rdma_config = velda_rdma::RdmaConfig {
                     device_name: None,
                     timeout_ms: timeouts.connect.as_millis().max(1000) as u64,
@@ -429,13 +425,13 @@ pub fn build_upstreams(
                 rdma_map.insert(uid, Arc::clone(&u));
                 raw_map.insert(uid, Arc::new(RawUpstream::Rdma(u)));
             }
-            "raw" | "udp" if transport == "udp" => {
+            "udp" => {
                 raw_map.insert(
                     uid,
                     Arc::new(RawUpstream::Udp(Arc::new(UdpUpstream::new(inner)))),
                 );
             }
-            "raw" | "tcp" => {
+            "tcp" => {
                 raw_map.insert(
                     uid,
                     Arc::new(RawUpstream::Tcp(Arc::new(TcpUpstream::new(inner)))),
@@ -576,15 +572,15 @@ mod tests {
         let configs = vec![
             make_test_upstream("u-http1", "http1", "static"),
             make_test_upstream("u-http2", "http2", "static"),
-            make_test_upstream("u-tcp", "raw", "static"),
+            make_test_upstream("u-tcp", "tcp", "static"),
             {
-                let mut u = make_test_upstream("u-udp", "raw", "static");
+                let mut u = make_test_upstream("u-udp", "udp", "static");
                 u.protocol.transport = "udp".to_string();
                 u
             },
-            make_test_upstream("u-grpc-tcp", "grpc", "static"),
+            make_test_upstream("u-grpc-tcp", "grpc_h2", "static"),
             {
-                let mut u = make_test_upstream("u-grpc-udp", "grpc", "static");
+                let mut u = make_test_upstream("u-grpc-udp", "grpc_h3", "static");
                 u.protocol.transport = "udp".to_string();
                 u.tls = test_tls(&["example.com"]);
                 u
@@ -596,7 +592,7 @@ mod tests {
                 u
             },
             {
-                let mut u = make_test_upstream("u-rdma", "raw", "static");
+                let mut u = make_test_upstream("u-rdma", "tcp", "static");
                 u.protocol.transport = "rdma".to_string();
                 u
             },

@@ -94,7 +94,7 @@ mod tests {
             http2: None,
             grpc: None,
             http3: None,
-            raw: None,
+            tcp: None,
             ai: None,
             telemetry_sampling: None,
             xdp: None,

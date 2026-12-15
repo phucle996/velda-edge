@@ -54,7 +54,7 @@ pub enum TcpPipeline {
         config: GrpcConfig,
         sampling: TelemetrySampling,
     },
-    Raw {
+    Tcp {
         config: L4TcpConfig,
     },
     Etp {
@@ -83,12 +83,8 @@ pub enum UdpPipeline {
         config: GrpcConfig,
         sampling: TelemetrySampling,
     },
-    Raw {
+    Udp {
         config: L4UdpConfig,
-    },
-    Ai {
-        tls_enabled: bool,
-        max_body_bytes: usize,
     },
 }
 
@@ -119,7 +115,7 @@ impl PipelineTable {
             let is_tls = listener.tls.enabled;
             let streaming = listener.application.streaming;
 
-            if app == "ai" || app == "ai_h3" {
+            if app == "ai" {
                 let max_body_bytes = listener
                     .ai
                     .as_ref()
@@ -134,28 +130,18 @@ impl PipelineTable {
                         .unwrap_or(60_000)
                         .max(1_000),
                 );
-                if app == "ai_h3" {
-                    udp.insert(
-                        lid,
-                        UdpPipeline::Ai {
-                            tls_enabled: is_tls,
-                            max_body_bytes,
-                        },
-                    );
-                } else {
-                    let mut http2_config = resolve_http2_config(listener, cores, ram_bytes);
-                    http2_config.max_body_size = max_body_bytes;
-                    http2_config.idle_timeout_ms = idle_timeout.as_millis() as u64;
-                    tcp.insert(
-                        lid,
-                        TcpPipeline::Ai {
-                            tls_enabled: is_tls,
-                            max_body_bytes,
-                            idle_timeout,
-                            http2_config,
-                        },
-                    );
-                }
+                let mut http2_config = resolve_http2_config(listener, cores, ram_bytes);
+                http2_config.max_body_size = max_body_bytes;
+                http2_config.idle_timeout_ms = idle_timeout.as_millis() as u64;
+                tcp.insert(
+                    lid,
+                    TcpPipeline::Ai {
+                        tls_enabled: is_tls,
+                        max_body_bytes,
+                        idle_timeout,
+                        http2_config,
+                    },
+                );
                 continue;
             }
 
@@ -171,18 +157,18 @@ impl PipelineTable {
                         unassured_timeout: std::time::Duration::from_secs(3),
                         recv_buffer_size: 2048,
                     };
-                    udp.insert(lid, UdpPipeline::Raw { config });
+                    udp.insert(lid, UdpPipeline::Udp { config });
                 } else {
                     let topo = velda_core::hardware::global_hardware_topology();
                     let default_buffer_size =
                         (topo.available_cores * 8 * 1024).clamp(16 * 1024, 64 * 1024);
                     let copy_buffer_size = listener
-                        .raw
-                        .and_then(|r| r.copy_buffer_size)
+                        .tcp
+                        .and_then(|t| t.copy_buffer_size)
                         .unwrap_or(default_buffer_size);
                     let idle_timeout = listener
-                        .raw
-                        .and_then(|r| r.idle_timeout_ms.map(std::time::Duration::from_millis));
+                        .tcp
+                        .and_then(|t| t.idle_timeout_ms.map(std::time::Duration::from_millis));
                     let max_connections = velda_core::hardware::global_hardware_topology()
                         .worker_threads
                         .max(4)
@@ -202,7 +188,7 @@ impl PipelineTable {
                             },
                         );
                     } else {
-                        tcp.insert(lid, TcpPipeline::Raw { config });
+                        tcp.insert(lid, TcpPipeline::Tcp { config });
                     }
                 }
                 continue;
@@ -294,7 +280,7 @@ impl PipelineTable {
                             },
                         );
                     }
-                    "grpc" => {
+                    "grpc_h2" => {
                         let config = resolve_grpc_config(listener, cores, ram_bytes);
                         let sampling = resolve_telemetry_sampling(listener)?;
                         tcp.insert(
@@ -307,18 +293,10 @@ impl PipelineTable {
                             },
                         );
                     }
-                    "http3" => {
-                        return Err(EdgeError::InvalidConfig {
-                            detail: format!(
-                                "listener '{}': HTTP/3 requires UDP transport, not TCP",
-                                listener.id,
-                            ),
-                        });
-                    }
                     _ => {
                         return Err(EdgeError::InvalidConfig {
                             detail: format!(
-                                "listener '{}': unsupported application protocol '{}'; must be 'http', 'http1', 'http2', 'http3', or 'grpc'",
+                                "listener '{}': unsupported protocol '{}'; must be 'tcp', 'udp', 'http', 'http1', 'http2', 'http3', 'grpc_h2', 'grpc_h3', 'etp', or 'ai'",
                                 listener.id, app
                             ),
                         });
@@ -523,7 +501,7 @@ mod tests {
             http2: None,
             grpc: None,
             http3: None,
-            raw: None,
+            tcp: None,
             ai: None,
             telemetry_sampling: (!matches!(proto, "tcp" | "udp" | "etp")).then_some(
                 velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
@@ -539,11 +517,11 @@ mod tests {
             cfg("h2-tls", "http2", true),
             cfg("web-tls", "http", true),
             cfg("web-clear", "http", false),
-            cfg("grpc-clear", "grpc", false),
+            cfg("grpc-clear", "grpc_h2", false),
             cfg("grpc-quic", "grpc_h3", true),
             cfg("h3-udp", "http3", true),
-            cfg("raw-tcp", "tcp", false),
-            cfg("raw-udp", "udp", false),
+            cfg("l4-tcp", "tcp", false),
+            cfg("l4-udp", "udp", false),
         ];
 
         let table =
@@ -599,12 +577,12 @@ mod tests {
             })
         ));
         assert!(matches!(
-            table.tcp_pipeline(velda_core::fnv1a_hash_32("raw-tcp")),
-            Some(TcpPipeline::Raw { .. })
+            table.tcp_pipeline(velda_core::fnv1a_hash_32("l4-tcp")),
+            Some(TcpPipeline::Tcp { .. })
         ));
         assert!(matches!(
-            table.udp_pipeline(velda_core::fnv1a_hash_32("raw-udp")),
-            Some(UdpPipeline::Raw { .. })
+            table.udp_pipeline(velda_core::fnv1a_hash_32("l4-udp")),
+            Some(UdpPipeline::Udp { .. })
         ));
 
         assert!(PipelineTable::build(&[cfg("bad-proto", "ftp", false)]).is_err());
@@ -617,7 +595,7 @@ mod tests {
         let mut web = cfg("web-sampled", "http", true);
         web.telemetry_sampling = Some(ListenerTelemetrySamplingConfig { rate: 0.0 });
 
-        let mut grpc = cfg("grpc-sampled", "grpc", false);
+        let mut grpc = cfg("grpc-sampled", "grpc_h2", false);
         grpc.telemetry_sampling = Some(ListenerTelemetrySamplingConfig { rate: 0.25 });
 
         let mut h1_full = cfg("web-full", "http1", false);

@@ -62,7 +62,7 @@
       "id": "grpc-in",
       "address": "127.0.0.1:61051",
       "application": {
-        "protocol": "grpc",
+        "protocol": "grpc_h2",
         "streaming": [
           "client",
           "server"
@@ -116,7 +116,7 @@
       "tls": {
         "enabled": false
       },
-      "raw": {
+      "tcp": {
         "copy_buffer_size": 16384,
         "idle_timeout_ms": 30000
       }

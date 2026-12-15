@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use velda_core::{ProtocolFamily, StreamingMode};
+use velda_core::{Protocol, StreamingMode};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
@@ -214,7 +214,7 @@ pub fn build_route_plugin_plan_phased(
     pre_upstream_ids: &[String],
     post_response_ids: &[String],
     arena: &Arc<PluginArena>,
-    route_protocol: ProtocolFamily,
+    route_protocol: Protocol,
     _route_streaming: StreamingMode,
 ) -> Result<RoutePluginPlan, PluginError> {
     let mut pre_route_list: Vec<u8> = Vec::with_capacity(pre_route_ids.len());
@@ -227,7 +227,7 @@ pub fn build_route_plugin_plan_phased(
             .ok_or_else(|| PluginError::NotFound(plugin_id.clone()))?;
         let plugin = &arena.plugins[idx as usize];
         let supported = plugin.supported_protocols();
-        if !supported.supports_family(route_protocol) {
+        if !supported.supports_protocol(route_protocol) {
             return Err(PluginError::ProtocolMismatch {
                 plugin_id: plugin_id.clone(),
                 route_id: route_id.to_string(),
@@ -267,7 +267,7 @@ pub fn build_route_plugin_plan_phased(
             .ok_or_else(|| PluginError::NotFound(plugin_id.clone()))?;
         let plugin = &arena.plugins[idx as usize];
         let supported = plugin.supported_protocols();
-        if !supported.supports_family(route_protocol) {
+        if !supported.supports_protocol(route_protocol) {
             return Err(PluginError::ProtocolMismatch {
                 plugin_id: plugin_id.clone(),
                 route_id: route_id.to_string(),
@@ -307,7 +307,7 @@ pub fn build_route_plugin_plan_phased(
             .ok_or_else(|| PluginError::NotFound(plugin_id.clone()))?;
         let plugin = &arena.plugins[idx as usize];
         let supported = plugin.supported_protocols();
-        if !supported.supports_family(route_protocol) {
+        if !supported.supports_protocol(route_protocol) {
             return Err(PluginError::ProtocolMismatch {
                 plugin_id: plugin_id.clone(),
                 route_id: route_id.to_string(),
@@ -606,7 +606,7 @@ mod tests {
             &["jwt-main".into()],
             &["cors".into()],
             &arena,
-            ProtocolFamily::Http,
+            Protocol::Http,
             StreamingMode::DISABLED,
         )
         .unwrap();
@@ -649,7 +649,7 @@ mod tests {
             &[],
             &[],
             &arena,
-            ProtocolFamily::Http,
+            Protocol::Http,
             StreamingMode::DISABLED,
         );
         assert!(matches!(missing, Err(PluginError::NotFound(_))));
@@ -660,13 +660,13 @@ mod tests {
             &[],
             &["cors".into()],
             &arena,
-            ProtocolFamily::GrpcTcp,
+            Protocol::GrpcH2,
             StreamingMode::DISABLED,
         );
         assert!(matches!(
             mismatch,
             Err(PluginError::ProtocolMismatch {
-                route_protocol: ProtocolFamily::GrpcTcp,
+                route_protocol: Protocol::GrpcH2,
                 ..
             })
         ));

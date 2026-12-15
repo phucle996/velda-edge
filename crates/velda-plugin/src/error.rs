@@ -32,7 +32,7 @@ pub enum PluginError {
     ProtocolMismatch {
         plugin_id: String,
         route_id: String,
-        route_protocol: velda_core::ProtocolFamily,
+        route_protocol: velda_core::Protocol,
         supported: crate::capability::SupportedProtocols,
     },
 
