@@ -52,6 +52,23 @@ fn validate_xdp(id: &str, is_udp: bool, xdp: Option<&ListenerXdpConfig>) -> Resu
             ),
         });
     }
+    if !matches!(xdp.zero_copy_mode.as_str(), "copy" | "zero_copy" | "auto") {
+        return Err(SyncError::Validation {
+            domain: "listeners".into(),
+            reason: format!(
+                "Listener '{id}' invalid xdp.zero_copy_mode '{}' (must be 'copy', 'zero_copy', or 'auto')",
+                xdp.zero_copy_mode
+            ),
+        });
+    }
+    if xdp.zero_copy_mode == "zero_copy" && xdp.attach_mode == "skb" {
+        return Err(SyncError::Validation {
+            domain: "listeners".into(),
+            reason: format!(
+                "Listener '{id}' xdp.zero_copy_mode 'zero_copy' cannot be used with attach_mode 'skb'"
+            ),
+        });
+    }
     if let Some(fc) = xdp.frame_count
         && (fc < 64 || !fc.is_power_of_two())
     {

@@ -116,12 +116,12 @@ type TelemetrySamplingConfig struct {
 }
 
 type XdpConfig struct {
-	Interface  string   `json:"interface"`
-	Engine     string   `json:"engine"`
-	AttachMode string   `json:"attach_mode"`
-	ZeroCopy   bool     `json:"zero_copy,omitempty"`
-	FrameCount uint32   `json:"frame_count,omitempty"`
-	DropIPv4   []string `json:"drop_ipv4,omitempty"`
+	Interface    string   `json:"interface"`
+	Engine       string   `json:"engine"`
+	AttachMode   string   `json:"attach_mode"`
+	ZeroCopyMode string   `json:"zero_copy_mode,omitempty"`
+	FrameCount   uint32   `json:"frame_count,omitempty"`
+	DropIPv4     []string `json:"drop_ipv4,omitempty"`
 }
 
 type Listener struct {

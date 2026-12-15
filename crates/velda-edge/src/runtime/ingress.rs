@@ -3,7 +3,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use velda_ingress::{IngressBinding, TcpBinding, UdpBinding, XdpConfig};
 use velda_sock::{TcpListenerConfig, UdpSocketConfig};
 use velda_sync::domain::listener::{ListenerConfig, ListenerXdpConfig};
-use velda_xdp::{XdpAttachMode, XdpEngineKind};
+use velda_xdp::{XdpAttachMode, XdpEngineKind, XdpZeroCopyMode};
 
 use crate::error::EdgeError;
 
@@ -32,6 +32,18 @@ fn build_xdp_config(
             });
         }
     };
+    let zero_copy_mode = match xdp.zero_copy_mode.as_str() {
+        "copy" => XdpZeroCopyMode::Copy,
+        "zero_copy" => XdpZeroCopyMode::ZeroCopy,
+        "auto" => XdpZeroCopyMode::Auto,
+        other => {
+            return Err(EdgeError::InvalidConfig {
+                detail: format!(
+                    "listener '{listener_id}': unsupported xdp.zero_copy_mode '{other}'"
+                ),
+            });
+        }
+    };
     let mut drop_ipv4 = Vec::with_capacity(xdp.drop_ipv4.len());
     for raw in &xdp.drop_ipv4 {
         let ip: Ipv4Addr = raw.parse().map_err(|_| EdgeError::InvalidConfig {
@@ -42,7 +54,7 @@ fn build_xdp_config(
     let mut cfg = XdpConfig::new(&xdp.interface, 0)
         .with_engine_kind(engine_kind)
         .with_attach_mode(attach_mode)
-        .with_zero_copy(xdp.zero_copy)
+        .with_zero_copy_mode(zero_copy_mode)
         .with_target(proto, port_be)
         .with_drop_ipv4(drop_ipv4);
     if let Some(fc) = xdp.frame_count {

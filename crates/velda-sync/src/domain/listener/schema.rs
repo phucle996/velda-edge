@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub use super::super::DomainHeader;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 6;
+pub const CURRENT_COMPILER_VERSION: u32 = 7;
 pub(super) const TAG_LISTENERS: [u8; 8] = *b"LISTENER";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -252,6 +252,10 @@ fn default_xdp_attach_mode() -> String {
     "skb".to_string()
 }
 
+fn default_xdp_zero_copy_mode() -> String {
+    "copy".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListenerXdpConfig {
@@ -260,8 +264,8 @@ pub struct ListenerXdpConfig {
     pub engine: String,
     #[serde(default = "default_xdp_attach_mode")]
     pub attach_mode: String,
-    #[serde(default)]
-    pub zero_copy: bool,
+    #[serde(default = "default_xdp_zero_copy_mode")]
+    pub zero_copy_mode: String,
     #[serde(default)]
     pub frame_count: Option<u32>,
     #[serde(default)]

@@ -175,7 +175,9 @@ pub fn validate_xdp_config(config: &XdpConfig) -> Result<InterfaceProfile> {
         }
     }
 
-    if config.zero_copy && config.attach_mode == XdpAttachMode::Skb {
+    if config.zero_copy_mode == crate::config::XdpZeroCopyMode::ZeroCopy
+        && config.attach_mode == XdpAttachMode::Skb
+    {
         return Err(XdpError::CapabilityMismatch {
             interface: config.interface.clone(),
             required: "Native driver mode (Drv)".to_string(),

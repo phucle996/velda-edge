@@ -1,6 +1,6 @@
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
-use crate::config::XdpConfig;
+use crate::config::{XdpAttachMode, XdpConfig, XdpZeroCopyMode};
 use crate::error::{Result, XdpError};
 use crate::ffi::{
     AF_XDP, SOL_XDP, XDP_COPY, XDP_MMAP_OFFSETS, XDP_PGOFF_RX_RING, XDP_PGOFF_TX_RING, XDP_RX_RING,
@@ -212,8 +212,12 @@ impl XdpSocket {
         } else {
             0
         };
-        let requested_zc = config.zero_copy;
-        let bind_flags = base_flags | if requested_zc { XDP_ZEROCOPY } else { XDP_COPY };
+        let try_zc = match config.zero_copy_mode {
+            XdpZeroCopyMode::Copy => false,
+            XdpZeroCopyMode::ZeroCopy => true,
+            XdpZeroCopyMode::Auto => config.attach_mode != XdpAttachMode::Skb,
+        };
+        let bind_flags = base_flags | if try_zc { XDP_ZEROCOPY } else { XDP_COPY };
         let mut sxdp = sockaddr_xdp {
             sxdp_family: AF_XDP as u16,
             sxdp_flags: bind_flags,
@@ -222,7 +226,7 @@ impl XdpSocket {
             sxdp_shared_umem_fd: 0,
         };
 
-        let mut actual_zero_copy = requested_zc;
+        let mut actual_zero_copy = try_zc;
         // SAFETY: `sxdp` is a valid kernel `sockaddr_xdp` structure.
         let mut bind_ret = unsafe {
             libc::bind(
@@ -231,12 +235,18 @@ impl XdpSocket {
                 std::mem::size_of::<sockaddr_xdp>() as libc::socklen_t,
             )
         };
-        if bind_ret < 0 && requested_zc {
+        if bind_ret < 0 && config.zero_copy_mode == XdpZeroCopyMode::Auto && try_zc {
             let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
             if errno == libc::EOPNOTSUPP || errno == libc::EINVAL {
+                tracing::warn!(
+                    interface = %config.interface,
+                    queue_id = config.queue_id,
+                    errno,
+                    "AF_XDP zero_copy_mode=auto: driver lacks XDP_ZEROCOPY DMA support; falling back to XDP_COPY"
+                );
                 sxdp.sxdp_flags = base_flags | XDP_COPY;
                 actual_zero_copy = false;
-                // SAFETY: Retrying AF_XDP bind in XDP_COPY mode for drivers without ZC DMA.
+                // SAFETY: Retrying AF_XDP bind in XDP_COPY mode under explicit `zero_copy_mode = auto`.
                 bind_ret = unsafe {
                     libc::bind(
                         fd.as_raw_fd(),
@@ -249,7 +259,11 @@ impl XdpSocket {
         if bind_ret < 0 {
             let err = std::io::Error::last_os_error();
             return Err(XdpError::SocketOption {
-                option: "bind(AF_XDP)",
+                option: if actual_zero_copy {
+                    "bind(AF_XDP, XDP_ZEROCOPY)"
+                } else {
+                    "bind(AF_XDP, XDP_COPY)"
+                },
                 errno: err.raw_os_error().unwrap_or(0),
                 details: err.to_string(),
             });

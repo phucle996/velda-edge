@@ -340,8 +340,17 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		if xdp.AttachMode != "skb" && xdp.AttachMode != "drv" && xdp.AttachMode != "hw" {
 			return errx.Validation("invalid_xdp", "xdp.attach_mode must be 'skb', 'drv', or 'hw'")
 		}
-		if xdp.ZeroCopy && xdp.AttachMode == "skb" {
-			return errx.Validation("invalid_xdp", "xdp.zero_copy cannot be enabled with attach_mode 'skb'")
+		xdp.ZeroCopyMode = strings.ToLower(strings.TrimSpace(xdp.ZeroCopyMode))
+		if xdp.Engine == "af_xdp" {
+			if xdp.ZeroCopyMode == "" {
+				xdp.ZeroCopyMode = "copy"
+			}
+			if xdp.ZeroCopyMode != "copy" && xdp.ZeroCopyMode != "zero_copy" && xdp.ZeroCopyMode != "auto" {
+				return errx.Validation("invalid_xdp", "xdp.zero_copy_mode must be 'copy', 'zero_copy', or 'auto'")
+			}
+			if xdp.ZeroCopyMode == "zero_copy" && xdp.AttachMode == "skb" {
+				return errx.Validation("invalid_xdp", "xdp.zero_copy_mode 'zero_copy' cannot be used with attach_mode 'skb'")
+			}
 		}
 		if xdp.FrameCount != 0 && (xdp.FrameCount < 64 || (xdp.FrameCount&(xdp.FrameCount-1)) != 0) {
 			return errx.Validation("invalid_xdp", "xdp.frame_count must be a power of two >= 64")
@@ -370,7 +379,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 			xdp.DropIPv4 = nil
 		}
 		if xdp.Engine != "af_xdp" {
-			xdp.ZeroCopy = false
+			xdp.ZeroCopyMode = ""
 			xdp.FrameCount = 0
 		}
 		req.XDP, _ = json.Marshal(xdp)

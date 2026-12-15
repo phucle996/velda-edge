@@ -1,4 +1,4 @@
-import type { Listener, ListenerProtocol } from '../../api/types';
+import type { Listener, ListenerProtocol, XdpZeroCopyMode } from '../../api/types';
 
 export type AppProto = ListenerProtocol;
 
@@ -116,7 +116,7 @@ export interface XdpForm {
   interface: string;
   engine: 'pass_filter' | 'af_xdp';
   attach_mode: 'skb' | 'drv' | 'hw';
-  zero_copy: boolean;
+  zero_copy_mode: XdpZeroCopyMode;
   frame_count: number;
   drop_ipv4_text: string;
 }
@@ -144,7 +144,7 @@ const DEFAULT_XDP: XdpForm = {
   interface: 'eth0',
   engine: 'pass_filter',
   attach_mode: 'drv',
-  zero_copy: false,
+  zero_copy_mode: 'copy',
   frame_count: 2048,
   drop_ipv4_text: '',
 };
@@ -459,7 +459,10 @@ export function hydrateListenerForm(item: Listener): ListenerFormState {
         engine: rawXdp.engine === 'af_xdp' ? 'af_xdp' : 'pass_filter',
         attach_mode:
           rawXdp.attach_mode === 'skb' || rawXdp.attach_mode === 'hw' ? rawXdp.attach_mode : 'drv',
-        zero_copy: Boolean(rawXdp.zero_copy),
+        zero_copy_mode:
+          rawXdp.zero_copy_mode === 'zero_copy' || rawXdp.zero_copy_mode === 'auto'
+            ? rawXdp.zero_copy_mode
+            : 'copy',
         frame_count: posNum(rawXdp.frame_count, DEFAULT_XDP.frame_count),
         drop_ipv4_text: Array.isArray(rawXdp.drop_ipv4) ? rawXdp.drop_ipv4.join(', ') : '',
       }
@@ -633,7 +636,7 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
       warnings.push('AF_XDP ingress engine requires a UDP protocol (HTTP/3, gRPC/H3, or UDP).');
     }
     if (form.xdp.engine === 'af_xdp') {
-      if (form.xdp.zero_copy && form.xdp.attach_mode === 'skb') {
+      if (form.xdp.zero_copy_mode === 'zero_copy' && form.xdp.attach_mode === 'skb') {
         warnings.push('AF_XDP Zero-Copy DMA requires Native Driver (drv) or SmartNIC (hw) attach mode.');
       }
       const fc = form.xdp.frame_count;
@@ -731,7 +734,7 @@ export function buildListenerPayload(form: ListenerFormState) {
           attach_mode: form.xdp.attach_mode,
           ...(form.xdp.engine === 'af_xdp'
             ? {
-                zero_copy: form.xdp.zero_copy,
+                zero_copy_mode: form.xdp.zero_copy_mode,
                 frame_count: form.xdp.frame_count,
               }
             : {}),

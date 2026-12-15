@@ -152,11 +152,13 @@ export type ListenerProtocol =
   | 'etp'
   | 'ai';
 
+export type XdpZeroCopyMode = 'copy' | 'zero_copy' | 'auto';
+
 export interface ListenerXdpConfig {
   interface: string;
   engine: 'pass_filter' | 'af_xdp';
   attach_mode: 'skb' | 'drv' | 'hw';
-  zero_copy?: boolean;
+  zero_copy_mode?: XdpZeroCopyMode;
   frame_count?: number;
   drop_ipv4?: string[];
 }

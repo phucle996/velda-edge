@@ -11,7 +11,7 @@ pub mod socket;
 pub mod stack;
 
 pub use bpf::{XdpProgStats, XdpProgramAttachment};
-pub use config::{XdpAttachMode, XdpConfig, XdpEngineKind};
+pub use config::{XdpAttachMode, XdpConfig, XdpEngineKind, XdpZeroCopyMode};
 pub use error::{Result, XdpError};
 pub use listener::XdpListener;
 pub use pool::{XdpSlabArena, XdpSlabLease};

@@ -38,6 +38,24 @@ impl XdpAttachMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum XdpZeroCopyMode {
+    #[default]
+    Copy,
+    ZeroCopy,
+    Auto,
+}
+
+impl XdpZeroCopyMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::ZeroCopy => "zero_copy",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 pub const DEFAULT_UMEM_FRAME_SIZE: usize = 4096;
 pub const DEFAULT_XDP_HEADROOM: usize = 256;
 pub const DEFAULT_XDP_HEADER_WORKSPACE: usize = 1792;
@@ -61,7 +79,7 @@ pub struct XdpConfig {
     pub tx_ring_size: u32,
     pub fill_ring_size: u32,
     pub comp_ring_size: u32,
-    pub zero_copy: bool,
+    pub zero_copy_mode: XdpZeroCopyMode,
     pub need_wakeup: bool,
     pub busy_poll_budget: u32,
     pub target_proto: u8,
@@ -84,7 +102,7 @@ impl Default for XdpConfig {
             tx_ring_size: DEFAULT_TX_RING_SIZE,
             fill_ring_size: DEFAULT_FILL_RING_SIZE,
             comp_ring_size: DEFAULT_COMPLETION_RING_SIZE,
-            zero_copy: false,
+            zero_copy_mode: XdpZeroCopyMode::Copy,
             need_wakeup: true,
             busy_poll_budget: 0,
             target_proto: 17,
@@ -110,14 +128,11 @@ impl XdpConfig {
 
     pub fn with_attach_mode(mut self, mode: XdpAttachMode) -> Self {
         self.attach_mode = mode;
-        if mode == XdpAttachMode::Drv {
-            self.zero_copy = true;
-        }
         self
     }
 
-    pub fn with_zero_copy(mut self, zero_copy: bool) -> Self {
-        self.zero_copy = zero_copy;
+    pub fn with_zero_copy_mode(mut self, mode: XdpZeroCopyMode) -> Self {
+        self.zero_copy_mode = mode;
         self
     }
 

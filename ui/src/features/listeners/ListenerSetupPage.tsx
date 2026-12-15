@@ -524,7 +524,9 @@ export function ListenerSetupPage() {
                               xdp: {
                                 ...form.xdp,
                                 attach_mode: nextMode,
-                                ...(nextMode === 'skb' ? { zero_copy: false } : {}),
+                                ...(nextMode === 'skb' && form.xdp.zero_copy_mode === 'zero_copy'
+                                  ? { zero_copy_mode: 'copy' as const }
+                                  : {}),
                               },
                             });
                           }}
@@ -568,19 +570,27 @@ export function ListenerSetupPage() {
                             }
                           />
                         </Field>
-                        <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer pt-4">
-                          <Switch
-                            checked={form.xdp.zero_copy}
-                            disabled={!canWrite || form.xdp.attach_mode === 'skb'}
-                            onChange={(zero_copy) =>
-                              updateForm({ xdp: { ...form.xdp, zero_copy } })
+                        <Field label="Zero-Copy Mode" hint="AF_XDP UMEM transfer mode" required>
+                          <Select
+                            disabled={!canWrite}
+                            value={form.xdp.zero_copy_mode}
+                            onChange={(e) =>
+                              updateForm({
+                                xdp: {
+                                  ...form.xdp,
+                                  zero_copy_mode: e.target.value as 'copy' | 'zero_copy' | 'auto',
+                                },
+                              })
                             }
-                            label="AF_XDP Zero-Copy DMA"
-                          />
-                          <span>
-                            Request Zero-Copy DMA (auto-falls back to XDP_COPY if driver lacks ZC)
-                          </span>
-                        </label>
+                          >
+                            <option value="copy">copy — XDP_COPY (consistent across all NICs)</option>
+                            <option value="zero_copy" disabled={form.xdp.attach_mode === 'skb'}>
+                              zero_copy — XDP_ZEROCOPY (strict fail-close)
+                              {form.xdp.attach_mode === 'skb' ? ' — requires drv/hw' : ''}
+                            </option>
+                            <option value="auto">auto — prefer XDP_ZEROCOPY, warn + fallback to copy</option>
+                          </Select>
+                        </Field>
                       </div>
                     )}
                   </div>
