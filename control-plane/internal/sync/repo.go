@@ -485,17 +485,22 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 					b, _ := json.Marshal(ts)
 					tsArg = string(b)
 				}
+				var xdpArg any
+				if xdpVal, ok := item["xdp"]; ok && xdpVal != nil {
+					b, _ := json.Marshal(xdpVal)
+					xdpArg = string(b)
+				}
 				pc := map[string]any{}
-				for _, k := range []string{"http1", "http2", "http3", "grpc", "raw"} {
+				for _, k := range []string{"http1", "http2", "http3", "grpc", "raw", "ai"} {
 					if v, ok := item[k]; ok && v != nil {
 						pc[k] = v
 					}
 				}
 				pcBytes, _ := json.Marshal(pc)
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO listeners (id, address, transport_protocol, application_protocol, streaming_json, tls_enabled, telemetry_sampling_json, protocol_config_json, enabled, version)
-					VALUES (?,?,?,?,?,?,?,?,TRUE,1)
-				`, id, addr, trProto, appProto, string(streamingBytes), tlsEnabled, tsArg, string(pcBytes)); err != nil {
+					INSERT INTO listeners (id, address, transport_protocol, application_protocol, streaming_json, tls_enabled, telemetry_sampling_json, xdp_json, protocol_config_json, enabled, version)
+					VALUES (?,?,?,?,?,?,?,?,?,TRUE,1)
+				`, id, addr, trProto, appProto, string(streamingBytes), tlsEnabled, tsArg, xdpArg, string(pcBytes)); err != nil {
 					return errx.Internal("restore listener "+id, err)
 				}
 			}

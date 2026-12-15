@@ -721,6 +721,9 @@ func buildListenersDomain(items []listener.Listener) (json.RawMessage, error) {
 		if len(l.TelemetrySampling) > 0 && string(l.TelemetrySampling) != "null" {
 			entry["telemetry_sampling"] = l.TelemetrySampling
 		}
+		if len(l.XDP) > 0 && string(l.XDP) != "null" {
+			entry["xdp"] = l.XDP
+		}
 		if len(l.ProtocolConfig) > 0 {
 			var extra map[string]json.RawMessage
 			if json.Unmarshal(l.ProtocolConfig, &extra) == nil {

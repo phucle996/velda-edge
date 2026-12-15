@@ -100,11 +100,22 @@ export interface AiForm {
   cache: AiCacheForm;
 }
 
+export interface XdpForm {
+  interface: string;
+  engine: 'pass_filter' | 'af_xdp';
+  attach_mode: 'skb' | 'drv' | 'hw';
+  zero_copy: boolean;
+  frame_count: number;
+  drop_ipv4_text: string;
+}
+
 export interface ListenerFormState {
   id: string;
   address: string;
   transport: 'tcp' | 'udp';
   appProto: AppProto;
+  ingressMode: 'socket' | 'xdp';
+  xdp: XdpForm;
   streamClient: boolean;
   streamServer: boolean;
   tlsEnabled: boolean;
@@ -117,6 +128,15 @@ export interface ListenerFormState {
   raw: RawForm;
   ai: AiForm;
 }
+
+const DEFAULT_XDP: XdpForm = {
+  interface: 'eth0',
+  engine: 'pass_filter',
+  attach_mode: 'drv',
+  zero_copy: false,
+  frame_count: 2048,
+  drop_ipv4_text: '',
+};
 
 const DEFAULT_ALT_SVC: AltSvcForm = {
   enabled: false,
@@ -398,6 +418,8 @@ export function createDefaultListenerForm(): ListenerFormState {
     address: '0.0.0.0:8080',
     transport: 'tcp',
     appProto: 'http',
+    ingressMode: 'socket',
+    xdp: { ...DEFAULT_XDP },
     streamClient: false,
     streamServer: false,
     tlsEnabled: false,
@@ -421,11 +443,25 @@ export function hydrateListenerForm(item: Listener): ListenerFormState {
   const rate = item.telemetry_sampling?.rate;
   const pc = (item.protocol_config ?? {}) as Record<string, unknown>;
   const appProto: AppProto = item.application_protocol;
+  const rawXdp = item.xdp;
+  const xdpForm: XdpForm = rawXdp
+    ? {
+        interface: rawXdp.interface || DEFAULT_XDP.interface,
+        engine: rawXdp.engine === 'af_xdp' ? 'af_xdp' : 'pass_filter',
+        attach_mode:
+          rawXdp.attach_mode === 'skb' || rawXdp.attach_mode === 'hw' ? rawXdp.attach_mode : 'drv',
+        zero_copy: Boolean(rawXdp.zero_copy),
+        frame_count: posNum(rawXdp.frame_count, DEFAULT_XDP.frame_count),
+        drop_ipv4_text: Array.isArray(rawXdp.drop_ipv4) ? rawXdp.drop_ipv4.join(', ') : '',
+      }
+    : { ...DEFAULT_XDP };
   return {
     id: item.id,
     address: item.address,
     transport: item.transport_protocol,
     appProto,
+    ingressMode: rawXdp ? 'xdp' : 'socket',
+    xdp: xdpForm,
     streamClient: item.streaming?.includes('client') ?? false,
     streamServer: item.streaming?.includes('server') ?? false,
     tlsEnabled: item.tls_enabled,
@@ -577,7 +613,39 @@ export function getListenerValidationWarnings(form: ListenerFormState): string[]
       warnings.push('HTTP/2 max_frame_size must be between 16384 and 16777215 bytes.');
     }
   }
+  if (form.ingressMode === 'xdp') {
+    if (!form.xdp.interface.trim()) {
+      warnings.push('XDP ingress requires a network interface name (e.g. eth0 or enp1s0).');
+    }
+    if (form.xdp.engine === 'af_xdp' && form.transport !== 'udp') {
+      warnings.push('AF_XDP ingress engine requires UDP transport (use PassFilter for TCP listeners).');
+    }
+    if (form.xdp.engine === 'af_xdp') {
+      if (form.xdp.zero_copy && form.xdp.attach_mode === 'skb') {
+        warnings.push('AF_XDP Zero-Copy DMA requires Native Driver (drv) or SmartNIC (hw) attach mode.');
+      }
+      const fc = form.xdp.frame_count;
+      if (!Number.isInteger(fc) || fc < 64 || (fc & (fc - 1)) !== 0) {
+        warnings.push('AF_XDP UMEM frame_count must be a power of two >= 64 (e.g. 1024, 2048, 4096).');
+      }
+    }
+    if (form.xdp.engine === 'pass_filter' && form.xdp.drop_ipv4_text.trim()) {
+      const ips = parseDropIpv4List(form.xdp.drop_ipv4_text);
+      const ipv4Re = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+      const bad = ips.filter((ip) => !ipv4Re.test(ip));
+      if (bad.length > 0) {
+        warnings.push(`Invalid IPv4 address(es) in XDP drop list: ${bad.join(', ')}`);
+      }
+    }
+  }
   return warnings;
+}
+
+function parseDropIpv4List(raw: string): string[] {
+  return raw
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 export function buildListenerPayload(form: ListenerFormState) {
@@ -645,6 +713,24 @@ export function buildListenerPayload(form: ListenerFormState) {
     };
   }
 
+  const xdp =
+    form.ingressMode === 'xdp'
+      ? {
+          interface: form.xdp.interface.trim(),
+          engine: form.xdp.engine,
+          attach_mode: form.xdp.attach_mode,
+          ...(form.xdp.engine === 'af_xdp'
+            ? {
+                zero_copy: form.xdp.zero_copy,
+                frame_count: form.xdp.frame_count,
+              }
+            : {}),
+          ...(form.xdp.engine === 'pass_filter' && parseDropIpv4List(form.xdp.drop_ipv4_text).length > 0
+            ? { drop_ipv4: parseDropIpv4List(form.xdp.drop_ipv4_text) }
+            : {}),
+        }
+      : null;
+
   return {
     id: form.id.trim(),
     address: form.address.trim(),
@@ -656,6 +742,7 @@ export function buildListenerPayload(form: ListenerFormState) {
       form.appProto === 'raw' || form.appProto === 'etp' || form.appProto === 'ai'
         ? null
         : { rate: form.samplingRate },
+    xdp,
     protocol_config,
     enabled: form.enabled,
   };

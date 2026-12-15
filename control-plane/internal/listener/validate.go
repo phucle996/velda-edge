@@ -315,5 +315,72 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		normalized = ProtocolConfig{Ai: pc.Ai}
 	}
 	req.ProtocolConfig, _ = json.Marshal(normalized)
+
+	if len(req.XDP) == 0 || string(req.XDP) == "null" {
+		req.XDP = nil
+	} else {
+		var xdp XdpConfig
+		if err := json.Unmarshal(req.XDP, &xdp); err != nil {
+			return errx.Validation("invalid_xdp", fmt.Sprintf("invalid xdp JSON: %v", err))
+		}
+		xdp.Interface = strings.TrimSpace(xdp.Interface)
+		if xdp.Interface == "" {
+			return errx.Validation("invalid_xdp", "xdp.interface is required")
+		}
+		xdp.Engine = strings.ToLower(strings.TrimSpace(xdp.Engine))
+		if xdp.Engine == "" {
+			xdp.Engine = "pass_filter"
+		}
+		switch xdp.Engine {
+		case "pass_filter":
+		case "af_xdp":
+			if req.TransportProtocol != "udp" {
+				return errx.Validation("invalid_xdp", "xdp.engine 'af_xdp' requires UDP transport")
+			}
+		default:
+			return errx.Validation("invalid_xdp", "xdp.engine must be 'pass_filter' or 'af_xdp'")
+		}
+		xdp.AttachMode = strings.ToLower(strings.TrimSpace(xdp.AttachMode))
+		if xdp.AttachMode == "" {
+			xdp.AttachMode = "drv"
+		}
+		if xdp.AttachMode != "skb" && xdp.AttachMode != "drv" && xdp.AttachMode != "hw" {
+			return errx.Validation("invalid_xdp", "xdp.attach_mode must be 'skb', 'drv', or 'hw'")
+		}
+		if xdp.ZeroCopy && xdp.AttachMode == "skb" {
+			return errx.Validation("invalid_xdp", "xdp.zero_copy cannot be enabled with attach_mode 'skb'")
+		}
+		if xdp.FrameCount != 0 && (xdp.FrameCount < 64 || (xdp.FrameCount&(xdp.FrameCount-1)) != 0) {
+			return errx.Validation("invalid_xdp", "xdp.frame_count must be a power of two >= 64")
+		}
+		if len(xdp.DropIPv4) > 0 {
+			cleanIPs := make([]string, 0, len(xdp.DropIPv4))
+			seenIP := map[string]bool{}
+			for _, rawIP := range xdp.DropIPv4 {
+				trimmed := strings.TrimSpace(rawIP)
+				if trimmed == "" {
+					continue
+				}
+				parsed := net.ParseIP(trimmed)
+				if parsed == nil || parsed.To4() == nil {
+					return errx.Validation("invalid_xdp", fmt.Sprintf("xdp.drop_ipv4 contains invalid IPv4 address %q", rawIP))
+				}
+				canon := parsed.To4().String()
+				if !seenIP[canon] {
+					seenIP[canon] = true
+					cleanIPs = append(cleanIPs, canon)
+				}
+			}
+			xdp.DropIPv4 = cleanIPs
+		}
+		if xdp.Engine != "pass_filter" {
+			xdp.DropIPv4 = nil
+		}
+		if xdp.Engine != "af_xdp" {
+			xdp.ZeroCopy = false
+			xdp.FrameCount = 0
+		}
+		req.XDP, _ = json.Marshal(xdp)
+	}
 	return nil
 }

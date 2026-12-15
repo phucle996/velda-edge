@@ -27,7 +27,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 	args = append(args, limit, offset)
 	rows, err := r.store.Query(ctx, `
 		SELECT id, address, transport_protocol, application_protocol,
-		       streaming_json, tls_enabled, telemetry_sampling_json, protocol_config_json,
+		       streaming_json, tls_enabled, telemetry_sampling_json, xdp_json, protocol_config_json,
 		       enabled, version, created_at, updated_at, COUNT(*) OVER() AS total_count
 		FROM listeners`+where+`
 		ORDER BY id ASC
@@ -42,10 +42,10 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 	out := []Listener{}
 	for rows.Next() {
 		var l Listener
-		var streamRaw, samplingRaw, protoRaw json.RawMessage
+		var streamRaw, samplingRaw, xdpRaw, protoRaw json.RawMessage
 		if err := rows.Scan(
 			&l.ID, &l.Address, &l.TransportProtocol, &l.ApplicationProtocol,
-			db.ScanJSON(&streamRaw), &l.TLSEnabled, db.ScanJSON(&samplingRaw), db.ScanJSON(&protoRaw),
+			db.ScanJSON(&streamRaw), &l.TLSEnabled, db.ScanJSON(&samplingRaw), db.ScanJSON(&xdpRaw), db.ScanJSON(&protoRaw),
 			&l.Enabled, &l.Version, db.ScanTime(&l.CreatedAt), db.ScanTime(&l.UpdatedAt), &total,
 		); err != nil {
 			return nil, 0, errx.Internal("scan listener", err)
@@ -55,6 +55,9 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		}
 		if len(samplingRaw) > 0 {
 			l.TelemetrySampling = samplingRaw
+		}
+		if len(xdpRaw) > 0 && string(xdpRaw) != "null" {
+			l.XDP = xdpRaw
 		}
 		if len(protoRaw) > 0 {
 			l.ProtocolConfig = protoRaw

@@ -115,6 +115,15 @@ type TelemetrySamplingConfig struct {
 	Rate float64 `json:"rate"`
 }
 
+type XdpConfig struct {
+	Interface  string   `json:"interface"`
+	Engine     string   `json:"engine"`
+	AttachMode string   `json:"attach_mode"`
+	ZeroCopy   bool     `json:"zero_copy,omitempty"`
+	FrameCount uint32   `json:"frame_count,omitempty"`
+	DropIPv4   []string `json:"drop_ipv4,omitempty"`
+}
+
 type Listener struct {
 	ID                  string          `json:"id"`
 	Address             string          `json:"address"`
@@ -123,6 +132,7 @@ type Listener struct {
 	Streaming           []string        `json:"streaming"`
 	TLSEnabled          bool            `json:"tls_enabled"`
 	TelemetrySampling   json.RawMessage `json:"telemetry_sampling,omitempty"`
+	XDP                 json.RawMessage `json:"xdp,omitempty"`
 	ProtocolConfig      json.RawMessage `json:"protocol_config"`
 	Enabled             bool            `json:"enabled"`
 	Version             int64           `json:"version"`
@@ -138,6 +148,7 @@ type UpsertRequest struct {
 	Streaming           []string        `json:"streaming"`
 	TLSEnabled          bool            `json:"tls_enabled"`
 	TelemetrySampling   json.RawMessage `json:"telemetry_sampling,omitempty"`
+	XDP                 json.RawMessage `json:"xdp,omitempty"`
 	ProtocolConfig      json.RawMessage `json:"protocol_config"`
 	Enabled             *bool           `json:"enabled,omitempty"`
 }

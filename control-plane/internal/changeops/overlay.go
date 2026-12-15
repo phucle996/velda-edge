@@ -279,6 +279,7 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			Streaming:           item.Streaming,
 			TLSEnabled:          item.TLSEnabled,
 			TelemetrySampling:   item.TelemetrySampling,
+			XDP:                 item.XDP,
 			ProtocolConfig:      item.ProtocolConfig,
 			Enabled:             enabled,
 			Version:             ver,

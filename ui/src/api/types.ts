@@ -142,6 +142,15 @@ export interface ListResponse<T> {
   total: number;
 }
 
+export interface ListenerXdpConfig {
+  interface: string;
+  engine: 'pass_filter' | 'af_xdp';
+  attach_mode: 'skb' | 'drv' | 'hw';
+  zero_copy?: boolean;
+  frame_count?: number;
+  drop_ipv4?: string[];
+}
+
 export interface Listener {
   id: string;
   address: string;
@@ -150,6 +159,7 @@ export interface Listener {
   streaming: ('client' | 'server')[];
   tls_enabled: boolean;
   telemetry_sampling?: { rate: number } | null;
+  xdp?: ListenerXdpConfig | null;
   protocol_config: Record<string, unknown>;
   enabled: boolean;
   version: number;

@@ -6,7 +6,9 @@ import {
   ArrowLeft,
   Code2,
   Copy,
+  Cpu,
   ExternalLink,
+  Network,
   Plus,
   Radio,
   Route as RouteIcon,
@@ -235,6 +237,11 @@ export function ListenerSetupPage() {
               <Badge tone={listenerProtoTone(form.transport, form.appProto)} className="mono">
                 {listenerProtoLabel(form.transport, form.appProto)}
               </Badge>
+              <Badge tone={form.ingressMode === 'xdp' ? 'purple' : 'neutral'} className="mono">
+                {form.ingressMode === 'xdp'
+                  ? `XDP · ${form.xdp.attach_mode.toUpperCase()}`
+                  : 'Socket'}
+              </Badge>
               {form.tlsEnabled && (
                 <Badge tone="green">
                   <ShieldCheck className="w-3 h-3" /> TLS
@@ -362,6 +369,9 @@ export function ListenerSetupPage() {
                         updateForm({
                           transport: nextTransport,
                           ...(needsQuicTls ? { tlsEnabled: true } : {}),
+                          ...(nextTransport === 'tcp' && form.xdp.engine === 'af_xdp'
+                            ? { xdp: { ...form.xdp, engine: 'pass_filter' } }
+                            : {}),
                         });
                       }}
                     >
@@ -381,6 +391,9 @@ export function ListenerSetupPage() {
                         updateForm({
                           appProto: next,
                           ...(next === 'etp' ? { transport: 'tcp' } : {}),
+                          ...(next === 'etp' && form.xdp.engine === 'af_xdp'
+                            ? { xdp: { ...form.xdp, engine: 'pass_filter' } }
+                            : {}),
                           ...(needsQuicTls ? { tlsEnabled: true } : {}),
                         });
                       }}
@@ -431,6 +444,168 @@ export function ListenerSetupPage() {
                     </div>
                   )}
                 </div>
+              </Panel>
+
+              <Panel
+                title="Ingress Intake (Socket vs XDP)"
+                subtitle="Controls how packets enter at the NIC/OS edge. Completely independent of application protocol pipelines downstream."
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    disabled={!canWrite}
+                    onClick={() => updateForm({ ingressMode: 'socket' })}
+                    className={`text-left rounded-md border px-3.5 py-3 transition-colors ${
+                      form.ingressMode === 'socket'
+                        ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-500/10 ring-1 ring-blue-500/30'
+                        : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/50 dark:bg-[#141619] hover:border-slate-300 dark:hover:border-[#3D444D]'
+                    } ${!canWrite ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                        <Network className="w-3.5 h-3.5 text-blue-500" />
+                        Standard Socket
+                      </span>
+                      <Badge tone={form.ingressMode === 'socket' ? 'blue' : 'neutral'} className="mono text-[10px]">
+                        velda-sock
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-[#8E95A5] mt-1.5 leading-relaxed">
+                      Linux kernel stack (SO_REUSEPORT, TCP_FASTOPEN, BBR, UDP GRO/GSO). Works everywhere without elevated BPF capabilities.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!canWrite}
+                    onClick={() => updateForm({ ingressMode: 'xdp' })}
+                    className={`text-left rounded-md border px-3.5 py-3 transition-colors ${
+                      form.ingressMode === 'xdp'
+                        ? 'border-purple-500 bg-purple-50/70 dark:bg-purple-500/10 ring-1 ring-purple-500/30'
+                        : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/50 dark:bg-[#141619] hover:border-slate-300 dark:hover:border-[#3D444D]'
+                    } ${!canWrite ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                        <Cpu className="w-3.5 h-3.5 text-purple-500" />
+                        eBPF / XDP
+                      </span>
+                      <Badge tone={form.ingressMode === 'xdp' ? 'purple' : 'neutral'} className="mono text-[10px]">
+                        velda-xdp
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-[#8E95A5] mt-1.5 leading-relaxed">
+                      NIC-driver eBPF packet intake (PassFilter IP drop before sk_buff, or AF_XDP UMEM zero-copy RX for UDP).
+                    </p>
+                  </button>
+                </div>
+
+                {form.ingressMode === 'xdp' && (
+                  <div className="mt-4 pt-4 border-t border-slate-100 dark:border-[#242830] space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <Field label="NIC Interface" hint="e.g. eth0, enp1s0" required>
+                        <Input
+                          className="mono"
+                          disabled={!canWrite}
+                          value={form.xdp.interface}
+                          onChange={(e) =>
+                            updateForm({ xdp: { ...form.xdp, interface: e.target.value } })
+                          }
+                          placeholder="enp1s0"
+                        />
+                      </Field>
+
+                      <Field label="XDP Engine" required>
+                        <Select
+                          disabled={!canWrite}
+                          value={form.xdp.engine}
+                          onChange={(e) =>
+                            updateForm({
+                              xdp: {
+                                ...form.xdp,
+                                engine: e.target.value as 'pass_filter' | 'af_xdp',
+                              },
+                            })
+                          }
+                        >
+                          <option value="pass_filter">PassFilter (TCP &amp; UDP driver filter)</option>
+                          <option value="af_xdp" disabled={form.transport !== 'udp'}>
+                            AF_XDP (UDP UMEM kernel-bypass){form.transport !== 'udp' ? ' — UDP only' : ''}
+                          </option>
+                        </Select>
+                      </Field>
+
+                      <Field label="Attach Mode" required>
+                        <Select
+                          disabled={!canWrite}
+                          value={form.xdp.attach_mode}
+                          onChange={(e) => {
+                            const nextMode = e.target.value as 'skb' | 'drv' | 'hw';
+                            updateForm({
+                              xdp: {
+                                ...form.xdp,
+                                attach_mode: nextMode,
+                                ...(nextMode === 'skb' ? { zero_copy: false } : {}),
+                              },
+                            });
+                          }}
+                        >
+                          <option value="drv">drv — Native NIC Driver</option>
+                          <option value="skb">skb — Generic Kernel SKB</option>
+                          <option value="hw">hw — SmartNIC Offload</option>
+                        </Select>
+                      </Field>
+                    </div>
+
+                    {form.xdp.engine === 'pass_filter' ? (
+                      <Field
+                        label="Driver-Level Blocked Source IPv4 (drop_ipv4)"
+                        hint="optional · comma or newline separated · dropped before sk_buff"
+                      >
+                        <Input
+                          className="mono"
+                          disabled={!canWrite}
+                          value={form.xdp.drop_ipv4_text}
+                          onChange={(e) =>
+                            updateForm({ xdp: { ...form.xdp, drop_ipv4_text: e.target.value } })
+                          }
+                          placeholder="203.0.113.10, 198.51.100.42"
+                        />
+                      </Field>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                        <Field label="UMEM Frame Count" hint="power of 2 (>= 64)">
+                          <Input
+                            type="number"
+                            className="mono"
+                            disabled={!canWrite}
+                            min={64}
+                            step={64}
+                            value={form.xdp.frame_count}
+                            onChange={(e) =>
+                              updateForm({
+                                xdp: { ...form.xdp, frame_count: Number(e.target.value) },
+                              })
+                            }
+                          />
+                        </Field>
+                        <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer pt-4">
+                          <Switch
+                            checked={form.xdp.zero_copy}
+                            disabled={!canWrite || form.xdp.attach_mode === 'skb'}
+                            onChange={(zero_copy) =>
+                              updateForm({ xdp: { ...form.xdp, zero_copy } })
+                            }
+                            label="AF_XDP Zero-Copy DMA"
+                          />
+                          <span>
+                            Request Zero-Copy DMA (auto-falls back to XDP_COPY if driver lacks ZC)
+                          </span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
               </Panel>
 
               {form.appProto !== 'raw' && form.appProto !== 'etp' && form.appProto !== 'ai' && (
@@ -497,6 +672,21 @@ export function ListenerSetupPage() {
                   <Badge tone={listenerProtoTone(form.transport, form.appProto)} className="mono">
                     {listenerProtoLabel(form.transport, form.appProto)}
                   </Badge>
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-slate-500 dark:text-[#8E95A5]">Ingress</dt>
+                <dd className="flex items-center gap-1">
+                  <Badge tone={form.ingressMode === 'xdp' ? 'purple' : 'neutral'} className="mono">
+                    {form.ingressMode === 'xdp'
+                      ? `XDP · ${form.xdp.engine}`
+                      : 'Socket'}
+                  </Badge>
+                  {form.ingressMode === 'xdp' && form.xdp.interface && (
+                    <Badge tone="neutral" className="mono">
+                      {form.xdp.interface}
+                    </Badge>
+                  )}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-2">

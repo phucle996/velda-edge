@@ -293,6 +293,15 @@ export function ListenersPage() {
                       <Badge tone="neutral" className="text-[10px] mono">
                         {item.transport_protocol.toUpperCase()}
                       </Badge>
+                      {item.xdp ? (
+                        <Badge tone="purple" className="text-[10px] mono">
+                          XDP · {item.xdp.engine === 'af_xdp' ? 'AF_XDP' : 'PassFilter'}
+                        </Badge>
+                      ) : (
+                        <Badge tone="neutral" className="text-[10px] mono">
+                          Socket
+                        </Badge>
+                      )}
                       {item.tls_enabled && (
                         <Badge tone="green" className="text-[10px]">
                           <ShieldCheck className="w-2.5 h-2.5" /> TLS
