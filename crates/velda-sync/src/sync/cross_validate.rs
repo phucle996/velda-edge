@@ -102,6 +102,7 @@ mod tests {
             raw: None,
             ai: None,
             telemetry_sampling: None,
+            xdp: None,
         }
     }
 

@@ -572,6 +572,7 @@ mod tests {
             telemetry_sampling: Some(
                 velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
+            xdp: None,
         }];
         let l_bin = compile_listeners_to_binary(&listeners, 10, [0u8; 32]).unwrap();
         std::fs::write(runtime_dir.join("listeners.bin"), l_bin).unwrap();

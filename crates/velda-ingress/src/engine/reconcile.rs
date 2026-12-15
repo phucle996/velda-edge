@@ -326,14 +326,7 @@ pub(super) fn reconcile_active_listeners_shard<TcpD, UdpD, TcpH, UdpH, FutTcp, F
                     }
                 };
                 let (tx, rx) = watch::channel(false);
-                if let Some(tcp_comp) = ingress.tcp_companion() {
-                    TcpIngress::spawn_accept_loop(
-                        Arc::clone(tcp_comp),
-                        tasks,
-                        rx,
-                        tcp_dispatcher(&id),
-                    );
-                }
+                let _ = ingress.spawn_tcp_loops(tasks, rx, tcp_dispatcher(&id));
                 e.insert((binding, tx));
             }
             IngressBinding::XdpUdp(ref udp_binding, ref xdp_config) => {
@@ -355,14 +348,7 @@ pub(super) fn reconcile_active_listeners_shard<TcpD, UdpD, TcpH, UdpH, FutTcp, F
                     }
                 };
                 let (tx, rx) = watch::channel(false);
-                if let Some(udp_comp) = ingress.udp_companion() {
-                    UdpIngress::spawn_receive_loop(
-                        Arc::clone(udp_comp),
-                        tasks,
-                        rx,
-                        udp_dispatcher(&id),
-                    );
-                }
+                let _ = ingress.spawn_udp_loops(tasks, rx, udp_dispatcher(&id));
                 e.insert((binding, tx));
             }
         }

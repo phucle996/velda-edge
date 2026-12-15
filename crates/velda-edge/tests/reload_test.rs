@@ -39,6 +39,7 @@ async fn uds_hot_reload() {
         telemetry_sampling: Some(
             velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
         ),
+        xdp: None,
     }];
 
     let initial_bin = compile_listeners_to_binary(&initial_listeners, 1, [0x11u8; 32]).unwrap();
@@ -87,6 +88,7 @@ async fn uds_hot_reload() {
             telemetry_sampling: Some(
                 velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
+            xdp: None,
         },
         ListenerConfig {
             id: "reloaded-tcp".into(),
@@ -106,6 +108,7 @@ async fn uds_hot_reload() {
             raw: None,
             ai: None,
             telemetry_sampling: None,
+            xdp: None,
         },
     ];
     let updated_bin = compile_listeners_to_binary(&updated_listeners, 2, [0x22u8; 32]).unwrap();

@@ -10,8 +10,80 @@ use super::host_port::{
 };
 use super::schema::{
     AltSvcConfig, GrpcListenerConfig, Http1ListenerConfig, Http2ListenerConfig,
-    Http3ListenerConfig, ListenerConfig, ListenerTelemetrySamplingConfig, RawListenerConfig,
+    Http3ListenerConfig, ListenerConfig, ListenerTelemetrySamplingConfig, ListenerXdpConfig,
+    RawListenerConfig,
 };
+
+fn validate_xdp(
+    id: &str,
+    transport_proto: &str,
+    xdp: Option<&ListenerXdpConfig>,
+) -> Result<(), SyncError> {
+    let Some(xdp) = xdp else {
+        return Ok(());
+    };
+    if xdp.interface.trim().is_empty() {
+        return Err(SyncError::Validation {
+            domain: "listeners".into(),
+            reason: format!("Listener '{id}' xdp.interface cannot be empty"),
+        });
+    }
+    match xdp.engine.as_str() {
+        "pass_filter" => {}
+        "sockmap" => {
+            if !transport_proto.eq_ignore_ascii_case("tcp") {
+                return Err(SyncError::Validation {
+                    domain: "listeners".into(),
+                    reason: format!("Listener '{id}' xdp.engine 'sockmap' requires TCP transport"),
+                });
+            }
+        }
+        "af_xdp" => {
+            if !transport_proto.eq_ignore_ascii_case("udp") {
+                return Err(SyncError::Validation {
+                    domain: "listeners".into(),
+                    reason: format!("Listener '{id}' xdp.engine 'af_xdp' requires UDP transport"),
+                });
+            }
+        }
+        other => {
+            return Err(SyncError::Validation {
+                domain: "listeners".into(),
+                reason: format!(
+                    "Listener '{id}' invalid xdp.engine '{other}' (must be 'pass_filter', 'sockmap', or 'af_xdp')"
+                ),
+            });
+        }
+    }
+    if !matches!(xdp.attach_mode.as_str(), "skb" | "drv" | "hw") {
+        return Err(SyncError::Validation {
+            domain: "listeners".into(),
+            reason: format!(
+                "Listener '{id}' invalid xdp.attach_mode '{}' (must be 'skb', 'drv', or 'hw')",
+                xdp.attach_mode
+            ),
+        });
+    }
+    if let Some(fc) = xdp.frame_count
+        && (fc < 64 || !fc.is_power_of_two())
+    {
+        return Err(SyncError::Validation {
+            domain: "listeners".into(),
+            reason: format!(
+                "Listener '{id}' invalid xdp.frame_count {fc} (must be power of two >= 64)"
+            ),
+        });
+    }
+    for raw_ip in &xdp.drop_ipv4 {
+        if raw_ip.parse::<std::net::Ipv4Addr>().is_err() {
+            return Err(SyncError::Validation {
+                domain: "listeners".into(),
+                reason: format!("Listener '{id}' invalid xdp.drop_ipv4 address '{raw_ip}'"),
+            });
+        }
+    }
+    Ok(())
+}
 
 fn validate_alt_svc(id: &str, alt_svc: Option<AltSvcConfig>) -> Result<(), SyncError> {
     let Some(alt_svc) = alt_svc else {
@@ -679,6 +751,11 @@ pub fn validate_listeners_with_lkg(
             &listener.id,
             &listener.application.protocol,
             listener.telemetry_sampling,
+        )?;
+        validate_xdp(
+            &listener.id,
+            &listener.transport.protocol,
+            listener.xdp.as_ref(),
         )?;
 
         for &(prev_id, prev_proto, prev_addr) in &parsed_bindings {

@@ -400,6 +400,42 @@ impl XdpSlabArena {
     }
 
     #[inline]
+    pub fn headroom(&self) -> usize {
+        self.inner.headroom
+    }
+
+    #[inline]
+    pub fn read_umem_slice(&self, addr: u64, len: usize) -> Option<&[u8]> {
+        let start = addr as usize;
+        let end = start.checked_add(len)?;
+        if end > self.total_bytes() {
+            return None;
+        }
+        // SAFETY: `start..end` is bounds-checked within the live UMEM mmap region.
+        Some(unsafe { std::slice::from_raw_parts(self.inner.region.as_ptr().add(start), len) })
+    }
+
+    #[inline]
+    pub fn write_umem_slice(&self, addr: u64, src: &[u8]) -> bool {
+        let start = addr as usize;
+        let Some(end) = start.checked_add(src.len()) else {
+            return false;
+        };
+        if end > self.total_bytes() {
+            return false;
+        }
+        // SAFETY: `start..end` is bounds-checked within the live UMEM mmap region and owned by the caller's TX frame slot.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                src.as_ptr(),
+                self.inner.region.as_ptr().cast_mut().add(start),
+                src.len(),
+            );
+        }
+        true
+    }
+
+    #[inline]
     pub fn leased_count(&self) -> usize {
         self.inner.used.load(Ordering::Relaxed)
     }

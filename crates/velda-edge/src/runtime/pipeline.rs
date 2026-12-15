@@ -680,6 +680,7 @@ mod tests {
             telemetry_sampling: (app != "raw").then_some(
                 velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
+            xdp: None,
         }
     }
 

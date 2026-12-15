@@ -186,6 +186,7 @@ mod tests {
             raw: None,
             ai: None,
             telemetry_sampling: None,
+            xdp: None,
         }];
         let bin = compile_listeners_to_binary(&listeners, 77, [0u8; 32]).unwrap();
         fs::write(runtime_dir.join("listeners.bin"), bin).unwrap();

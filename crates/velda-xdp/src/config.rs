@@ -1,3 +1,5 @@
+use std::net::Ipv4Addr;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum XdpEngineKind {
     PassFilter,
@@ -64,6 +66,9 @@ pub struct XdpConfig {
     pub zero_copy: bool,
     pub need_wakeup: bool,
     pub busy_poll_budget: u32,
+    pub target_proto: u8,
+    pub target_port_be: u16,
+    pub drop_ipv4: Vec<Ipv4Addr>,
 }
 
 impl Default for XdpConfig {
@@ -84,6 +89,9 @@ impl Default for XdpConfig {
             zero_copy: false,
             need_wakeup: true,
             busy_poll_budget: 0,
+            target_proto: 17,
+            target_port_be: 0,
+            drop_ipv4: Vec::new(),
         }
     }
 }
@@ -117,6 +125,17 @@ impl XdpConfig {
 
     pub fn with_frame_count(mut self, count: u32) -> Self {
         self.frame_count = count.next_power_of_two();
+        self
+    }
+
+    pub fn with_target(mut self, proto: u8, port_be: u16) -> Self {
+        self.target_proto = proto;
+        self.target_port_be = port_be;
+        self
+    }
+
+    pub fn with_drop_ipv4(mut self, ips: Vec<Ipv4Addr>) -> Self {
+        self.drop_ipv4 = ips;
         self
     }
 }

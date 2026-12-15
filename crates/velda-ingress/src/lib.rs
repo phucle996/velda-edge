@@ -8,7 +8,7 @@ pub use binding::{IngressBinding, XdpConfig};
 pub use engine::{EngineConfig, IngressEngine, IngressHandle, ShardContext, run_ingress_shard};
 pub use error::{IngressError, Result};
 pub use sock::{TcpBinding, TcpIngress, UdpBinding, UdpIngress};
-pub use xdp::XdpIngress;
+pub use xdp::{XdpIngress, lookup_sockmap};
 
 pub use velda_sock::{
     Connection, ConnectionReader, ConnectionWriter, Datagram, TcpListener, TcpListenerConfig,

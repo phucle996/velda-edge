@@ -41,6 +41,7 @@ fn make_listeners(count: usize) -> Vec<ListenerConfig> {
                 ai: None,
                 telemetry_sampling: (app != "raw")
                     .then_some(ListenerTelemetrySamplingConfig { rate: 0.01 }),
+                xdp: None,
             }
         })
         .collect()

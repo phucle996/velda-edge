@@ -344,6 +344,11 @@ impl UdpIngress {
         self.binding.listener_id
     }
 
+    #[inline]
+    pub fn primary_socket(&self) -> Arc<UdpSocket> {
+        Arc::clone(&self.sockets[0])
+    }
+
     pub fn spawn_receive_loop<H, Fut>(
         ingress: Arc<Self>,
         tasks: &mut JoinSet<()>,

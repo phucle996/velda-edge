@@ -344,16 +344,8 @@ where
                 ) {
                     Ok(ingress) => {
                         let (tx, rx) = watch::channel(false);
-                        let local_addr = ingress.tcp_companion().map(|tcp_comp| {
-                            let addr = tcp_comp.local_addr();
-                            TcpIngress::spawn_accept_loop(
-                                Arc::clone(tcp_comp),
-                                &mut tasks,
-                                rx,
-                                tcp_dispatcher(&id),
-                            );
-                            addr
-                        });
+                        let local_addr =
+                            ingress.spawn_tcp_loops(&mut tasks, rx, tcp_dispatcher(&id));
                         active_listeners.insert(id.clone(), (binding.clone(), tx));
                         local_addr
                     }
@@ -377,16 +369,8 @@ where
                 ) {
                     Ok(ingress) => {
                         let (tx, rx) = watch::channel(false);
-                        let local_addr = ingress.udp_companion().map(|udp_comp| {
-                            let addr = udp_comp.local_addr();
-                            UdpIngress::spawn_receive_loop(
-                                Arc::clone(udp_comp),
-                                &mut tasks,
-                                rx,
-                                udp_dispatcher(&id),
-                            );
-                            addr
-                        });
+                        let local_addr =
+                            ingress.spawn_udp_loops(&mut tasks, rx, udp_dispatcher(&id));
                         active_listeners.insert(id.clone(), (binding.clone(), tx));
                         local_addr
                     }

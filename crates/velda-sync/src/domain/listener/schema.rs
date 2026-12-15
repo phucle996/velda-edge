@@ -249,6 +249,30 @@ pub struct ListenerTelemetrySamplingConfig {
     pub rate: f64,
 }
 
+fn default_xdp_engine() -> String {
+    "pass_filter".to_string()
+}
+
+fn default_xdp_attach_mode() -> String {
+    "skb".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerXdpConfig {
+    pub interface: String,
+    #[serde(default = "default_xdp_engine")]
+    pub engine: String,
+    #[serde(default = "default_xdp_attach_mode")]
+    pub attach_mode: String,
+    #[serde(default)]
+    pub zero_copy: bool,
+    #[serde(default)]
+    pub frame_count: Option<u32>,
+    #[serde(default)]
+    pub drop_ipv4: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListenerConfig {
     pub id: String,
@@ -270,6 +294,8 @@ pub struct ListenerConfig {
     pub ai: Option<AiListenerConfig>,
     #[serde(default)]
     pub telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
+    #[serde(default)]
+    pub xdp: Option<ListenerXdpConfig>,
 }
 
 impl ListenerConfig {
