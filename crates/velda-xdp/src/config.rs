@@ -3,7 +3,6 @@ use std::net::Ipv4Addr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum XdpEngineKind {
     PassFilter,
-    Sockmap,
     #[default]
     AfXdp,
 }
@@ -12,7 +11,6 @@ impl XdpEngineKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::PassFilter => "pass_filter",
-            Self::Sockmap => "sockmap",
             Self::AfXdp => "af_xdp",
         }
     }

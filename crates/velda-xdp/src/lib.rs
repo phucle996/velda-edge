@@ -10,7 +10,7 @@ pub mod rings;
 pub mod socket;
 pub mod stack;
 
-pub use bpf::{BpfSockMap, SockmapSpliceGuard, XdpProgStats, XdpProgramAttachment};
+pub use bpf::{XdpProgStats, XdpProgramAttachment};
 pub use config::{XdpAttachMode, XdpConfig, XdpEngineKind};
 pub use error::{Result, XdpError};
 pub use listener::XdpListener;

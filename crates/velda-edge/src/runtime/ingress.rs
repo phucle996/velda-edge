@@ -15,7 +15,6 @@ fn build_xdp_config(
 ) -> Result<XdpConfig, EdgeError> {
     let engine_kind = match xdp.engine.as_str() {
         "pass_filter" => XdpEngineKind::PassFilter,
-        "sockmap" => XdpEngineKind::Sockmap,
         "af_xdp" => XdpEngineKind::AfXdp,
         other => {
             return Err(EdgeError::InvalidConfig {

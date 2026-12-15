@@ -4,7 +4,7 @@ use std::path::Path;
 
 use velda_core::hardware::probe_kernel;
 
-use crate::config::{XdpAttachMode, XdpConfig, XdpEngineKind};
+use crate::config::{XdpAttachMode, XdpConfig};
 use crate::error::{Result, XdpError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,15 +181,6 @@ pub fn validate_xdp_config(config: &XdpConfig) -> Result<InterfaceProfile> {
             required: "Native driver mode (Drv)".to_string(),
             actual: "Generic SKB mode".to_string(),
             reason: "Zero-copy DMA requires direct NIC driver cooperation (Drv mode) and cannot be enabled on Generic Skb mode",
-        });
-    }
-
-    if config.engine_kind == XdpEngineKind::Sockmap && !kernel.version.is_at_least(5, 10) {
-        return Err(XdpError::CapabilityMismatch {
-            interface: config.interface.clone(),
-            required: "Linux Kernel >= 5.10".to_string(),
-            actual: format!("Linux {}", kernel.version),
-            reason: "In-kernel BPF sockmap stream splicing requires Linux kernel version 5.10 or higher for memory safety",
         });
     }
 

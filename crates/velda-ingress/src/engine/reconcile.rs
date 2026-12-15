@@ -122,10 +122,7 @@ pub(super) fn reconcile_active_listeners<TcpD, UdpD, TcpH, UdpH, FutTcp, FutUdp>
                     }
                 };
                 let (tx, rx) = watch::channel(false);
-                if matches!(
-                    xdp_listener.config().engine_kind,
-                    XdpEngineKind::PassFilter | XdpEngineKind::Sockmap
-                ) {
+                if matches!(xdp_listener.config().engine_kind, XdpEngineKind::PassFilter) {
                     let ingress = match TcpIngress::bind(tcp_binding.clone()) {
                         Ok(i) => i,
                         Err(err) => {
@@ -167,10 +164,7 @@ pub(super) fn reconcile_active_listeners<TcpD, UdpD, TcpH, UdpH, FutTcp, FutUdp>
                     }
                 };
                 let (tx, rx) = watch::channel(false);
-                if matches!(
-                    xdp_listener.config().engine_kind,
-                    XdpEngineKind::PassFilter | XdpEngineKind::Sockmap
-                ) {
+                if matches!(xdp_listener.config().engine_kind, XdpEngineKind::PassFilter) {
                     let ingress = match UdpIngress::bind(udp_binding.clone()) {
                         Ok(i) => i,
                         Err(err) => {

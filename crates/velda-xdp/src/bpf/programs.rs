@@ -1,9 +1,8 @@
 use std::os::fd::RawFd;
 
 use crate::ffi::{
-    BPF_B, BPF_DW, BPF_FUNC_GET_SOCKET_COOKIE, BPF_FUNC_MAP_LOOKUP_ELEM, BPF_FUNC_REDIRECT_MAP,
-    BPF_FUNC_SK_REDIRECT_HASH, BPF_H, BPF_JEQ, BPF_JGT, BPF_JNE, BPF_W, XDP_DROP, XDP_PASS,
-    bpf_insn,
+    BPF_B, BPF_DW, BPF_FUNC_MAP_LOOKUP_ELEM, BPF_FUNC_REDIRECT_MAP, BPF_H, BPF_JEQ, BPF_JGT,
+    BPF_JNE, BPF_W, XDP_DROP, XDP_PASS, bpf_insn,
 };
 
 struct BpfAsm {
@@ -184,35 +183,6 @@ pub fn build_af_xdp_redirect_prog(
     a.push(bpf_insn::stx_mem(BPF_DW, 0, 1, 0));
     a.patch_here(j_pass_no_stat);
     a.push(bpf_insn::mov64_imm(0, XDP_PASS as i32));
-    a.push(bpf_insn::exit());
-
-    a.finish()
-}
-
-pub fn build_sockmap_verdict_prog(sockhash_fd: RawFd, stats_map_fd: RawFd) -> Vec<bpf_insn> {
-    let mut a = BpfAsm::new();
-
-    a.push(bpf_insn::mov64_reg(6, 1));
-    a.push(bpf_insn::call(BPF_FUNC_GET_SOCKET_COOKIE));
-    a.push(bpf_insn::stx_mem(BPF_DW, 10, 0, -8));
-
-    a.push(bpf_insn::st_mem(BPF_W, 10, -12, 0));
-    a.push_map_fd(1, stats_map_fd);
-    a.push(bpf_insn::mov64_reg(2, 10));
-    a.push(bpf_insn::add64_imm(2, -12));
-    a.push(bpf_insn::call(BPF_FUNC_MAP_LOOKUP_ELEM));
-    let j_no_stat = a.push(bpf_insn::jmp_imm(BPF_JEQ, 0, 0, 0));
-    a.push(bpf_insn::ldx_mem(BPF_DW, 1, 0, 0));
-    a.push(bpf_insn::add64_imm(1, 1));
-    a.push(bpf_insn::stx_mem(BPF_DW, 0, 1, 0));
-    a.patch_here(j_no_stat);
-
-    a.push(bpf_insn::mov64_reg(1, 6));
-    a.push_map_fd(2, sockhash_fd);
-    a.push(bpf_insn::mov64_reg(3, 10));
-    a.push(bpf_insn::add64_imm(3, -8));
-    a.push(bpf_insn::mov64_imm(4, 0));
-    a.push(bpf_insn::call(BPF_FUNC_SK_REDIRECT_HASH));
     a.push(bpf_insn::exit());
 
     a.finish()

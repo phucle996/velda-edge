@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::bpf::{BpfSockMap, XdpProgStats, XdpProgramAttachment};
+use crate::bpf::{XdpProgStats, XdpProgramAttachment};
 use crate::config::{XdpConfig, XdpEngineKind};
 use crate::error::Result;
 use crate::pool::XdpSlabArena;
@@ -13,7 +13,6 @@ pub struct XdpListener {
     profile: InterfaceProfile,
     arena: XdpSlabArena,
     attachment: Option<Arc<XdpProgramAttachment>>,
-    sockmap: Option<Arc<BpfSockMap>>,
     xsk: Option<XdpSocket>,
 }
 
@@ -36,12 +35,11 @@ impl XdpListener {
             profile,
             arena,
             attachment: None,
-            sockmap: None,
             xsk: None,
         })
     }
 
-    pub fn bind_kernel(config: XdpConfig, shared_sockmap: Option<Arc<BpfSockMap>>) -> Result<Self> {
+    pub fn bind_kernel(config: XdpConfig) -> Result<Self> {
         let mut listener = Self::bind(config)?;
         match listener.config.engine_kind {
             XdpEngineKind::PassFilter => {
@@ -52,13 +50,6 @@ impl XdpListener {
                     &listener.config.drop_ipv4,
                 )?;
                 listener.attachment = Some(att);
-            }
-            XdpEngineKind::Sockmap => {
-                let map = match shared_sockmap {
-                    Some(existing) => existing,
-                    None => BpfSockMap::create_kernel(65_536)?,
-                };
-                listener.sockmap = Some(map);
             }
             XdpEngineKind::AfXdp => {
                 let att = XdpProgramAttachment::attach_af_xdp_redirect(
@@ -102,11 +93,6 @@ impl XdpListener {
     #[inline]
     pub fn attachment(&self) -> Option<&Arc<XdpProgramAttachment>> {
         self.attachment.as_ref()
-    }
-
-    #[inline]
-    pub fn sockmap(&self) -> Option<&Arc<BpfSockMap>> {
-        self.sockmap.as_ref()
     }
 
     #[inline]

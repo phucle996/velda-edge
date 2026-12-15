@@ -3,8 +3,8 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use crate::error::{Result, XdpError};
 use crate::ffi::{
     BPF_LINK_CREATE, BPF_MAP_CREATE, BPF_MAP_DELETE_ELEM, BPF_MAP_LOOKUP_ELEM, BPF_MAP_UPDATE_ELEM,
-    BPF_PROG_ATTACH, BPF_PROG_DETACH, BPF_PROG_LOAD, BPF_XDP, SO_COOKIE, bpf_attr_link_create,
-    bpf_attr_map_create, bpf_attr_map_elem, bpf_attr_prog_attach, bpf_attr_prog_load, bpf_insn,
+    BPF_PROG_LOAD, BPF_XDP, bpf_attr_link_create, bpf_attr_map_create, bpf_attr_map_elem,
+    bpf_attr_prog_load, bpf_insn,
 };
 
 #[inline]
@@ -245,68 +245,6 @@ pub fn bpf_link_create_xdp(
     })?;
     // SAFETY: Kernel returned a valid BPF link fd; closing it atomically detaches XDP.
     Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
-}
-
-pub fn bpf_prog_attach(
-    target_fd: RawFd,
-    prog_fd: RawFd,
-    attach_type: u32,
-    flags: u32,
-) -> Result<()> {
-    let attr = bpf_attr_prog_attach {
-        target_fd: target_fd as u32,
-        attach_bpf_fd: prog_fd as u32,
-        attach_type,
-        attach_flags: flags,
-        _pad: [0; 152],
-    };
-    bpf_syscall(
-        BPF_PROG_ATTACH,
-        (&raw const attr).cast(),
-        std::mem::size_of::<bpf_attr_prog_attach>(),
-    )
-    .map_err(|e| map_bpf_io_err("bpf_prog_attach", e))?;
-    Ok(())
-}
-
-pub fn bpf_prog_detach(target_fd: RawFd, prog_fd: RawFd, attach_type: u32) -> Result<()> {
-    let attr = bpf_attr_prog_attach {
-        target_fd: target_fd as u32,
-        attach_bpf_fd: prog_fd as u32,
-        attach_type,
-        attach_flags: 0,
-        _pad: [0; 152],
-    };
-    let _ = bpf_syscall(
-        BPF_PROG_DETACH,
-        (&raw const attr).cast(),
-        std::mem::size_of::<bpf_attr_prog_attach>(),
-    );
-    Ok(())
-}
-
-pub fn socket_cookie(fd: RawFd) -> Result<u64> {
-    let mut cookie: u64 = 0;
-    let mut len: libc::socklen_t = std::mem::size_of::<u64>() as libc::socklen_t;
-    // SAFETY: `cookie` is a valid aligned u64 buffer with `len == 8`.
-    let ret = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            SO_COOKIE,
-            (&raw mut cookie).cast(),
-            &raw mut len,
-        )
-    };
-    if ret < 0 {
-        let err = std::io::Error::last_os_error();
-        return Err(XdpError::SocketOption {
-            option: "SO_COOKIE",
-            errno: err.raw_os_error().unwrap_or(0),
-            details: err.to_string(),
-        });
-    }
-    Ok(cookie)
 }
 
 fn map_bpf_io_err(op: &'static str, err: std::io::Error) -> XdpError {

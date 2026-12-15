@@ -1,7 +1,6 @@
-use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::Arc;
 
 use tokio::io::unix::AsyncFd;
 use tokio::sync::watch;
@@ -12,34 +11,10 @@ use velda_xdp::stack::frame::{
     ETHER_TYPE_IPV4, IP_PROTO_UDP, parse_ethernet_frame, parse_ipv4_header,
 };
 use velda_xdp::stack::udp::parse_udp_header;
-use velda_xdp::{BpfSockMap, XdpConfig, XdpEngineKind, XdpListener, XdpSocket};
+use velda_xdp::{XdpConfig, XdpEngineKind, XdpListener, XdpSocket};
 
 use crate::error::Result;
 use crate::sock::{TcpBinding, TcpIngress, UdpBinding, UdpIngress};
-
-static SOCKMAP_REGISTRY: OnceLock<Mutex<HashMap<u32, Weak<BpfSockMap>>>> = OnceLock::new();
-
-fn sockmaps() -> &'static Mutex<HashMap<u32, Weak<BpfSockMap>>> {
-    SOCKMAP_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-pub fn lookup_sockmap(listener_id: u32) -> Option<Arc<BpfSockMap>> {
-    sockmaps()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&listener_id)
-        .and_then(Weak::upgrade)
-}
-
-fn get_or_create_sockmap(listener_id: u32) -> Result<Arc<BpfSockMap>> {
-    let mut reg = sockmaps().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(existing) = reg.get(&listener_id).and_then(Weak::upgrade) {
-        return Ok(existing);
-    }
-    let created = BpfSockMap::create_kernel(65_536)?;
-    reg.insert(listener_id, Arc::downgrade(&created));
-    Ok(created)
-}
 
 #[derive(Debug)]
 pub struct XdpIngress {
@@ -62,16 +37,13 @@ impl XdpIngress {
         let port_be = addr_override.map_or(tcp_binding.port_be, |(_, p)| p);
         xdp_config.target_proto = 6;
         xdp_config.target_port_be = port_be;
-        let shared_sockmap = if xdp_config.engine_kind == XdpEngineKind::Sockmap {
-            Some(get_or_create_sockmap(listener_id)?)
-        } else {
-            None
-        };
-        let xdp_listener = XdpListener::bind_kernel(xdp_config, shared_sockmap)?;
+        let xdp_listener = XdpListener::bind_kernel(xdp_config)?;
         let tcp_companion = match xdp_listener.config().engine_kind {
-            XdpEngineKind::PassFilter | XdpEngineKind::Sockmap => Some(Arc::new(
-                TcpIngress::bind_shard(tcp_binding, shard_id, addr_override)?,
-            )),
+            XdpEngineKind::PassFilter => Some(Arc::new(TcpIngress::bind_shard(
+                tcp_binding,
+                shard_id,
+                addr_override,
+            )?)),
             XdpEngineKind::AfXdp => None,
         };
         Ok(Self {
@@ -99,7 +71,7 @@ impl XdpIngress {
         {
             xdp_config.queue_id = (shard_id as u32) % profile.rx_queues.max(1);
         }
-        let xdp_listener = XdpListener::bind_kernel(xdp_config, None)?;
+        let xdp_listener = XdpListener::bind_kernel(xdp_config)?;
         let udp_companion = Some(Arc::new(UdpIngress::bind_shard(
             udp_binding,
             shard_id,
@@ -159,16 +131,11 @@ impl XdpIngress {
         tasks.spawn(async move {
             let _ = shutdown.changed().await;
             let stats = xdp_listener.stats();
-            let sockmap_redirects = xdp_listener
-                .sockmap()
-                .map(|m| m.redirect_count())
-                .unwrap_or(0);
             tracing::info!(
                 listener_id = %id,
                 engine = xdp_listener.config().engine_kind.as_str(),
                 passed_pkts = stats.passed_pkts,
                 action_pkts = stats.action_pkts,
-                sockmap_redirects,
                 "Detaching XDP TCP listener"
             );
             drop(xdp_listener);

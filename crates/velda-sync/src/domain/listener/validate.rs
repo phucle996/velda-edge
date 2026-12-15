@@ -30,14 +30,6 @@ fn validate_xdp(
     }
     match xdp.engine.as_str() {
         "pass_filter" => {}
-        "sockmap" => {
-            if !transport_proto.eq_ignore_ascii_case("tcp") {
-                return Err(SyncError::Validation {
-                    domain: "listeners".into(),
-                    reason: format!("Listener '{id}' xdp.engine 'sockmap' requires TCP transport"),
-                });
-            }
-        }
         "af_xdp" => {
             if !transport_proto.eq_ignore_ascii_case("udp") {
                 return Err(SyncError::Validation {
@@ -50,7 +42,7 @@ fn validate_xdp(
             return Err(SyncError::Validation {
                 domain: "listeners".into(),
                 reason: format!(
-                    "Listener '{id}' invalid xdp.engine '{other}' (must be 'pass_filter', 'sockmap', or 'af_xdp')"
+                    "Listener '{id}' invalid xdp.engine '{other}' (must be 'pass_filter' or 'af_xdp')"
                 ),
             });
         }
