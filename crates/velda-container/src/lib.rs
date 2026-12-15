@@ -43,7 +43,10 @@ pub use runtime::exchange::{
     MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL, OP_HEADER_SET, OP_REJECT, OP_RESP_HEADER_SET,
     OP_RESPOND, OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM,
 };
-pub use runtime::pool::{ContainerLease, ContainerPool, PoolAcquireError};
+pub use runtime::pool::{
+    ContainerLease, ContainerPool, PoolAcquireError, needs_hot_slot_sweep,
+    sweep_hot_slots_current_thread,
+};
 pub use runtime::{
     ContainerFailMode, ContainerImage, ContainerInstance, ContainerOutcome, ContainerSliceRun,
     RequestInput, SliceStart, SliceStep,

@@ -4,10 +4,60 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
 use velda_core::clock::coarse_millis;
-use velda_core::worker::{current_l3_lane, l3_lane_count};
+use velda_core::worker::{current_core_lane, current_l3_lane, l3_lane_count};
 
 use crate::error::ContainerError;
 use crate::runtime::ContainerInstance;
+
+const MAX_CORE_LANES: usize = 256;
+
+#[repr(C, align(64))]
+struct WorkerHotDeadline {
+    next_expiry_ms: AtomicU64,
+    last_retire_epoch: AtomicU64,
+    has_hot_slots: AtomicBool,
+}
+
+impl WorkerHotDeadline {
+    const fn new() -> Self {
+        Self {
+            next_expiry_ms: AtomicU64::new(0),
+            last_retire_epoch: AtomicU64::new(0),
+            has_hot_slots: AtomicBool::new(false),
+        }
+    }
+}
+
+static WORKER_HOT_DEADLINES: [WorkerHotDeadline; MAX_CORE_LANES] =
+    [const { WorkerHotDeadline::new() }; MAX_CORE_LANES];
+
+#[inline(always)]
+fn worker_deadline_slot(core_lane: usize) -> &'static WorkerHotDeadline {
+    &WORKER_HOT_DEADLINES[core_lane & (MAX_CORE_LANES - 1)]
+}
+
+#[inline(always)]
+fn deadline_for(now_ms: u64, idle_ttl_ms: u64) -> u64 {
+    if idle_ttl_ms == 0 {
+        0
+    } else {
+        now_ms.saturating_add(idle_ttl_ms).max(1)
+    }
+}
+
+#[inline(always)]
+fn record_hot_slot_deposit(expires_at_ms: u64) {
+    let slot = worker_deadline_slot(current_core_lane());
+    if expires_at_ms > 0 {
+        let cur = slot.next_expiry_ms.load(Ordering::Relaxed);
+        if cur == 0 || expires_at_ms < cur {
+            slot.next_expiry_ms.store(expires_at_ms, Ordering::Release);
+        }
+    }
+    if !slot.has_hot_slots.load(Ordering::Relaxed) {
+        slot.has_hot_slots.store(true, Ordering::Release);
+    }
+}
 
 struct PoolSlotAllocator {
     next_slot: u16,
@@ -60,7 +110,7 @@ fn free_pool_slot(slot: u16) {
 
 struct PooledInstance {
     instance: ContainerInstance,
-    last_used_ms: u64,
+    expires_at_ms: u64,
 }
 
 struct HotSlot {
@@ -101,6 +151,8 @@ fn maybe_sweep_retired_hot_slots() {
 #[inline(never)]
 fn sweep_retired_hot_slots_cold() {
     let mut dead: Vec<HotSlot> = Vec::new();
+    let mut min_expiry: u64 = 0;
+    let mut any_remaining = false;
     HOT_SLOTS.with(|cell| {
         let mut slots = cell.borrow_mut();
         if slots.is_empty() {
@@ -108,19 +160,109 @@ fn sweep_retired_hot_slots_cold() {
         }
         let guard = POOL_SLOT_ALLOC.lock().unwrap_or_else(|e| e.into_inner());
         for (idx, entry) in slots.iter_mut().enumerate() {
-            let Some(slot) = entry.as_ref() else {
-                continue;
-            };
             let live = guard.live_gen.get(idx).copied().unwrap_or(0);
-            if slot.generation != live
-                && !slot.in_use.load(Ordering::Acquire)
-                && let Some(removed) = entry.take()
+            let retired = entry.as_ref().is_some_and(|slot| {
+                slot.generation != live && !slot.in_use.load(Ordering::Acquire)
+            });
+            if retired {
+                if let Some(removed) = entry.take() {
+                    dead.push(removed);
+                }
+                continue;
+            }
+            if let Some(slot) = entry.as_ref()
+                && let Some(ref p) = slot.idle
             {
-                dead.push(removed);
+                any_remaining = true;
+                if p.expires_at_ms > 0 && (min_expiry == 0 || p.expires_at_ms < min_expiry) {
+                    min_expiry = p.expires_at_ms;
+                }
             }
         }
     });
+    let w = worker_deadline_slot(current_core_lane());
+    w.next_expiry_ms.store(min_expiry, Ordering::Release);
+    w.has_hot_slots.store(any_remaining, Ordering::Release);
+    w.last_retire_epoch
+        .store(POOL_RETIRE_EPOCH.load(Ordering::Acquire), Ordering::Release);
     drop(dead);
+}
+
+#[inline(always)]
+pub fn needs_hot_slot_sweep(core_lane: usize) -> bool {
+    let slot = worker_deadline_slot(core_lane);
+    if !slot.has_hot_slots.load(Ordering::Acquire) {
+        return false;
+    }
+    let retire_epoch = POOL_RETIRE_EPOCH.load(Ordering::Acquire);
+    if slot.last_retire_epoch.load(Ordering::Relaxed) != retire_epoch {
+        return true;
+    }
+    let next_exp = slot.next_expiry_ms.load(Ordering::Acquire);
+    next_exp > 0 && coarse_millis() >= next_exp
+}
+
+pub fn sweep_hot_slots_current_thread() -> usize {
+    let now_ms = coarse_millis();
+    let retire_epoch = POOL_RETIRE_EPOCH.load(Ordering::Acquire);
+    let mut dead_slots: Vec<HotSlot> = Vec::new();
+    let mut expired_instances: Vec<ContainerInstance> = Vec::new();
+    let mut min_expiry: u64 = 0;
+    let mut any_remaining = false;
+
+    HOT_SLOTS.with(|cell| {
+        let mut slots = cell.borrow_mut();
+        if slots.is_empty() {
+            return;
+        }
+        let check_retire = LOCAL_RETIRE_EPOCH.with(|e| e.get() != retire_epoch);
+        let live_guard =
+            check_retire.then(|| POOL_SLOT_ALLOC.lock().unwrap_or_else(|e| e.into_inner()));
+        for (idx, entry) in slots.iter_mut().enumerate() {
+            if let Some(ref guard) = live_guard {
+                let live = guard.live_gen.get(idx).copied().unwrap_or(0);
+                let retired = entry.as_ref().is_some_and(|slot| {
+                    slot.generation != live && !slot.in_use.load(Ordering::Acquire)
+                });
+                if retired {
+                    if let Some(removed) = entry.take() {
+                        dead_slots.push(removed);
+                    }
+                    continue;
+                }
+            }
+            let Some(slot) = entry.as_mut() else {
+                continue;
+            };
+            let expired = !slot.in_use.load(Ordering::Acquire)
+                && slot
+                    .idle
+                    .as_ref()
+                    .is_some_and(|p| p.expires_at_ms > 0 && now_ms >= p.expires_at_ms);
+            if expired && let Some(dead) = slot.idle.take() {
+                expired_instances.push(dead.instance);
+            }
+            if let Some(ref p) = slot.idle {
+                any_remaining = true;
+                if p.expires_at_ms > 0 && (min_expiry == 0 || p.expires_at_ms < min_expiry) {
+                    min_expiry = p.expires_at_ms;
+                }
+            }
+        }
+        if check_retire {
+            LOCAL_RETIRE_EPOCH.with(|e| e.set(retire_epoch));
+        }
+    });
+
+    let w = worker_deadline_slot(current_core_lane());
+    w.next_expiry_ms.store(min_expiry, Ordering::Release);
+    w.has_hot_slots.store(any_remaining, Ordering::Release);
+    w.last_retire_epoch.store(retire_epoch, Ordering::Release);
+
+    let count = expired_instances.len() + dead_slots.iter().filter(|s| s.idle.is_some()).count();
+    drop(expired_instances);
+    drop(dead_slots);
+    count
 }
 
 struct L3LaneInner {
@@ -130,13 +272,14 @@ struct L3LaneInner {
 }
 
 impl L3LaneInner {
-    fn drain_expired(&mut self, now_ms: u64, idle_ttl_ms: u64, out: &mut Vec<ContainerInstance>) {
-        if idle_ttl_ms == 0 || self.idle.is_empty() {
+    fn drain_expired(&mut self, now_ms: u64, out: &mut Vec<ContainerInstance>) {
+        if self.idle.is_empty() {
             return;
         }
         let mut write = 0usize;
         for read in 0..self.idle.len() {
-            if now_ms.saturating_sub(self.idle[read].last_used_ms) >= idle_ttl_ms {
+            let exp = self.idle[read].expires_at_ms;
+            if exp > 0 && now_ms >= exp {
                 continue;
             }
             if write != read {
@@ -253,7 +396,8 @@ impl ContainerPool {
             return Ok(());
         }
         let inst = instantiate()?;
-        let now_ms = coarse_millis();
+        let expires_at_ms = deadline_for(coarse_millis(), self.shared.idle_ttl_ms);
+        let mut stored = false;
         HOT_SLOTS.with(|cell| {
             let mut slots = cell.borrow_mut();
             if let Some(Some(slot)) = slots.get_mut(idx)
@@ -262,10 +406,14 @@ impl ContainerPool {
             {
                 slot.idle = Some(PooledInstance {
                     instance: inst,
-                    last_used_ms: now_ms,
+                    expires_at_ms,
                 });
+                stored = true;
             }
         });
+        if stored {
+            record_hot_slot_deposit(expires_at_ms);
+        }
         Ok(())
     }
 
@@ -310,7 +458,8 @@ impl ContainerPool {
         let mut inst = instance.unwrap();
         let (out, keep) = f(&mut inst);
         if keep {
-            let now_ms = coarse_millis();
+            let expires_at_ms = deadline_for(coarse_millis(), self.shared.idle_ttl_ms);
+            let mut stored = false;
             HOT_SLOTS.with(|cell| {
                 let mut slots = cell.borrow_mut();
                 if let Some(Some(slot)) = slots.get_mut(idx)
@@ -319,10 +468,14 @@ impl ContainerPool {
                 {
                     slot.idle = Some(PooledInstance {
                         instance: inst,
-                        last_used_ms: now_ms,
+                        expires_at_ms,
                     });
+                    stored = true;
                 }
             });
+            if stored {
+                record_hot_slot_deposit(expires_at_ms);
+            }
         } else {
             drop(inst);
         }
@@ -436,6 +589,24 @@ impl ContainerPool {
         })
     }
 
+    pub fn evict_l3_lane(&self, l3_lane: usize, now_ms: u64) -> usize {
+        if self.shared.idle_ttl_ms == 0 || self.shared.lanes.is_empty() {
+            return 0;
+        }
+        let lane_idx = l3_lane % self.shared.lanes.len();
+        let mut evicted: Vec<ContainerInstance> = Vec::new();
+        {
+            let mut inner = self.shared.lanes[lane_idx]
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            inner.drain_expired(now_ms, &mut evicted);
+        }
+        let count = evicted.len();
+        drop(evicted);
+        count
+    }
+
     pub fn reclaim_idle_current_core(&self, now_ms: u64) -> usize {
         let idle_ttl_ms = self.shared.idle_ttl_ms;
         if idle_ttl_ms == 0 {
@@ -452,7 +623,8 @@ impl ContainerPool {
                 && slot.generation == generation
                 && !slot.in_use.load(Ordering::Acquire)
                 && let Some(ref p) = slot.idle
-                && now_ms.saturating_sub(p.last_used_ms) >= idle_ttl_ms
+                && p.expires_at_ms > 0
+                && now_ms >= p.expires_at_ms
                 && let Some(dead) = slot.idle.take()
             {
                 evicted.push(dead.instance);
@@ -465,7 +637,7 @@ impl ContainerPool {
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            inner.drain_expired(now_ms, idle_ttl_ms, &mut evicted);
+            inner.drain_expired(now_ms, &mut evicted);
         }
 
         let count = evicted.len();
@@ -509,24 +681,27 @@ impl Drop for ContainerLease {
         let idx = self.shared.pool_id as usize;
         let generation = self.shared.generation;
         let idle_ttl_ms = self.shared.idle_ttl_ms;
+        let expires_at_ms = deadline_for(now_ms, idle_ttl_ms);
         let mut to_drop: Vec<ContainerInstance> = Vec::new();
 
         if let Some(hot_flag) = self.hot_flag.take() {
             let same_thread = std::thread::current().id() == self.owner_thread;
             let mut should_sweep_l3 = false;
+            let mut stored_hot = false;
             if same_thread {
                 HOT_SLOTS.with(|cell| {
                     let mut slots = cell.borrow_mut();
                     if let Some(Some(slot)) = slots.get_mut(idx)
                         && slot.generation == generation
                     {
-                        if let Some(i) = inst.take()
-                            && let Some(prev) = slot.idle.replace(PooledInstance {
+                        if let Some(i) = inst.take() {
+                            stored_hot = true;
+                            if let Some(prev) = slot.idle.replace(PooledInstance {
                                 instance: i,
-                                last_used_ms: now_ms,
-                            })
-                        {
-                            to_drop.push(prev.instance);
+                                expires_at_ms,
+                            }) {
+                                to_drop.push(prev.instance);
+                            }
                         }
                         slot.releases_since_sweep = slot.releases_since_sweep.wrapping_add(1);
                         should_sweep_l3 = slot.releases_since_sweep.is_multiple_of(32);
@@ -534,17 +709,20 @@ impl Drop for ContainerLease {
                 });
             }
             hot_flag.store(false, Ordering::Release);
+            if stored_hot {
+                record_hot_slot_deposit(expires_at_ms);
+            }
 
             if let Some(i) = inst.take() {
                 let mut inner = self.shared.lanes[self.l3_lane]
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                inner.drain_expired(now_ms, idle_ttl_ms, &mut to_drop);
+                inner.drain_expired(now_ms, &mut to_drop);
                 if (inner.idle.len() as u32) < inner.max_burst {
                     inner.idle.push(PooledInstance {
                         instance: i,
-                        last_used_ms: now_ms,
+                        expires_at_ms,
                     });
                 } else {
                     to_drop.push(i);
@@ -553,7 +731,7 @@ impl Drop for ContainerLease {
                 && idle_ttl_ms > 0
                 && let Ok(mut inner) = self.shared.lanes[self.l3_lane].state.try_lock()
             {
-                inner.drain_expired(now_ms, idle_ttl_ms, &mut to_drop);
+                inner.drain_expired(now_ms, &mut to_drop);
             }
 
             drop(to_drop);
@@ -561,6 +739,7 @@ impl Drop for ContainerLease {
         }
 
         if let Some(i) = inst.take() {
+            let mut promoted_hot = false;
             let promoted = HOT_SLOTS.with(|cell| {
                 let mut slots = cell.borrow_mut();
                 if let Some(Some(slot)) = slots.get_mut(idx)
@@ -570,12 +749,16 @@ impl Drop for ContainerLease {
                 {
                     slot.idle = Some(PooledInstance {
                         instance: i,
-                        last_used_ms: now_ms,
+                        expires_at_ms,
                     });
+                    promoted_hot = true;
                     return None;
                 }
                 Some(i)
             });
+            if promoted_hot {
+                record_hot_slot_deposit(expires_at_ms);
+            }
             inst = promoted;
         }
 
@@ -585,12 +768,12 @@ impl Drop for ContainerLease {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             inner.active_burst = inner.active_burst.saturating_sub(1);
-            inner.drain_expired(now_ms, idle_ttl_ms, &mut to_drop);
+            inner.drain_expired(now_ms, &mut to_drop);
             if let Some(i) = inst.take() {
                 if (inner.idle.len() as u32) < inner.max_burst {
                     inner.idle.push(PooledInstance {
                         instance: i,
-                        last_used_ms: now_ms,
+                        expires_at_ms,
                     });
                 } else {
                     to_drop.push(i);
@@ -800,5 +983,42 @@ mod tests {
         .join()
         .unwrap();
         assert_eq!(creates.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn scale_to_zero_countdown() {
+        velda_core::clock::init_clock();
+        let img = minimal_image();
+        std::thread::spawn(move || {
+            velda_core::worker::set_worker_lane_context(velda_core::worker::WorkerLaneContext {
+                core_lane: 77,
+                core_id: 0,
+                l3_domain: 0,
+                l3_lane: 0,
+                is_l3_lane_leader: true,
+                core_role: velda_core::worker::CORE_ROLE_HYBRID,
+            });
+            let pool = ContainerPool::new_with_lanes(1, 2, 250).unwrap();
+            {
+                let mut lease = pool.acquire(|| img.instantiate()).unwrap();
+                lease.mark_completed();
+            }
+            assert!(!needs_hot_slot_sweep(77));
+            std::thread::sleep(std::time::Duration::from_millis(360));
+            assert!(needs_hot_slot_sweep(77));
+            assert_eq!(sweep_hot_slots_current_thread(), 1);
+            assert!(!needs_hot_slot_sweep(77));
+
+            {
+                let mut lease = pool.acquire(|| img.instantiate()).unwrap();
+                lease.mark_completed();
+            }
+            drop(pool);
+            assert!(needs_hot_slot_sweep(77));
+            assert_eq!(sweep_hot_slots_current_thread(), 1);
+            assert!(!needs_hot_slot_sweep(77));
+        })
+        .join()
+        .unwrap();
     }
 }

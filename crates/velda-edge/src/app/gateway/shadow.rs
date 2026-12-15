@@ -129,6 +129,14 @@ pub(super) fn spawn_shadow_worker(
                             rt_snap.ai.reclaim_lane(worker_id);
                             if is_etp_lane_leader {
                                 rt_snap.etp_table.reclaim_lane(etp_lane);
+                                rt_snap.containers.reclaim_l3_lane(etp_lane);
+                            }
+                            if velda_container::needs_hot_slot_sweep(worker_id)
+                                && let Some(ref handle) = traffic_handle
+                            {
+                                handle.spawn(async {
+                                    velda_container::sweep_hot_slots_current_thread();
+                                });
                             }
                             let seed = (velda_core::clock::coarse_sec() as u32)
                                 .wrapping_mul(2654435761)

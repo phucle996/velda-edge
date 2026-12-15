@@ -377,6 +377,18 @@ impl ContainerTable {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    pub fn reclaim_l3_lane(&self, l3_lane: usize) -> usize {
+        if self.entries.is_empty() {
+            return 0;
+        }
+        let now_ms = velda_core::clock::coarse_millis();
+        let mut evicted = 0usize;
+        for worker in self.entries.iter() {
+            evicted += worker.pool.evict_l3_lane(l3_lane, now_ms);
+        }
+        evicted
+    }
 }
 
 pub fn build_container_table(
