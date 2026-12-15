@@ -14,8 +14,8 @@ Velda Edge is a performance-oriented, polyglot edge platform built around:
 - **In-memory hot paths** (Zero JSON parsing, zero disk I/O, zero RPC calls in request serving)
 - **Autonomous Data Plane** (Operates independently from persisted LKG even if Control Plane is offline)
 - **Unified Polyglot Monorepo**:
-  - `crates/`: High-performance Rust 1.98 / Edition 2024 Data Plane (16 bounded crates).
-  - `control-plane/`: Go 1.27 Clean Architecture Control Plane (PostgreSQL / `pgx/v5`).
+  - `crates/`: High-performance Rust 1.98 / Edition 2024 Data Plane (24 bounded crates across Traffic, ETP, Container, and AI Gateway).
+  - `control-plane/`: Go 1.27 Clean Architecture Control Plane (PostgreSQL `pgx/v5` / SQLite).
   - `ui/`: Modern React 19.3 + TypeScript + Vite 8.3 + Tailwind CSS v4 + Shadcn UI Console.
 
 The goal is not to clone Pingora, Kong, APISIX, or Envoy. External systems are references for ideas, but Velda must keep its own architecture simple, traceable, and explicit.
@@ -128,10 +128,12 @@ Across **ALL protocol pipelines** (HTTP/1.1, HTTP/2, HTTP/3, gRPC):
 ## 3. Subsystem Invariants & Crate Boundaries
 
 ### 3.1 Rust Data Plane (`crates/`)
-- `velda-core`: Shared vocabulary and primitive contracts only (`RequestContext`, `RequestState`, `L4Request`/`Response`, `L7Request`/`Response`, `Action`, `Error`, strongly typed IDs, and canonical `Endpoint`). No business logic, no routing, no upstream logic.
+- `velda-core`: Shared vocabulary and primitive contracts only (`RequestContext`, `RequestState`, `L4Request`/`Response`, `L7Request`/`Response`, `Action`, `Error`, strongly typed IDs, TSC/coarse clock, and canonical `Endpoint`). No business logic, no routing, no upstream logic.
+- `velda-seal`: X25519 + `vseal:v1` secret envelope sealing/unsealing (unsealed strictly in RAM on the Data Plane).
 - `velda-ingress`: Top-cone Edge Traffic Ingress Engine (Declarative `IngressBinding`, `IngressEngine`, multi-shard listener intake `run_ingress_shard`, and atomic LKG listener reconciliation orchestrating `velda-sock` and `velda-xdp`). Strictly ingress-oriented.
 - `velda-sock`: Linux OS Kernel Network Stack Mechanics (`sk_buff` path, `SO_REUSEPORT`, `TCP_FASTOPEN`, `BBR`, `UDP_GRO`/`GSO`, `splice`).
 - `velda-xdp`: eBPF / XDP / `AF_XDP` Kernel-Bypass Ingress Mechanics (UMEM Slab Arena, SPSC Rings, userspace RFC 793 TCP / RFC 768 UDP state machine).
+- `velda-rdma`: RoCEv2 / InfiniBand RDMA transport mechanics.
 - `velda-tls`: Owns TLS termination, handshake, ALPN negotiation, and certificate state.
 - `velda-http1`: Owns L7 HTTP/1.1 protocol lifecycle (RFC 9112: text streaming, keep-alive, zero-copy parsing, and downstream connection handling).
 - `velda-http2`: Owns L7 HTTP/2 protocol engine (RFC 9113: binary framing, flow control, multiplexed stream lifecycle, and responder).
@@ -143,9 +145,13 @@ Across **ALL protocol pipelines** (HTTP/1.1, HTTP/2, HTTP/3, gRPC):
 - `velda-upstream`: [Stage 2] Logical backends, endpoint lifecycle, passive health tracking, and eligible candidate management. 100% protocol-blind (zero socket syscalls, zero libc setsockopt, zero wire framing).
 - `velda-lb`: [Stage 3] Pure in-memory load balancing algorithms (RoundRobin, WRR, LeastConn, Maglev, RingHash, P2C, Random, Hash). Zero allocations on hot path.
 - `velda-connection-pool`: [Stage 4] Generic, protocol-agnostic connection reuse, sharded containers, idle eviction, and RAII leases. Zero connection establishment logic.
+- `velda-etp`: External Transport Protocol registry, pooled connectors (`valkey`, `redis`, `postgres`, `mysql`, `upstash`, `kafka`, `s3`, `otlp`, `loki`, FaaS, etc.), and invocations.
+- `velda-container`: Stateless `.wasm` serverless edge runtime (native x86-64 JIT, MMU guard-page memory defense, per-core Arena, sealed `ctx.env`, explicit ETP allowlist).
+- `velda-ai`: Dedicated OpenAI-compatible AI Gateway engine (zero-DOM scanner, SHA-256 AI keys, per-core micro-sliced token quota + ETP ledger, input/output guardrail, 2-tier L1 + SQ8 AVX2 L2 semantic cache).
 - `velda-observability`: Owns metrics, tracing, and access logging.
 - `velda-sync`: Connects to Go Control Plane, stages candidate configs, and compiles domain-isolated binary artifacts into LKG.
-- `velda-edge`: Bootstrap, composition root, and binary entrypoint (loads `config.bin`, pre-computes protocol-specialized upstreams in `src/upstream/`, and starts `velda-ingress` engine).
+- `velda-edge`: Bootstrap, composition root, and binary entrypoint (loads domain `*.bin` artifacts, pre-computes protocol-specialized upstreams/containers/ETPs/AI runtimes, and starts `velda-ingress`).
+- `velda-bench-backend`: Synthetic backend server used for benchmarking.
 
 ### 3.2 Go Control Plane (`control-plane/`)
 - Follows **Clean Architecture / DDD**:
@@ -191,7 +197,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cd control-plane
 go vet ./...
 go test ./...
-go build -o /dev/null ./cmd/main.go
+go build -o /dev/null ./cmd
 cd ..
 ```
 
