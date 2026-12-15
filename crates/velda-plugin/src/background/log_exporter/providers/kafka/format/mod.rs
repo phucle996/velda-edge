@@ -37,10 +37,10 @@ fn crc32c_table(data: &[u8]) -> u32 {
     !crc
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse4.2"))]
 const CRC32C_STRIDE_K: usize = 256;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse4.2"))]
 const fn crc_shift_byte(mut crc: u32, zero_bytes: usize) -> u32 {
     let mut z = 0;
     while z < zero_bytes {
@@ -50,7 +50,7 @@ const fn crc_shift_byte(mut crc: u32, zero_bytes: usize) -> u32 {
     crc
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse4.2"))]
 const SHIFT_K_TABLE: [[u32; 256]; 4] = {
     let mut table = [[0u32; 256]; 4];
     let mut b = 0;
@@ -66,7 +66,7 @@ const SHIFT_K_TABLE: [[u32; 256]; 4] = {
     table
 };
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse4.2"))]
 const SHIFT_2K_TABLE: [[u32; 256]; 4] = {
     let mut table = [[0u32; 256]; 4];
     let mut b = 0;
@@ -82,7 +82,7 @@ const SHIFT_2K_TABLE: [[u32; 256]; 4] = {
     table
 };
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse4.2"))]
 #[inline(always)]
 fn shift_k(c: u32) -> u32 {
     SHIFT_K_TABLE[0][(c & 0xFF) as usize]
@@ -91,7 +91,7 @@ fn shift_k(c: u32) -> u32 {
         ^ SHIFT_K_TABLE[3][((c >> 24) & 0xFF) as usize]
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse4.2"))]
 #[inline(always)]
 fn shift_2k(c: u32) -> u32 {
     SHIFT_2K_TABLE[0][(c & 0xFF) as usize]
@@ -101,7 +101,7 @@ fn shift_2k(c: u32) -> u32 {
 }
 
 // SAFETY: Caller must guarantee the CPU supports SSE4.2.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse4.2"))]
 #[target_feature(enable = "sse4.2")]
 unsafe fn crc32c_sse42(data: &[u8]) -> u32 {
     // SAFETY: All pointer reads stay strictly within data[..data.len()], and SSE4.2 is guaranteed by target_feature.

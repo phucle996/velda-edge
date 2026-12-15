@@ -165,7 +165,7 @@ fn match_blocks_fast(req: &[u64; 8], pat: &[u64; 8]) -> bool {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", any(target_feature = "avx2", test)))]
 #[target_feature(enable = "avx2")]
 unsafe fn match_blocks_avx2(req: &[u64; 8], pat: &[u64; 8]) -> bool {
     use std::arch::x86_64::*;
