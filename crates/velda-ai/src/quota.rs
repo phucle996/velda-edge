@@ -751,7 +751,7 @@ const fn compute_node_batch(limit_i64: i64, global_rem: i64) -> (i64, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{AiKeySpec, AiKeyTable, sha256_token};
+    use crate::auth::{AiKeySpec, AiKeyTable, TTL_NEVER, sha256_token};
     use crate::error::OpenAiErrorKind;
 
     #[test]
@@ -760,13 +760,14 @@ mod tests {
         let table = AiKeyTable::build(
             &[AiKeySpec {
                 key_hash: sha256_token(tok),
-                expires_at_unix: 0,
+                ttl_secs: TTL_NEVER,
                 allowed_models: vec!["*".into()],
                 tokens_5h_limit: 1_000,
                 tokens_7d_limit: 0,
                 max_inflight: 1,
             }],
             &[],
+            0,
         );
         let ledger = AiQuotaLedger::from_entries(&table.entries, 4);
         let now = 36_000u64;

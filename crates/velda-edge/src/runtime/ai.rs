@@ -129,7 +129,7 @@ pub struct AiGatewayRuntime {
 impl Default for AiGatewayRuntime {
     fn default() -> Self {
         Self {
-            keys: Arc::new(AiKeyTable::build(&[], &[])),
+            keys: Arc::new(AiKeyTable::build(&[], &[], 0)),
             listeners: FxHashMap::default(),
             all_upstreams: Box::new([]),
             bg_alive: Arc::new(AtomicBool::new(false)),
@@ -308,14 +308,19 @@ impl AiGatewayRuntime {
             };
             key_specs.push(AiKeySpec {
                 key_hash,
-                expires_at_unix: k.expires_at_unix,
+                ttl_secs: k.ttl_secs,
                 allowed_models: k.allowed_models.clone(),
                 tokens_5h_limit: k.tokens_5h_limit,
                 tokens_7d_limit: k.tokens_7d_limit,
                 max_inflight: k.max_inflight,
             });
         }
-        let keys = Arc::new(AiKeyTable::build(&key_specs, &model_id_refs));
+        let base_sec = if ai_cfg.base_sec != 0 {
+            ai_cfg.base_sec
+        } else {
+            velda_core::clock::coarse_sec()
+        };
+        let keys = Arc::new(AiKeyTable::build(&key_specs, &model_id_refs, base_sec));
         let prev_cache_eligible = prev.filter(|p| keys_preserve_tenant_indices(&p.keys, &keys));
         let num_lanes = velda_core::hardware::global_hardware_topology()
             .available_cores

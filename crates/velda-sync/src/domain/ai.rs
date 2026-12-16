@@ -8,7 +8,7 @@ use crate::SyncError;
 use crate::domain::etp::EtpSyncConfig;
 use crate::domain::listener::{AiGuardrailConfig, ListenerConfig, validate_ai_guardrail};
 
-pub const CURRENT_COMPILER_VERSION: u32 = 2;
+pub const CURRENT_COMPILER_VERSION: u32 = 3;
 const TAG_AI: [u8; 8] = *b"AIGATEWY";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,11 +69,15 @@ pub struct AiModelSyncConfig {
     pub max_inflight: u32,
 }
 
+const fn default_ttl_never() -> u32 {
+    velda_ai::auth::TTL_NEVER
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiKeySyncConfig {
     pub key_hash_hex: String,
-    #[serde(default)]
-    pub expires_at_unix: u32,
+    #[serde(default = "default_ttl_never")]
+    pub ttl_secs: u32,
     #[serde(default)]
     pub allowed_models: Vec<String>,
     #[serde(default)]
@@ -87,6 +91,8 @@ pub struct AiKeySyncConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiGatewaySyncConfig {
     #[serde(default)]
+    pub base_sec: u64,
+    #[serde(default)]
     pub ai_models: Vec<AiModelSyncConfig>,
     #[serde(default)]
     pub llm_upstreams: Vec<LlmUpstreamSyncConfig>,
@@ -97,6 +103,8 @@ pub struct AiGatewaySyncConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiGatewaySyncFile {
     pub schema_version: u32,
+    #[serde(default)]
+    pub base_sec: u64,
     #[serde(default)]
     pub ai_models: Vec<AiModelSyncConfig>,
     #[serde(default)]
@@ -121,6 +129,7 @@ pub fn parse_ai(payload: &[u8]) -> Result<AiGatewaySyncConfig, SyncError> {
         });
     }
     Ok(AiGatewaySyncConfig {
+        base_sec: file.base_sec,
         ai_models: file.ai_models,
         llm_upstreams: file.llm_upstreams,
         ai_keys: file.ai_keys,

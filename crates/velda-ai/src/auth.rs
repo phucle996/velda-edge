@@ -9,6 +9,7 @@ const MAX_BOUNDED_LIMIT: u64 = (i64::MAX / 4) as u64;
 
 pub const AI_TOKEN_PREFIX: &[u8; 4] = b"vda_";
 pub const AI_TOKEN_LEN: usize = 52;
+pub const TTL_NEVER: u32 = u32::MAX;
 pub const ACL_DENY_ALL: u8 = 0;
 pub const ACL_ALLOW_ALL: u8 = u8::MAX;
 pub const MAX_AI_MODELS: usize = 256;
@@ -45,7 +46,7 @@ impl TokenLimit {
 #[derive(Debug, Clone)]
 pub struct AiKeySpec {
     pub key_hash: [u8; 32],
-    pub expires_at_unix: u32,
+    pub ttl_secs: u32,
     pub allowed_models: Vec<String>,
     pub tokens_5h_limit: u64,
     pub tokens_7d_limit: u64,
@@ -58,7 +59,7 @@ pub struct AiKeyEntry {
     pub key_hash: [u8; 32],
     pub tokens_5h_limit: u64,
     pub tokens_7d_limit: u64,
-    pub expires_at_unix: u32,
+    pub ttl_secs: u32,
     pub max_inflight: u32,
     pub model_scope: u8,
     _pad: [u8; 7],
@@ -71,6 +72,7 @@ pub struct AiKeyTable {
     pub entries: Box<[AiKeyEntry]>,
     acl_sets: Box<[[u64; 4]]>,
     mask: usize,
+    pub base_sec: u64,
 }
 
 const _: () = {
@@ -79,11 +81,12 @@ const _: () = {
     assert!(std::mem::offset_of!(AiKeyEntry, key_hash) == 0);
     assert!(std::mem::offset_of!(AiKeyEntry, tokens_5h_limit) == 32);
     assert!(std::mem::offset_of!(AiKeyEntry, tokens_7d_limit) == 40);
-    assert!(std::mem::offset_of!(AiKeyEntry, expires_at_unix) == 48);
+    assert!(std::mem::offset_of!(AiKeyEntry, ttl_secs) == 48);
     assert!(std::mem::offset_of!(AiKeyEntry, max_inflight) == 52);
     assert!(std::mem::offset_of!(AiKeyEntry, model_scope) == 56);
     assert!(std::mem::align_of::<AiKeyTable>() == 64);
     assert!(std::mem::size_of::<AiKeyTable>() == 64);
+    assert!(std::mem::offset_of!(AiKeyTable, base_sec) == 56);
 };
 
 #[inline(always)]
@@ -203,7 +206,7 @@ fn resolve_model_scope(
 }
 
 impl AiKeyTable {
-    pub fn build(specs: &[AiKeySpec], model_ids: &[&str]) -> Self {
+    pub fn build(specs: &[AiKeySpec], model_ids: &[&str], base_sec: u64) -> Self {
         let count = specs.len();
         if count == 0 {
             return Self {
@@ -211,6 +214,7 @@ impl AiKeyTable {
                 slots: Box::new([EMPTY_SLOT]),
                 acl_sets: Box::new([]),
                 mask: 0,
+                base_sec,
             };
         }
         let cap = (count * 2).next_power_of_two().max(8);
@@ -226,7 +230,7 @@ impl AiKeyTable {
                 key_hash: spec.key_hash,
                 tokens_5h_limit: spec.tokens_5h_limit,
                 tokens_7d_limit: spec.tokens_7d_limit,
-                expires_at_unix: spec.expires_at_unix,
+                ttl_secs: spec.ttl_secs,
                 max_inflight: spec.max_inflight,
                 model_scope,
                 _pad: [0u8; 7],
@@ -254,13 +258,14 @@ impl AiKeyTable {
             slots: slots.into_boxed_slice(),
             acl_sets: acl_sets.into_boxed_slice(),
             mask,
+            base_sec,
         }
     }
 
     pub fn authenticate_hash(
         &self,
         key_hash: &[u8; 32],
-        now_unix: u64,
+        now_sec: u64,
     ) -> Result<u32, OpenAiErrorKind> {
         if self.entries.is_empty() {
             return Err(OpenAiErrorKind::Unauthorized);
@@ -284,7 +289,9 @@ impl AiKeyTable {
             }
             let entry = &self.entries[slot as usize];
             if ct_eq_32(&entry.key_hash, key_hash) {
-                if entry.expires_at_unix != 0 && now_unix >= (entry.expires_at_unix as u64) {
+                if entry.ttl_secs != TTL_NEVER
+                    && now_sec.saturating_sub(self.base_sec) >= (entry.ttl_secs as u64)
+                {
                     return Err(OpenAiErrorKind::KeyExpired);
                 }
                 return Ok(slot);
@@ -296,12 +303,12 @@ impl AiKeyTable {
     }
 
     #[inline]
-    pub fn authenticate(&self, bearer_token: &[u8], now_unix: u64) -> Result<u32, OpenAiErrorKind> {
+    pub fn authenticate(&self, bearer_token: &[u8], now_sec: u64) -> Result<u32, OpenAiErrorKind> {
         if !is_valid_token_shape(bearer_token) {
             return Err(OpenAiErrorKind::Unauthorized);
         }
         let digest = sha256_token(bearer_token);
-        self.authenticate_hash(&digest, now_unix)
+        self.authenticate_hash(&digest, now_sec)
     }
 
     #[inline(always)]
@@ -334,12 +341,14 @@ mod tests {
         let raw_a = b"vda_00000000000000000000000000000000000000000000000a";
         let raw_b = b"vda_00000000000000000000000000000000000000000000000b";
         let raw_c = b"vda_00000000000000000000000000000000000000000000000c";
+        let raw_d = b"vda_00000000000000000000000000000000000000000000000d";
         let models = ["llama-70b", "qwen-72b"];
+        let base_sec = 1_000u64;
         let table = AiKeyTable::build(
             &[
                 AiKeySpec {
                     key_hash: sha256_token(raw_a),
-                    expires_at_unix: 0,
+                    ttl_secs: TTL_NEVER,
                     allowed_models: vec![],
                     tokens_5h_limit: 0,
                     tokens_7d_limit: 1000,
@@ -347,7 +356,7 @@ mod tests {
                 },
                 AiKeySpec {
                     key_hash: sha256_token(raw_b),
-                    expires_at_unix: 5000,
+                    ttl_secs: 4_000,
                     allowed_models: vec!["*".into()],
                     tokens_5h_limit: 100_000,
                     tokens_7d_limit: 0,
@@ -355,14 +364,23 @@ mod tests {
                 },
                 AiKeySpec {
                     key_hash: sha256_token(raw_c),
-                    expires_at_unix: 0,
+                    ttl_secs: TTL_NEVER,
                     allowed_models: vec!["qwen-72b".into()],
                     tokens_5h_limit: 50_000,
                     tokens_7d_limit: 0,
                     max_inflight: 4,
                 },
+                AiKeySpec {
+                    key_hash: sha256_token(raw_d),
+                    ttl_secs: 0,
+                    allowed_models: vec!["*".into()],
+                    tokens_5h_limit: 0,
+                    tokens_7d_limit: 0,
+                    max_inflight: 0,
+                },
             ],
             &models,
+            base_sec,
         );
 
         assert_eq!(
@@ -370,24 +388,28 @@ mod tests {
             Some(&raw_a[..])
         );
         assert_eq!(
-            table.authenticate(b"bad_short_token", 1000),
+            table.authenticate(b"bad_short_token", base_sec),
             Err(OpenAiErrorKind::Unauthorized)
         );
+        assert_eq!(
+            table.authenticate(raw_d, base_sec),
+            Err(OpenAiErrorKind::KeyExpired)
+        );
 
-        let idx_a = table.authenticate(raw_a, 1000).unwrap();
+        let idx_a = table.authenticate(raw_a, base_sec + 9_999_999_999).unwrap();
         assert!(!table.is_model_id_allowed(idx_a, 0));
         assert!(!table.is_model_id_allowed(idx_a, 1));
         assert_eq!(table.entries[idx_a as usize].tokens_5h_limit, 0);
 
-        let idx_b = table.authenticate(raw_b, 1000).unwrap();
+        let idx_b = table.authenticate(raw_b, base_sec + 3_999).unwrap();
         assert!(table.is_model_id_allowed(idx_b, 0));
         assert!(table.is_model_id_allowed(idx_b, 1));
         assert_eq!(
-            table.authenticate(raw_b, 5000),
+            table.authenticate(raw_b, base_sec + 4_000),
             Err(OpenAiErrorKind::KeyExpired)
         );
 
-        let idx_c = table.authenticate(raw_c, 1000).unwrap();
+        let idx_c = table.authenticate(raw_c, base_sec).unwrap();
         assert!(!table.is_model_id_allowed(idx_c, 0));
         assert!(table.is_model_id_allowed(idx_c, 1));
 
