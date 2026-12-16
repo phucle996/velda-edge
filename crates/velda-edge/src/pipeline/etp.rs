@@ -130,16 +130,18 @@ async fn serve_vetp_stream<S>(
         }
 
         let rt = shared_runtime.load();
-        let Some(target) = rt.etp_router.authenticate(
-            listener_hash,
-            hdr[4],
-            &flags_le,
+        let auth_frame = crate::runtime::etp_router::VetpAuthFrame {
+            version: hdr[4],
+            flags_le: &flags_le,
             conn_key,
-            &ts_le,
-            now_secs,
-            &payload,
-            &sig,
-        ) else {
+            ts_le: &ts_le,
+            payload: &payload,
+            sig: &sig,
+        };
+        let Some(target) = rt
+            .etp_router
+            .authenticate(listener_hash, &auth_frame, now_secs)
+        else {
             let _ = write_vetp_resp(&mut stream, VETP_GW_AUTH_FAIL, b"unauthorized").await;
             return;
         };

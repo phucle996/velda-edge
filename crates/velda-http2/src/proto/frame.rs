@@ -99,7 +99,6 @@ pub(crate) struct SettingPair {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum H2Frame {
     Data {
         stream_id: u32,
@@ -112,12 +111,7 @@ pub(crate) enum H2Frame {
         end_headers: bool,
         header_block: Bytes,
     },
-    Priority {
-        stream_id: u32,
-        exclusive: bool,
-        dependency: u32,
-        weight: u8,
-    },
+    Priority,
     RstStream {
         stream_id: u32,
         error_code: H2ErrorCode,
@@ -126,12 +120,7 @@ pub(crate) enum H2Frame {
         ack: bool,
         entries: Vec<SettingPair>,
     },
-    PushPromise {
-        stream_id: u32,
-        end_headers: bool,
-        promised_stream_id: u32,
-        header_block: Bytes,
-    },
+    PushPromise,
     Ping {
         ack: bool,
         opaque_data: [u8; 8],
@@ -139,7 +128,6 @@ pub(crate) enum H2Frame {
     GoAway {
         last_stream_id: u32,
         error_code: H2ErrorCode,
-        debug_data: Bytes,
     },
     WindowUpdate {
         stream_id: u32,
@@ -150,10 +138,7 @@ pub(crate) enum H2Frame {
         end_headers: bool,
         header_block: Bytes,
     },
-    Unknown {
-        header: FrameHeader,
-        payload: Bytes,
-    },
+    Unknown,
 }
 
 #[inline]
@@ -279,13 +264,7 @@ fn parse_frame_payload(header: FrameHeader, payload: &[u8]) -> Result<H2Frame, F
                     msg: "PRIORITY frame length must be 5",
                 });
             }
-            let raw_dep = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
-            Ok(H2Frame::Priority {
-                stream_id: sid,
-                exclusive: (raw_dep & 0x8000_0000) != 0,
-                dependency: raw_dep & 0x7FFF_FFFF,
-                weight: payload[4],
-            })
+            Ok(H2Frame::Priority)
         }
         frame_type::RST_STREAM => {
             if sid == 0 {
@@ -358,22 +337,14 @@ fn parse_frame_payload(header: FrameHeader, payload: &[u8]) -> Result<H2Frame, F
                 });
             }
             let unpadded = strip_padding(payload, (header.flags & flags::PADDED) != 0)?;
-            let Some((pid_bytes, block)) = unpadded.split_at_checked(4) else {
+            if unpadded.len() < 4 {
                 return Err(FrameError {
                     code: H2ErrorCode::FRAME_SIZE_ERROR,
                     stream_id: 0,
                     msg: "PUSH_PROMISE missing promised stream id",
                 });
-            };
-            let promised =
-                u32::from_be_bytes([pid_bytes[0], pid_bytes[1], pid_bytes[2], pid_bytes[3]])
-                    & 0x7FFF_FFFF;
-            Ok(H2Frame::PushPromise {
-                stream_id: sid,
-                end_headers: (header.flags & flags::END_HEADERS) != 0,
-                promised_stream_id: promised,
-                header_block: Bytes::copy_from_slice(block),
-            })
+            }
+            Ok(H2Frame::PushPromise)
         }
         frame_type::PING => {
             if sid != 0 {
@@ -405,7 +376,7 @@ fn parse_frame_payload(header: FrameHeader, payload: &[u8]) -> Result<H2Frame, F
                     msg: "GOAWAY frame on non-zero stream",
                 });
             }
-            let Some((head, debug)) = payload.split_at_checked(8) else {
+            let Some((head, _)) = payload.split_at_checked(8) else {
                 return Err(FrameError {
                     code: H2ErrorCode::FRAME_SIZE_ERROR,
                     stream_id: 0,
@@ -418,7 +389,6 @@ fn parse_frame_payload(header: FrameHeader, payload: &[u8]) -> Result<H2Frame, F
             Ok(H2Frame::GoAway {
                 last_stream_id,
                 error_code: H2ErrorCode(err_code),
-                debug_data: Bytes::copy_from_slice(debug),
             })
         }
         frame_type::WINDOW_UPDATE => {
@@ -457,10 +427,7 @@ fn parse_frame_payload(header: FrameHeader, payload: &[u8]) -> Result<H2Frame, F
                 header_block: Bytes::copy_from_slice(payload),
             })
         }
-        _ => Ok(H2Frame::Unknown {
-            header,
-            payload: Bytes::copy_from_slice(payload),
-        }),
+        _ => Ok(H2Frame::Unknown),
     }
 }
 
@@ -695,8 +662,12 @@ mod tests {
                 error_code: H2ErrorCode::CANCEL
             }
         );
-        assert!(
-            matches!(frames[8], H2Frame::GoAway { last_stream_id: 3, error_code: H2ErrorCode::NO_ERROR, ref debug_data } if &debug_data[..] == b"drain")
+        assert_eq!(
+            frames[8],
+            H2Frame::GoAway {
+                last_stream_id: 3,
+                error_code: H2ErrorCode::NO_ERROR,
+            }
         );
     }
 

@@ -406,9 +406,7 @@ fn dispatch_server_events(
                     }
                 }
             }
-            H2Event::WindowUpdated { .. }
-            | H2Event::GoAway { .. }
-            | H2Event::ResponseHeaders { .. } => {}
+            H2Event::GoAway { .. } | H2Event::ResponseHeaders { .. } => {}
         }
     }
 }

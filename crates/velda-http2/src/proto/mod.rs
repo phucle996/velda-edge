@@ -79,7 +79,6 @@ impl std::fmt::Display for H2ProtocolError {
 impl std::error::Error for H2ProtocolError {}
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub(crate) enum H2Event {
     RequestHeaders {
         stream_id: u32,
@@ -104,13 +103,9 @@ pub(crate) enum H2Event {
         stream_id: u32,
         error_code: H2ErrorCode,
     },
-    WindowUpdated {
-        stream_id: u32,
-    },
     GoAway {
         last_stream_id: u32,
         error_code: H2ErrorCode,
-        debug_data: Bytes,
     },
 }
 
@@ -765,22 +760,20 @@ impl H2Connection {
             H2Frame::GoAway {
                 last_stream_id,
                 error_code,
-                debug_data,
             } => {
                 self.peer_goaway_last_stream_id = Some(last_stream_id);
                 events.push(H2Event::GoAway {
                     last_stream_id,
                     error_code,
-                    debug_data,
                 });
             }
-            H2Frame::Priority { .. } => {
+            H2Frame::Priority => {
                 self.conn_wire_traits |= velda_core::bitfield::WIRE_FLAG_H2_PRIORITY_USED;
                 self.control_flood_guard
                     .on_control_frame()
                     .map_err(|(c, m)| self.fail_connection(c, m))?;
             }
-            H2Frame::PushPromise { .. } => {
+            H2Frame::PushPromise => {
                 return Err(self.fail_connection(
                     H2ErrorCode::PROTOCOL_ERROR,
                     "PUSH_PROMISE forbidden when ENABLE_PUSH = 0",
@@ -810,7 +803,6 @@ impl H2Connection {
                         );
                     }
                     self.flush_all_send_queues();
-                    events.push(H2Event::WindowUpdated { stream_id: 0 });
                 } else if let Some(stream) = self.active_streams.get_mut(&stream_id) {
                     if let Err(code) = stream.flow.apply_peer_window_update(increment) {
                         write_rst_stream(stream_id, code, &mut self.outbound_buf);
@@ -821,7 +813,6 @@ impl H2Connection {
                         });
                     } else {
                         self.flush_stream_data(stream_id);
-                        events.push(H2Event::WindowUpdated { stream_id });
                     }
                 } else if !self.closed_streams.contains(&stream_id)
                     && self.is_idle_stream(stream_id)
@@ -973,7 +964,7 @@ impl H2Connection {
                     });
                 }
             }
-            H2Frame::Unknown { .. } => {
+            H2Frame::Unknown => {
                 if let Err((code, msg)) = self.control_flood_guard.on_control_frame() {
                     return Err(self.fail_connection(code, msg));
                 }
@@ -1437,15 +1428,9 @@ mod tests {
         let mut server = H2Connection::new(H2Role::Server, cfg);
 
         let c_out = client.take_outbound();
-        assert!(matches!(
-            server.feed_bytes(&c_out).unwrap().as_slice(),
-            [H2Event::WindowUpdated { stream_id: 0 }]
-        ));
+        assert!(server.feed_bytes(&c_out).unwrap().is_empty());
         let s_out = server.take_outbound();
-        assert!(matches!(
-            client.feed_bytes(&s_out).unwrap().as_slice(),
-            [H2Event::WindowUpdated { stream_id: 0 }]
-        ));
+        assert!(client.feed_bytes(&s_out).unwrap().is_empty());
         let c_ack = client.take_outbound();
         let s_ack = server.take_outbound();
         let _ = server.feed_bytes(&c_ack).unwrap();

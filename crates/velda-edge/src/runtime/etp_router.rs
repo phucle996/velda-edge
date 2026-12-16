@@ -12,8 +12,6 @@ const VETP_REPLAY_WINDOW_SECS: i64 = 125;
 const DUMMY_VETP_SECRET: [u8; 32] = [0xA5; 32];
 
 pub struct EtpRouteTarget {
-    pub route_id: u16,
-    pub target_id: u16,
     pub etp_id: String,
     pub instance: Arc<EtpInstance>,
     secret: Vec<u8>,
@@ -28,15 +26,20 @@ impl Drop for EtpRouteTarget {
 impl std::fmt::Debug for EtpRouteTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EtpRouteTarget")
-            .field("route_id", &self.route_id)
-            .field("target_id", &self.target_id)
             .field("etp_id", &self.etp_id)
             .finish_non_exhaustive()
     }
 }
 
-/// Isolated L4 ETP routing table built exclusively from explicit Route -> ETP bindings.
-/// Internal container/plugin ETPs without an explicit route are never exposed here.
+pub struct VetpAuthFrame<'a> {
+    pub version: u8,
+    pub flags_le: &'a [u8; 2],
+    pub conn_key: &'a str,
+    pub ts_le: &'a [u8; 8],
+    pub payload: &'a [u8],
+    pub sig: &'a [u8; 32],
+}
+
 #[derive(Debug, Default)]
 pub struct EtpRouter {
     routes: FxHashMap<(u32, String), EtpRouteTarget>,
@@ -51,11 +54,11 @@ impl EtpRouter {
         keyring: &velda_seal::SealKeyring,
     ) -> Result<Self, EdgeError> {
         let mut table = FxHashMap::default();
-        for (idx, route) in routes.iter().enumerate() {
+        for route in routes {
             if route.etp.is_empty() {
                 continue;
             }
-            let Some(etp_idx) = etps.iter().position(|e| e.id == route.etp) else {
+            let Some(etp_cfg) = etps.iter().find(|e| e.id == route.etp) else {
                 return Err(EdgeError::InvalidConfig {
                     detail: format!(
                         "ETP route '{}' references unknown ETP '{}'",
@@ -63,7 +66,6 @@ impl EtpRouter {
                     ),
                 });
             };
-            let etp_cfg = &etps[etp_idx];
             let conn_key = etp_cfg.connection_key.trim();
             if conn_key.is_empty() || etp_cfg.connection_secret.trim().is_empty() {
                 tracing::warn!(
@@ -98,8 +100,6 @@ impl EtpRouter {
             table.insert(
                 (listener_hash, conn_key.to_string()),
                 EtpRouteTarget {
-                    route_id: idx as u16,
-                    target_id: velda_core::etp_target_id(etp_idx as u16),
                     etp_id: etp_cfg.id.trim().to_string(),
                     instance,
                     secret,
@@ -112,38 +112,35 @@ impl EtpRouter {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn authenticate(
         &self,
         listener_hash: u32,
-        version: u8,
-        flags_le: &[u8; 2],
-        conn_key: &str,
-        ts_le: &[u8; 8],
+        frame: &VetpAuthFrame<'_>,
         now_secs: i64,
-        payload: &[u8],
-        sig: &[u8; 32],
     ) -> Option<&EtpRouteTarget> {
-        let Some(target) = self.routes.get(&(listener_hash, conn_key.to_string())) else {
+        let Some(target) = self
+            .routes
+            .get(&(listener_hash, frame.conn_key.to_string()))
+        else {
             let _ = velda_seal::verify_vetp_hmac(
                 &DUMMY_VETP_SECRET,
-                version,
-                flags_le,
-                conn_key.as_bytes(),
-                ts_le,
-                payload,
-                sig,
+                frame.version,
+                frame.flags_le,
+                frame.conn_key.as_bytes(),
+                frame.ts_le,
+                frame.payload,
+                frame.sig,
             );
             return None;
         };
         if !velda_seal::verify_vetp_hmac(
             &target.secret,
-            version,
-            flags_le,
-            conn_key.as_bytes(),
-            ts_le,
-            payload,
-            sig,
+            frame.version,
+            frame.flags_le,
+            frame.conn_key.as_bytes(),
+            frame.ts_le,
+            frame.payload,
+            frame.sig,
         ) {
             return None;
         }
@@ -155,22 +152,12 @@ impl EtpRouter {
                 seen.clear();
             }
         }
-        if let Some(&prev_ts) = seen.get(sig)
+        if let Some(&prev_ts) = seen.get(frame.sig)
             && now_secs - prev_ts <= VETP_REPLAY_WINDOW_SECS
         {
             return None;
         }
-        seen.insert(*sig, now_secs);
+        seen.insert(*frame.sig, now_secs);
         Some(target)
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.routes.len()
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.routes.is_empty()
     }
 }

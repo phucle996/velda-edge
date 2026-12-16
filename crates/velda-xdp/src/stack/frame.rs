@@ -333,7 +333,7 @@ fn checksum_neon_128(data: &[u8]) -> u16 {
     finalize_checksum(sum)
 }
 
-#[allow(dead_code)]
+#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn checksum_swar_64(data: &[u8]) -> u16 {
     let len = data.len();
     let mut offset = 0;

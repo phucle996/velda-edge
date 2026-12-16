@@ -688,7 +688,6 @@ fn dispatch_client_events(
             H2Event::GoAway {
                 last_stream_id,
                 error_code,
-                ..
             } => {
                 healthy.store(false, Ordering::Release);
                 let refused: Vec<u32> = streams
@@ -711,7 +710,7 @@ fn dispatch_client_events(
                     }
                 }
             }
-            H2Event::WindowUpdated { .. } | H2Event::RequestHeaders { .. } => {}
+            H2Event::RequestHeaders { .. } => {}
         }
     }
 }
