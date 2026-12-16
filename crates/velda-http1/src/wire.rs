@@ -27,13 +27,13 @@ fn find_strict_crlf(data: &[u8]) -> Result<Option<usize>, Http1Outcome> {
     let Some(pos) = memchr::memchr2(b'\r', b'\n', data) else {
         return Ok(None);
     };
-    if data[pos] == b'\n' {
+    if data.get(pos) == Some(&b'\n') {
         return Err(cold_chunked_error("Bare LF in chunked framing"));
     }
-    if pos + 1 >= data.len() {
+    let Some(&next) = data.get(pos + 1) else {
         return Ok(None);
-    }
-    if data[pos + 1] != b'\n' {
+    };
+    if next != b'\n' {
         return Err(cold_chunked_error("Stray CR without LF in chunked framing"));
     }
     Ok(Some(pos))
@@ -42,7 +42,9 @@ fn find_strict_crlf(data: &[u8]) -> Result<Option<usize>, Http1Outcome> {
 fn consume_chunk_trailers(trailer_data: &[u8]) -> Result<Option<usize>, Http1Outcome> {
     let mut off = 0usize;
     loop {
-        let rem = &trailer_data[off..];
+        let Some(rem) = trailer_data.get(off..) else {
+            return Ok(None);
+        };
         let Some(crlf) = find_strict_crlf(rem)? else {
             if off.saturating_add(rem.len()) > 8192 {
                 return Err(cold_chunked_error(
@@ -54,8 +56,11 @@ fn consume_chunk_trailers(trailer_data: &[u8]) -> Result<Option<usize>, Http1Out
         if crlf == 0 {
             return Ok(Some(off + 2));
         }
-        let line = &rem[..crlf];
-        if line[0] == b' ' || line[0] == b'\t' || memchr::memchr(b':', line).is_none() {
+        let Some(line) = rem.get(..crlf) else {
+            return Err(cold_chunked_error("Malformed chunk trailer field"));
+        };
+        if matches!(line.first(), None | Some(b' ' | b'\t')) || memchr::memchr(b':', line).is_none()
+        {
             return Err(cold_chunked_error("Malformed chunk trailer field"));
         }
         off = off.saturating_add(crlf + 2);
@@ -93,13 +98,16 @@ const DEC_TABLE: [u8; 256] = {
 
 #[inline]
 fn parse_hex_usize(bytes: &[u8], has_ext: bool) -> Result<usize, Http1Outcome> {
-    let mut end = bytes.len();
+    let mut trimmed = bytes;
     if has_ext {
-        while end > 0 && (bytes[end - 1] == b' ' || bytes[end - 1] == b'\t') {
-            end -= 1;
+        while let Some((&b, rest)) = trimmed.split_last() {
+            if b == b' ' || b == b'\t' {
+                trimmed = rest;
+            } else {
+                break;
+            }
         }
     }
-    let trimmed = &bytes[..end];
     if trimmed.is_empty() {
         return Err(cold_chunked_error("Empty chunk size line"));
     }
@@ -151,14 +159,16 @@ pub fn parse_chunked_body(
     data: &[u8],
     max_body_size: usize,
 ) -> Result<Option<(usize, Body)>, Http1Outcome> {
-    let mut offset = 0;
+    let mut offset = 0usize;
     let mut total_body_len: usize = 0;
     let mut memoized_chunks = [(0usize, 0usize); 16];
-    let mut chunk_count = 0;
+    let mut chunk_count = 0usize;
     let mut overflowed_chunks = false;
 
     loop {
-        let remaining = &data[offset..];
+        let Some(remaining) = data.get(offset..) else {
+            return Ok(None);
+        };
         let Some(crlf_pos) = find_strict_crlf(remaining)? else {
             if remaining.len() > 4096 {
                 return Err(cold_chunked_error(
@@ -172,19 +182,24 @@ pub fn parse_chunked_body(
             }
             return Ok(None);
         };
-        let line = &remaining[..crlf_pos];
+        let Some(line) = remaining.get(..crlf_pos) else {
+            return Err(cold_chunked_error("Invalid chunk header"));
+        };
         let (size_part, has_ext) = match memchr::memchr(b';', line) {
-            Some(semi) => (&line[..semi], true),
+            Some(semi) => (line.get(..semi).unwrap_or(line), true),
             None => (line, false),
         };
         let chunk_size = parse_hex_usize(size_part, has_ext)?;
-        offset += crlf_pos + 2;
+        offset = offset.saturating_add(crlf_pos + 2);
 
         if chunk_size == 0 {
-            let Some(consumed) = consume_chunk_trailers(&data[offset..])? else {
+            let Some(trailer_rem) = data.get(offset..) else {
                 return Ok(None);
             };
-            offset += consumed;
+            let Some(consumed) = consume_chunk_trailers(trailer_rem)? else {
+                return Ok(None);
+            };
+            offset = offset.saturating_add(consumed);
             break;
         }
 
@@ -198,32 +213,39 @@ pub fn parse_chunked_body(
         let wire_chunk_len = chunk_size
             .checked_add(2)
             .ok_or(Http1Outcome::PayloadTooLarge(usize::MAX))?;
-        if data[offset..].len() < wire_chunk_len {
-            if total_body_len.saturating_add(data[offset..].len())
-                > max_body_size.saturating_add(4096)
-            {
+        let Some(after_hdr) = data.get(offset..) else {
+            return Ok(None);
+        };
+        let Some((_, after_payload)) = after_hdr.split_at_checked(chunk_size) else {
+            if total_body_len.saturating_add(after_hdr.len()) > max_body_size.saturating_add(4096) {
                 return Err(Http1Outcome::PayloadTooLarge(
-                    total_body_len.saturating_add(data[offset..].len()),
+                    total_body_len.saturating_add(after_hdr.len()),
                 ));
             }
             return Ok(None);
-        }
-
-        let crlf_start = offset + chunk_size;
-        if &data[crlf_start..crlf_start + 2] != b"\r\n" {
+        };
+        let Some((crlf, _)) = after_payload.split_at_checked(2) else {
+            if total_body_len.saturating_add(after_hdr.len()) > max_body_size.saturating_add(4096) {
+                return Err(Http1Outcome::PayloadTooLarge(
+                    total_body_len.saturating_add(after_hdr.len()),
+                ));
+            }
+            return Ok(None);
+        };
+        if crlf != b"\r\n" {
             return Err(Http1Outcome::InvalidChunkedEncoding(
                 "Missing CRLF after chunk data".into(),
             ));
         }
 
-        if chunk_count < 16 {
-            memoized_chunks[chunk_count] = (offset, chunk_size);
+        if let Some(slot) = memoized_chunks.get_mut(chunk_count) {
+            *slot = (offset, chunk_size);
             chunk_count += 1;
         } else {
             overflowed_chunks = true;
         }
 
-        offset += wire_chunk_len;
+        offset = offset.saturating_add(wire_chunk_len);
     }
 
     if total_body_len == 0 {
@@ -232,26 +254,38 @@ pub fn parse_chunked_body(
 
     let mut body_bytes = BytesMut::with_capacity(total_body_len);
     if !overflowed_chunks {
-        for &(start, len) in &memoized_chunks[..chunk_count] {
-            body_bytes.extend_from_slice(&data[start..start + len]);
+        if let Some(chunks) = memoized_chunks.get(..chunk_count) {
+            for &(start, len) in chunks {
+                if let Some(slice) = start.checked_add(len).and_then(|end| data.get(start..end)) {
+                    body_bytes.extend_from_slice(slice);
+                }
+            }
         }
     } else {
-        let mut read_offset = 0;
-        loop {
-            let remaining = &data[read_offset..];
-            let crlf_pos = find_strict_crlf(remaining)?.unwrap();
-            let line = &remaining[..crlf_pos];
+        let mut read_offset = 0usize;
+        while let Some(remaining) = data.get(read_offset..) {
+            let Some(crlf_pos) = find_strict_crlf(remaining)? else {
+                break;
+            };
+            let Some(line) = remaining.get(..crlf_pos) else {
+                break;
+            };
             let (size_part, has_ext) = match memchr::memchr(b';', line) {
-                Some(semi) => (&line[..semi], true),
+                Some(semi) => (line.get(..semi).unwrap_or(line), true),
                 None => (line, false),
             };
             let chunk_size = parse_hex_usize(size_part, has_ext)?;
-            read_offset += crlf_pos + 2;
+            read_offset = read_offset.saturating_add(crlf_pos + 2);
             if chunk_size == 0 {
                 break;
             }
-            body_bytes.extend_from_slice(&data[read_offset..read_offset + chunk_size]);
-            read_offset += chunk_size + 2;
+            if let Some(slice) = read_offset
+                .checked_add(chunk_size)
+                .and_then(|end| data.get(read_offset..end))
+            {
+                body_bytes.extend_from_slice(slice);
+            }
+            read_offset = read_offset.saturating_add(chunk_size).saturating_add(2);
         }
     }
 
@@ -331,19 +365,24 @@ pub fn parse_single_chunk(data: &[u8]) -> Result<Option<ParsedChunk<'_>>, Http1O
         }
         return Ok(None);
     };
-    let line = &data[..crlf_pos];
+    let Some(line) = data.get(..crlf_pos) else {
+        return Err(cold_chunked_error("Invalid chunk header"));
+    };
     let (size_part, has_ext) = match memchr::memchr(b';', line) {
-        Some(semi) => (&line[..semi], true),
+        Some(semi) => (line.get(..semi).unwrap_or(line), true),
         None => (line, false),
     };
     let chunk_size = parse_hex_usize(size_part, has_ext)?;
     let header_len = crlf_pos + 2;
+    let Some(after_hdr) = data.get(header_len..) else {
+        return Ok(None);
+    };
 
     if chunk_size == 0 {
-        let Some(consumed) = consume_chunk_trailers(&data[header_len..])? else {
+        let Some(consumed) = consume_chunk_trailers(after_hdr)? else {
             return Ok(None);
         };
-        return Ok(Some((header_len + consumed, &[], true)));
+        return Ok(Some((header_len.saturating_add(consumed), &[], true)));
     }
 
     let data_end = header_len
@@ -352,17 +391,19 @@ pub fn parse_single_chunk(data: &[u8]) -> Result<Option<ParsedChunk<'_>>, Http1O
     let needed = data_end
         .checked_add(2)
         .ok_or_else(|| cold_chunked_error("Chunk size integer overflow"))?;
-    if data.len() < needed {
+    let Some((payload, rest)) = after_hdr.split_at_checked(chunk_size) else {
         return Ok(None);
-    }
-
-    if &data[data_end..needed] != b"\r\n" {
+    };
+    let Some((crlf, _)) = rest.split_at_checked(2) else {
+        return Ok(None);
+    };
+    if crlf != b"\r\n" {
         return Err(Http1Outcome::InvalidChunkedEncoding(
             "Missing CRLF after chunk data".into(),
         ));
     }
 
-    Ok(Some((needed, &data[header_len..data_end], false)))
+    Ok(Some((needed, payload, false)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,16 +457,21 @@ impl ProgressiveChunkDecoder {
                         }
                         return Ok(None);
                     };
-                    let line = &buf[..crlf_pos];
+                    let Some(line) = buf.get(..crlf_pos) else {
+                        return Err(cold_chunked_error("Invalid chunk header"));
+                    };
                     let (size_part, has_ext) = match memchr::memchr(b';', line) {
-                        Some(semi) => (&line[..semi], true),
+                        Some(semi) => (line.get(..semi).unwrap_or(line), true),
                         None => (line, false),
                     };
                     let chunk_size = parse_hex_usize(size_part, has_ext)?;
                     let header_len = crlf_pos + 2;
 
                     if chunk_size == 0 {
-                        let Some(consumed) = consume_chunk_trailers(&buf[header_len..])? else {
+                        let Some(trailer_rem) = buf.get(header_len..) else {
+                            return Ok(None);
+                        };
+                        let Some(consumed) = consume_chunk_trailers(trailer_rem)? else {
                             return Ok(None);
                         };
                         buf.advance(header_len + consumed);
@@ -444,7 +490,7 @@ impl ProgressiveChunkDecoder {
                     }
                     let available = buf.len().min(*remaining);
                     let payload = if available <= 4096 && buf.capacity() >= 16384 {
-                        let b = bytes::Bytes::copy_from_slice(&buf[..available]);
+                        let b = bytes::Bytes::copy_from_slice(buf.get(..available).unwrap_or(&[]));
                         buf.advance(available);
                         b
                     } else {
@@ -457,10 +503,10 @@ impl ProgressiveChunkDecoder {
                     return Ok(Some(payload));
                 }
                 ProgressiveChunkState::TrailingCrlf => {
-                    if buf.len() < 2 {
+                    let Some(crlf) = buf.get(..2) else {
                         return Ok(None);
-                    }
-                    if &buf[..2] != b"\r\n" {
+                    };
+                    if crlf != b"\r\n" {
                         return Err(Http1Outcome::InvalidChunkedEncoding(
                             "Missing CRLF after chunk data".into(),
                         ));

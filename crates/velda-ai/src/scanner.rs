@@ -217,19 +217,19 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
             return Err(OpenAiErrorKind::InvalidJson);
         }
         let (ks, ke) = scan_json_string(body, i).ok_or(OpenAiErrorKind::InvalidJson)?;
-        let key = &body[ks..ke];
+        let key = body.get(ks..ke).ok_or(OpenAiErrorKind::InvalidJson)?;
         if memchr::memchr(b'\\', key).is_some() {
             return Err(OpenAiErrorKind::InvalidJson);
         }
 
         i = skip_ws(body, ke + 1);
-        if i >= body.len() || body[i] != b':' {
+        if body.get(i) != Some(&b':') {
             return Err(OpenAiErrorKind::InvalidJson);
         }
         i = skip_ws(body, i + 1);
-        if i >= body.len() {
+        let Some(&val_byte) = body.get(i) else {
             return Err(OpenAiErrorKind::InvalidJson);
-        }
+        };
 
         let val_start = i;
         match key {
@@ -238,12 +238,13 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                     return Err(OpenAiErrorKind::InvalidJson);
                 }
                 saw_model = true;
-                if body[i] == b'"' {
+                if val_byte == b'"' {
                     let (vs, ve) = scan_json_string(body, i).ok_or(OpenAiErrorKind::InvalidJson)?;
-                    if memchr::memchr(b'\\', &body[vs..ve]).is_some() {
+                    let val = body.get(vs..ve).ok_or(OpenAiErrorKind::InvalidJson)?;
+                    if memchr::memchr(b'\\', val).is_some() {
                         return Err(OpenAiErrorKind::InvalidJson);
                     }
-                    model = &body[vs..ve];
+                    model = val;
                     i = ve + 1;
                 } else {
                     i = skip_json_value(body, i).ok_or(OpenAiErrorKind::InvalidJson)?;
@@ -254,10 +255,11 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                     return Err(OpenAiErrorKind::InvalidJson);
                 }
                 saw_stream = true;
-                if body[i..].starts_with(b"true") {
+                let tail = body.get(i..).unwrap_or(&[]);
+                if tail.starts_with(b"true") {
                     stream = Some(true);
                     i += 4;
-                } else if body[i..].starts_with(b"false") {
+                } else if tail.starts_with(b"false") {
                     stream = Some(false);
                     i += 5;
                 } else {
@@ -265,7 +267,7 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                     i = skip_json_value(body, i).ok_or(OpenAiErrorKind::InvalidJson)?;
                 }
             }
-            b"stream_options" if body[i] == b'{' => {
+            b"stream_options" if val_byte == b'{' => {
                 if saw_stream_options {
                     return Err(OpenAiErrorKind::InvalidJson);
                 }
@@ -273,22 +275,22 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                 stream_options_open_brace = Some(i);
                 let mut saw_include_usage = false;
                 let mut j = skip_ws(body, i + 1);
-                if j < body.len() && body[j] == b'}' {
+                if body.get(j) == Some(&b'}') {
                     i = j + 1;
                 } else {
                     loop {
-                        if j >= body.len() || body[j] != b'"' {
+                        if body.get(j) != Some(&b'"') {
                             return Err(OpenAiErrorKind::InvalidJson);
                         }
                         let (sks, ske) =
                             scan_json_string(body, j).ok_or(OpenAiErrorKind::InvalidJson)?;
-                        let skey = &body[sks..ske];
+                        let skey = body.get(sks..ske).ok_or(OpenAiErrorKind::InvalidJson)?;
                         if memchr::memchr(b'\\', skey).is_some() {
                             return Err(OpenAiErrorKind::InvalidJson);
                         }
                         stream_options_has_entries = true;
                         j = skip_ws(body, ske + 1);
-                        if j >= body.len() || body[j] != b':' {
+                        if body.get(j) != Some(&b':') {
                             return Err(OpenAiErrorKind::InvalidJson);
                         }
                         j = skip_ws(body, j + 1);
@@ -300,11 +302,12 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                                 return Err(OpenAiErrorKind::InvalidJson);
                             }
                             saw_include_usage = true;
-                            if body[j..].starts_with(b"true") {
+                            let sub_tail = body.get(j..).unwrap_or(&[]);
+                            if sub_tail.starts_with(b"true") {
                                 has_include_usage = true;
                                 include_usage_false_span = None;
                                 j += 4;
-                            } else if body[j..].starts_with(b"false") {
+                            } else if sub_tail.starts_with(b"false") {
                                 has_include_usage = false;
                                 include_usage_false_span = Some((j, j + 5));
                                 j += 5;
@@ -315,27 +318,26 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                             j = skip_json_value(body, j).ok_or(OpenAiErrorKind::InvalidJson)?;
                         }
                         j = skip_ws(body, j);
-                        if j >= body.len() {
-                            return Err(OpenAiErrorKind::InvalidJson);
+                        match body.get(j) {
+                            Some(&b',') => {
+                                j = skip_ws(body, j + 1);
+                                continue;
+                            }
+                            Some(&b'}') => {
+                                i = j + 1;
+                                break;
+                            }
+                            _ => return Err(OpenAiErrorKind::InvalidJson),
                         }
-                        if body[j] == b',' {
-                            j = skip_ws(body, j + 1);
-                            continue;
-                        }
-                        if body[j] == b'}' {
-                            i = j + 1;
-                            break;
-                        }
-                        return Err(OpenAiErrorKind::InvalidJson);
                     }
                 }
             }
             b"messages" | b"input" | b"prompt" => {
                 let end = skip_json_value(body, i).ok_or(OpenAiErrorKind::InvalidJson)?;
                 if prefix_slice.is_empty() {
-                    let (p_start, p_end) = if body[val_start] == b'[' {
+                    let (p_start, p_end) = if val_byte == b'[' {
                         let elem_start = skip_ws(body, val_start + 1);
-                        if elem_start < end && body[elem_start] != b']' {
+                        if elem_start < end && body.get(elem_start) != Some(&b']') {
                             let elem_end = skip_json_value(body, elem_start).unwrap_or(end);
                             (elem_start, elem_end.min(elem_start + PREFIX_HASH_LIMIT))
                         } else {
@@ -344,7 +346,7 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                     } else {
                         (val_start, end.min(val_start + 256))
                     };
-                    prefix_slice = &body[p_start..p_end];
+                    prefix_slice = body.get(p_start..p_end).unwrap_or(&[]);
                 }
                 i = end;
             }

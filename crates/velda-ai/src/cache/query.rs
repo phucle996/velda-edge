@@ -15,7 +15,7 @@ pub fn extract_cache_query<'a>(
     body: &'a [u8],
 ) -> Option<ExtractedCacheQuery<'a>> {
     let mut i = skip_ws(body, 0);
-    if i >= body.len() || body[i] != b'{' {
+    if body.get(i) != Some(&b'{') {
         return None;
     }
     i = skip_ws(body, i + 1);
@@ -24,34 +24,36 @@ pub fn extract_cache_query<'a>(
     let mut messages_span: Option<(usize, usize)> = None;
     let mut prompt_span: Option<(usize, usize)> = None;
 
-    while i < body.len() && body[i] != b'}' {
-        if body[i] != b'"' {
+    while let Some(&cur_b) = body.get(i) {
+        if cur_b == b'}' {
+            break;
+        }
+        if cur_b != b'"' {
             return None;
         }
         let (k_start, k_end) = scan_json_string(body, i)?;
-        let key = &body[k_start..k_end];
+        let key = body.get(k_start..k_end)?;
         if memchr(b'\\', key).is_some() {
             return None;
         }
         i = skip_ws(body, k_end + 1);
-        if i >= body.len() || body[i] != b':' {
+        if body.get(i) != Some(&b':') {
             return None;
         }
         i = skip_ws(body, i + 1);
-        if i >= body.len() {
-            return None;
-        }
+        let &vb = body.get(i)?;
 
         match key {
             b"tools" | b"tool_choice" | b"functions" | b"function_call" => {
-                if !body[i..].starts_with(b"null") {
+                if !body.get(i..)?.starts_with(b"null") {
                     return None;
                 }
                 i = skip_json_value(body, i)?;
             }
             b"temperature" => {
                 let end = skip_json_value(body, i)?;
-                if let Ok(s) = std::str::from_utf8(&body[i..end])
+                if let Some(raw) = body.get(i..end)
+                    && let Ok(s) = std::str::from_utf8(raw)
                     && let Ok(v) = s.trim().parse::<f32>()
                     && v.is_finite()
                 {
@@ -60,7 +62,7 @@ pub fn extract_cache_query<'a>(
                 i = end;
             }
             b"messages" => {
-                if body[i] != b'[' {
+                if vb != b'[' {
                     return None;
                 }
                 let end = skip_json_value(body, i)?;
@@ -68,7 +70,7 @@ pub fn extract_cache_query<'a>(
                 i = end;
             }
             b"prompt" => {
-                if body[i] == b'"' {
+                if vb == b'"' {
                     let (s, e) = scan_json_string(body, i)?;
                     prompt_span = Some((s, e));
                     i = e + 1;
@@ -81,9 +83,12 @@ pub fn extract_cache_query<'a>(
             }
         }
         i = skip_ws(body, i);
-        if i < body.len() && body[i] == b',' {
+        if body.get(i) == Some(&b',') {
             i = skip_ws(body, i + 1);
         }
+    }
+    if body.get(i) != Some(&b'}') {
+        return None;
     }
 
     let mut ctx_hasher = Hash128::new();
@@ -92,35 +97,35 @@ pub fn extract_cache_query<'a>(
     if let Some((ms, me)) = messages_span {
         let mut prev: Option<(&[u8], &[u8])> = None;
         let mut p = skip_ws(body, ms + 1);
-        while p < me && body[p] != b']' {
-            if body[p] != b'{' {
+        while p < me && body.get(p) != Some(&b']') {
+            if body.get(p) != Some(&b'{') {
                 return None;
             }
             let obj_end = skip_json_value(body, p)?;
             let mut role: Option<&[u8]> = None;
             let mut content: Option<&[u8]> = None;
             let mut q = skip_ws(body, p + 1);
-            while q < obj_end && body[q] != b'}' {
-                if body[q] != b'"' {
+            while q < obj_end && body.get(q) != Some(&b'}') {
+                if body.get(q) != Some(&b'"') {
                     return None;
                 }
                 let (ks, ke) = scan_json_string(body, q)?;
-                let fk = &body[ks..ke];
+                let fk = body.get(ks..ke)?;
                 if memchr(b'\\', fk).is_some() {
                     return None;
                 }
                 q = skip_ws(body, ke + 1);
-                if q >= obj_end || body[q] != b':' {
+                if q >= obj_end || body.get(q) != Some(&b':') {
                     return None;
                 }
                 q = skip_ws(body, q + 1);
-                if fk == b"role" && q < obj_end && body[q] == b'"' {
+                if fk == b"role" && q < obj_end && body.get(q) == Some(&b'"') {
                     let (vs, ve) = scan_json_string(body, q)?;
-                    role = Some(&body[vs..ve]);
+                    role = Some(body.get(vs..ve)?);
                     q = ve + 1;
-                } else if fk == b"content" && q < obj_end && body[q] == b'"' {
+                } else if fk == b"content" && q < obj_end && body.get(q) == Some(&b'"') {
                     let (vs, ve) = scan_json_string(body, q)?;
-                    content = Some(&body[vs..ve]);
+                    content = Some(body.get(vs..ve)?);
                     q = ve + 1;
                 } else if fk == b"content" {
                     return None;
@@ -128,7 +133,7 @@ pub fn extract_cache_query<'a>(
                     q = skip_json_value(body, q)?;
                 }
                 q = skip_ws(body, q);
-                if q < obj_end && body[q] == b',' {
+                if q < obj_end && body.get(q) == Some(&b',') {
                     q = skip_ws(body, q + 1);
                 }
             }
@@ -141,7 +146,7 @@ pub fn extract_cache_query<'a>(
             }
             prev = Some(cur);
             p = skip_ws(body, obj_end);
-            if p < me && body[p] == b',' {
+            if p < me && body.get(p) == Some(&b',') {
                 p = skip_ws(body, p + 1);
             }
         }
@@ -151,7 +156,7 @@ pub fn extract_cache_query<'a>(
         }
         query_raw = last_content;
     } else if let Some((ps, pe)) = prompt_span {
-        query_raw = &body[ps..pe];
+        query_raw = body.get(ps..pe)?;
     } else {
         return None;
     }

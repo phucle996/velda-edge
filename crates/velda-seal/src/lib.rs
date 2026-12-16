@@ -186,7 +186,9 @@ pub fn sign_vetp_hmac(
     ctx.update(payload);
     let tag = ctx.sign();
     let mut out = [0u8; 32];
-    out.copy_from_slice(tag.as_ref());
+    for (d, &s) in out.iter_mut().zip(tag.as_ref()) {
+        *d = s;
+    }
     out
 }
 

@@ -99,14 +99,14 @@ impl PreRoutePlugin for ResourceLimitPlugin {
             total_header_bytes += name_len + val_len + 4;
             max_single_header_seen = max_single_header_seen.max(name_len).max(val_len);
 
-            if let Some(slot) = name_totals[..name_count]
-                .iter_mut()
-                .find(|(n, _)| *n == name_str)
+            if let Some(slot) = name_totals
+                .get_mut(..name_count)
+                .and_then(|s| s.iter_mut().find(|(n, _)| *n == name_str))
             {
                 slot.1 += val_len + 2;
                 max_single_header_seen = max_single_header_seen.max(slot.1);
-            } else if name_count < name_totals.len() {
-                name_totals[name_count] = (name_str, val_len);
+            } else if let Some(slot) = name_totals.get_mut(name_count) {
+                *slot = (name_str, val_len);
                 name_count += 1;
             }
         }
