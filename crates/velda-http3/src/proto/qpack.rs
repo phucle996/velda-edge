@@ -211,6 +211,8 @@ pub struct DecodedHeaders {
     pub uri: Option<Uri>,
     pub status: Option<StatusCode>,
     pub headers: HeaderWorkspace,
+    pub declared_content_length: Option<u64>,
+    pub has_scheme: bool,
     pub pseudo_order: u8,
 }
 
@@ -222,6 +224,8 @@ impl Default for DecodedHeaders {
             uri: None,
             status: None,
             headers: HeaderWorkspace::empty(DEFAULT_HEADER_CAPACITY),
+            declared_content_length: None,
+            has_scheme: false,
             pseudo_order: 0,
         }
     }
@@ -367,14 +371,22 @@ fn find_static_name(name: &str) -> Option<u64> {
 }
 
 pub fn decode_qpack(slice: &[u8]) -> Result<DecodedHeaders, Http3Outcome> {
-    decode_qpack_internal(slice, None)
+    decode_qpack_internal(slice, None, 64 * 1024)
 }
 
 pub fn decode_qpack_ingress(
     slice: &[u8],
     enrich: H3IngressEnrich,
 ) -> Result<DecodedHeaders, Http3Outcome> {
-    decode_qpack_internal(slice, Some(enrich))
+    decode_qpack_internal(slice, Some(enrich), 64 * 1024)
+}
+
+pub fn decode_qpack_ingress_with_limit(
+    slice: &[u8],
+    enrich: H3IngressEnrich,
+    max_header_size: usize,
+) -> Result<DecodedHeaders, Http3Outcome> {
+    decode_qpack_internal(slice, Some(enrich), max_header_size)
 }
 
 #[inline]
@@ -385,16 +397,39 @@ fn bytes_to_header_value(raw: Cow<'_, [u8]>) -> Option<HeaderValue> {
     }
 }
 
+struct QpackDecodeState {
+    is_ingress: bool,
+    has_forwarding: bool,
+    max_header_size: usize,
+    decoded_bytes: usize,
+    saw_regular_header: bool,
+    pseudo_mask: u8,
+    pseudo_seq: [u8; 4],
+    pseudo_seq_len: usize,
+    h3_mask: u32,
+    rem_slots: usize,
+    decoded: DecodedHeaders,
+    raw_path: Option<String>,
+    raw_authority: Option<String>,
+    raw_scheme: Option<String>,
+}
+
 fn decode_qpack_internal(
     mut slice: &[u8],
     enrich: Option<H3IngressEnrich>,
+    max_header_size: usize,
 ) -> Result<DecodedHeaders, Http3Outcome> {
     if slice.len() < 2 {
         return Err(Http3Outcome::H3("QPACK block too short for prefix".into()));
     }
 
-    let (_req_insert_count, ric_consumed) = decode_prefixed_int(slice, 8)
+    let (req_insert_count, ric_consumed) = decode_prefixed_int(slice, 8)
         .ok_or_else(|| Http3Outcome::H3("Invalid Required Insert Count".into()))?;
+    if req_insert_count != 0 {
+        return Err(Http3Outcome::H3(
+            "Dynamic QPACK Required Insert Count must be 0".into(),
+        ));
+    }
     slice = &slice[ric_consumed..];
 
     if slice.is_empty() {
@@ -404,19 +439,33 @@ fn decode_qpack_internal(
         .ok_or_else(|| Http3Outcome::H3("Invalid Delta Base".into()))?;
     slice = &slice[db_consumed..];
 
-    let mut decoded = DecodedHeaders::default();
     let is_ingress = enrich.is_some();
     let forwarding = enrich.as_ref().and_then(|e| e.forwarding);
     let has_forwarding = forwarding.is_some();
-    let mut rem_slots = MAX_WIRE_HEADERS;
+
+    let mut st = QpackDecodeState {
+        is_ingress,
+        has_forwarding,
+        max_header_size,
+        decoded_bytes: 0,
+        saw_regular_header: false,
+        pseudo_mask: 0,
+        pseudo_seq: [0u8; 4],
+        pseudo_seq_len: 0,
+        h3_mask: crate::headers::H3_BIT_INDEXED,
+        rem_slots: MAX_WIRE_HEADERS,
+        decoded: DecodedHeaders::default(),
+        raw_path: None,
+        raw_authority: None,
+        raw_scheme: None,
+    };
 
     let mut peer_ip_buf = [0u8; 48];
     let mut peer_ip_len = 0usize;
-    let mut h3_mask: u32 = crate::headers::H3_BIT_INDEXED;
 
     if let Some(meta) = enrich {
-        h3_mask |= crate::headers::H3_BIT_X_REQUEST_ID;
-        decoded
+        st.h3_mask |= crate::headers::H3_BIT_X_REQUEST_ID;
+        st.decoded
             .headers
             .push_prehashed_bypass(KEY_X_REQUEST_ID, X_REQUEST_ID, meta.request_id);
         if let Some(fwd) = meta.forwarding {
@@ -426,34 +475,28 @@ fn decode_qpack_internal(
             peer_ip_len = len;
 
             if let Ok(ip_val) = HeaderValue::from_bytes(&peer_ip_buf[..len]) {
-                decoded
+                st.decoded
                     .headers
                     .push_prehashed(KEY_X_REAL_IP, X_REAL_IP, ip_val.clone());
-                decoded
+                st.decoded
                     .headers
                     .push_prehashed(KEY_X_FORWARDED_FOR, X_FORWARDED_FOR, ip_val);
             }
-            decoded.headers.push_prehashed(
+            st.decoded.headers.push_prehashed(
                 KEY_X_FORWARDED_PROTO,
                 X_FORWARDED_PROTO,
                 HeaderValue::from_static("https"),
             );
-            decoded.headers.push_prehashed(
+            st.decoded.headers.push_prehashed(
                 KEY_X_FORWARDED_PORT,
                 X_FORWARDED_PORT,
                 HeaderValue::from(u16::from_be(fwd.local_port_be)),
             );
-            rem_slots -= 7;
+            st.rem_slots -= 7;
         } else {
-            rem_slots -= 1;
+            st.rem_slots -= 1;
         }
     }
-
-    let mut raw_path: Option<String> = None;
-    let mut raw_authority: Option<String> = None;
-    let mut raw_scheme: Option<String> = None;
-    let mut pseudo_seq = [0u8; 4];
-    let mut pseudo_seq_len = 0usize;
 
     while !slice.is_empty() {
         let first = slice[0];
@@ -471,20 +514,11 @@ fn decode_qpack_internal(
             })?;
 
             apply_header_bytes(
+                &mut st,
                 name.as_bytes(),
                 Cow::Borrowed(val.as_bytes()),
                 Some(idx_usize),
                 true,
-                is_ingress,
-                has_forwarding,
-                &mut pseudo_seq,
-                &mut pseudo_seq_len,
-                &mut h3_mask,
-                &mut rem_slots,
-                &mut decoded,
-                &mut raw_path,
-                &mut raw_authority,
-                &mut raw_scheme,
             )?;
         } else if (first & 0xc0) == 0x40 {
             let is_static = (first & 0x10) != 0;
@@ -512,22 +546,7 @@ fn decode_qpack_internal(
                 .ok_or_else(|| Http3Outcome::H3("Invalid string literal value".into()))?;
             slice = &slice[consumed_val..];
 
-            apply_header_bytes(
-                name.as_bytes(),
-                val,
-                Some(idx_usize),
-                false,
-                is_ingress,
-                has_forwarding,
-                &mut pseudo_seq,
-                &mut pseudo_seq_len,
-                &mut h3_mask,
-                &mut rem_slots,
-                &mut decoded,
-                &mut raw_path,
-                &mut raw_authority,
-                &mut raw_scheme,
-            )?;
+            apply_header_bytes(&mut st, name.as_bytes(), val, Some(idx_usize), false)?;
         } else if (first & 0xe0) == 0x20 {
             let (name, consumed_name) = decode_string_literal_bytes(slice, 3)
                 .ok_or_else(|| Http3Outcome::H3("Invalid literal field name".into()))?;
@@ -537,22 +556,7 @@ fn decode_qpack_internal(
                 .ok_or_else(|| Http3Outcome::H3("Invalid literal field value".into()))?;
             slice = &slice[consumed_val..];
 
-            apply_header_bytes(
-                &name,
-                val,
-                None,
-                false,
-                is_ingress,
-                has_forwarding,
-                &mut pseudo_seq,
-                &mut pseudo_seq_len,
-                &mut h3_mask,
-                &mut rem_slots,
-                &mut decoded,
-                &mut raw_path,
-                &mut raw_authority,
-                &mut raw_scheme,
-            )?;
+            apply_header_bytes(&mut st, &name, val, None, false)?;
         } else {
             return Err(Http3Outcome::H3(format!(
                 "Unsupported QPACK field representation: {first:#x}"
@@ -560,22 +564,27 @@ fn decode_qpack_internal(
         }
     }
 
+    let mut decoded = st.decoded;
+    let h3_mask = st.h3_mask;
     decoded.pseudo_order = velda_core::bitfield::encode_pseudo_order(
-        &pseudo_seq[..pseudo_seq_len.min(pseudo_seq.len())],
+        &st.pseudo_seq[..st.pseudo_seq_len.min(st.pseudo_seq.len())],
     );
+    decoded.has_scheme = st.raw_scheme.is_some();
 
-    if let Some(path) = raw_path {
-        let uri_str = if let (Some(scheme), Some(auth)) = (raw_scheme, raw_authority) {
+    if let Some(path) = st.raw_path {
+        let uri_str = if let (Some(scheme), Some(auth)) = (st.raw_scheme, st.raw_authority) {
             Cow::Owned(format!("{scheme}://{auth}{path}"))
         } else {
             Cow::Borrowed(path.as_str())
         };
-        if let Ok(u) = uri_str.parse::<Uri>() {
-            decoded.uri = Some(u);
-        }
-    } else if let Some(auth) = raw_authority
-        && let Ok(u) = auth.parse::<Uri>()
-    {
+        let u = uri_str
+            .parse::<Uri>()
+            .map_err(|_| Http3Outcome::H3("Invalid :path or authority URI".into()))?;
+        decoded.uri = Some(u);
+    } else if let Some(auth) = st.raw_authority {
+        let u = auth
+            .parse::<Uri>()
+            .map_err(|_| Http3Outcome::H3("Invalid :authority URI".into()))?;
         decoded.uri = Some(u);
     }
 
@@ -636,7 +645,7 @@ fn decode_qpack_internal(
 
         if let Some(h) = host_str {
             let h_bytes = h.as_bytes();
-            if rem.len() >= 8 + h_bytes.len() {
+            if !h_bytes.iter().any(|&b| b == b'"' || b == b'\\') && rem.len() >= 8 + h_bytes.len() {
                 push(&mut rem, b";host=\"");
                 push(&mut rem, h_bytes);
                 push(&mut rem, b"\"");
@@ -657,33 +666,43 @@ fn decode_qpack_internal(
     Ok(decoded)
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline]
 fn apply_header_bytes(
+    st: &mut QpackDecodeState,
     name: &[u8],
     val: Cow<'_, [u8]>,
     static_idx: Option<usize>,
     is_static_val: bool,
-    is_ingress: bool,
-    has_forwarding: bool,
-    pseudo_seq: &mut [u8; 4],
-    pseudo_seq_len: &mut usize,
-    h3_mask: &mut u32,
-    rem_slots: &mut usize,
-    decoded: &mut DecodedHeaders,
-    raw_path: &mut Option<String>,
-    raw_authority: &mut Option<String>,
-    raw_scheme: &mut Option<String>,
 ) -> Result<(), Http3Outcome> {
+    st.decoded_bytes = st
+        .decoded_bytes
+        .saturating_add(name.len())
+        .saturating_add(val.len())
+        .saturating_add(32);
+    if st.decoded_bytes > st.max_header_size {
+        return Err(Http3Outcome::H3(
+            "Header field section exceeds MAX_FIELD_SECTION_SIZE".into(),
+        ));
+    }
+
     if name.starts_with(b":") {
+        if st.saw_regular_header {
+            return Err(Http3Outcome::H3(
+                "Pseudo-header received after regular header".into(),
+            ));
+        }
         match name {
             b":method" => {
-                if *pseudo_seq_len < 4 {
-                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_METHOD;
-                    *pseudo_seq_len += 1;
+                if (st.pseudo_mask & 0x01) != 0 {
+                    return Err(Http3Outcome::H3("Duplicate :method pseudo-header".into()));
+                }
+                st.pseudo_mask |= 0x01;
+                if st.pseudo_seq_len < 4 {
+                    st.pseudo_seq[st.pseudo_seq_len] = velda_core::bitfield::PSEUDO_METHOD;
+                    st.pseudo_seq_len += 1;
                 }
                 if let Some(m) = velda_core::HttpMethod::from_bytes_strict(&val) {
-                    decoded.method = Some(m);
+                    st.decoded.method = Some(m);
                 } else {
                     return Err(Http3Outcome::H3(
                         "Invalid or unsupported :method pseudo-header".into(),
@@ -691,67 +710,93 @@ fn apply_header_bytes(
                 }
             }
             b":path" => {
-                if *pseudo_seq_len < 4 {
-                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_PATH;
-                    *pseudo_seq_len += 1;
+                if (st.pseudo_mask & 0x02) != 0 {
+                    return Err(Http3Outcome::H3("Duplicate :path pseudo-header".into()));
                 }
-                if let Ok(s) = std::str::from_utf8(&val) {
-                    *raw_path = Some(s.to_owned());
+                st.pseudo_mask |= 0x02;
+                if st.pseudo_seq_len < 4 {
+                    st.pseudo_seq[st.pseudo_seq_len] = velda_core::bitfield::PSEUDO_PATH;
+                    st.pseudo_seq_len += 1;
                 }
+                let s = std::str::from_utf8(&val)
+                    .map_err(|_| Http3Outcome::H3("Non-UTF8 :path pseudo-header".into()))?;
+                if s.is_empty() {
+                    return Err(Http3Outcome::H3("Empty :path pseudo-header".into()));
+                }
+                st.raw_path = Some(s.to_owned());
             }
             b":scheme" => {
-                if *pseudo_seq_len < 4 {
-                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_SCHEME;
-                    *pseudo_seq_len += 1;
+                if (st.pseudo_mask & 0x04) != 0 {
+                    return Err(Http3Outcome::H3("Duplicate :scheme pseudo-header".into()));
                 }
-                if let Ok(s) = std::str::from_utf8(&val) {
-                    *raw_scheme = Some(s.to_owned());
+                st.pseudo_mask |= 0x04;
+                if st.pseudo_seq_len < 4 {
+                    st.pseudo_seq[st.pseudo_seq_len] = velda_core::bitfield::PSEUDO_SCHEME;
+                    st.pseudo_seq_len += 1;
                 }
+                let s = std::str::from_utf8(&val)
+                    .map_err(|_| Http3Outcome::H3("Non-UTF8 :scheme pseudo-header".into()))?;
+                if s.is_empty() {
+                    return Err(Http3Outcome::H3("Empty :scheme pseudo-header".into()));
+                }
+                st.raw_scheme = Some(s.to_owned());
             }
             b":authority" => {
-                if *pseudo_seq_len < 4 {
-                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_AUTHORITY;
-                    *pseudo_seq_len += 1;
+                if (st.pseudo_mask & 0x08) != 0 {
+                    return Err(Http3Outcome::H3(
+                        "Duplicate :authority pseudo-header".into(),
+                    ));
                 }
-                if let Ok(s) = std::str::from_utf8(&val) {
-                    *raw_authority = Some(s.to_owned());
+                st.pseudo_mask |= 0x08;
+                if st.pseudo_seq_len < 4 {
+                    st.pseudo_seq[st.pseudo_seq_len] = velda_core::bitfield::PSEUDO_AUTHORITY;
+                    st.pseudo_seq_len += 1;
                 }
-                if let Some(hval) = bytes_to_header_value(val)
-                    && (*h3_mask & crate::headers::H3_BIT_HOST) == 0
-                {
-                    let Some(next) = rem_slots.checked_sub(1) else {
+                let s = std::str::from_utf8(&val)
+                    .map_err(|_| Http3Outcome::H3("Non-UTF8 :authority pseudo-header".into()))?;
+                st.raw_authority = Some(s.to_owned());
+                let hval = bytes_to_header_value(val)
+                    .ok_or_else(|| Http3Outcome::H3("Invalid :authority bytes".into()))?;
+                if (st.h3_mask & crate::headers::H3_BIT_HOST) == 0 {
+                    let Some(next) = st.rem_slots.checked_sub(1) else {
                         return Err(Http3Outcome::H3(
                             "Header count exceeds MAX_WIRE_HEADERS".into(),
                         ));
                     };
-                    *rem_slots = next;
-                    *h3_mask |= crate::headers::H3_BIT_HOST;
-                    decoded
+                    st.rem_slots = next;
+                    st.h3_mask |= crate::headers::H3_BIT_HOST;
+                    st.decoded
                         .headers
                         .push_prehashed(KEY_HOST, http::header::HOST, hval);
                 }
             }
             b":status" => {
-                if let Ok(s) = std::str::from_utf8(&val)
-                    && let Some(sc) = s
-                        .parse::<u16>()
-                        .ok()
-                        .and_then(|c| StatusCode::from_u16(c).ok())
-                {
-                    decoded.status = Some(sc);
+                if (st.pseudo_mask & 0x10) != 0 {
+                    return Err(Http3Outcome::H3("Duplicate :status pseudo-header".into()));
                 }
+                st.pseudo_mask |= 0x10;
+                let s = std::str::from_utf8(&val)
+                    .map_err(|_| Http3Outcome::H3("Non-UTF8 :status pseudo-header".into()))?;
+                let sc = s
+                    .parse::<u16>()
+                    .ok()
+                    .and_then(|c| StatusCode::from_u16(c).ok())
+                    .ok_or_else(|| Http3Outcome::H3("Invalid :status code".into()))?;
+                st.decoded.status = Some(sc);
             }
-            _ => {}
+            _ => {
+                return Err(Http3Outcome::H3("Unknown HTTP/3 pseudo-header".into()));
+            }
         }
         return Ok(());
     }
 
-    let Some(next) = rem_slots.checked_sub(1) else {
+    st.saw_regular_header = true;
+    if name.is_empty() || name.iter().any(|b| b.is_ascii_uppercase()) {
         return Err(Http3Outcome::H3(
-            "Header count exceeds MAX_WIRE_HEADERS".into(),
+            "Invalid or uppercase HTTP/3 header name".into(),
         ));
-    };
-    *rem_slots = next;
+    }
 
     let (key_hash, h3_bit, hname) = if let Some(idx) = static_idx
         && let Some(static_name) = static_header_name(idx)
@@ -765,20 +810,26 @@ fn apply_header_bytes(
             parsed_name,
         )
     } else {
-        return Ok(());
+        return Err(Http3Outcome::H3("Invalid HTTP/3 header field name".into()));
     };
 
-    if is_ingress {
+    if (key_hash == KEY_CONNECTION && hname == http::header::CONNECTION)
+        || (key_hash == KEY_KEEP_ALIVE && hname.as_str() == "keep-alive")
+        || (key_hash == KEY_PROXY_CONNECTION && hname.as_str() == "proxy-connection")
+        || (key_hash == KEY_TRANSFER_ENCODING && hname == http::header::TRANSFER_ENCODING)
+        || (key_hash == KEY_UPGRADE && hname == http::header::UPGRADE)
+    {
+        return Err(Http3Outcome::H3(
+            "Forbidden connection-specific header in HTTP/3".into(),
+        ));
+    }
+
+    if st.is_ingress {
         if key_hash == KEY_X_REQUEST_ID && hname == X_REQUEST_ID {
             return Ok(());
         }
-        if has_forwarding
-            && ((key_hash == KEY_CONNECTION && hname == http::header::CONNECTION)
-                || (key_hash == KEY_KEEP_ALIVE && hname.as_str() == "keep-alive")
-                || (key_hash == KEY_PROXY_CONNECTION && hname.as_str() == "proxy-connection")
-                || (key_hash == KEY_TRANSFER_ENCODING && hname == http::header::TRANSFER_ENCODING)
-                || (key_hash == KEY_UPGRADE && hname == http::header::UPGRADE)
-                || (key_hash == KEY_X_FORWARDED_FOR && hname == X_FORWARDED_FOR)
+        if st.has_forwarding
+            && ((key_hash == KEY_X_FORWARDED_FOR && hname == X_FORWARDED_FOR)
                 || (key_hash == KEY_X_REAL_IP && hname == X_REAL_IP)
                 || (key_hash == KEY_X_FORWARDED_PROTO && hname == X_FORWARDED_PROTO)
                 || (key_hash == KEY_X_FORWARDED_PORT && hname == X_FORWARDED_PORT)
@@ -797,22 +848,67 @@ fn apply_header_bytes(
     } else if let Some(parsed_val) = bytes_to_header_value(val) {
         parsed_val
     } else {
-        return Ok(());
+        return Err(Http3Outcome::H3("Invalid HTTP/3 header value bytes".into()));
     };
 
-    if is_ingress
-        && has_forwarding
-        && key_hash == KEY_TE
+    if key_hash == KEY_TE
         && hname == http::header::TE
         && !hval
             .to_str()
-            .is_ok_and(|s| s.trim().eq_ignore_ascii_case("trailers"))
+            .is_ok_and(|s| s.eq_ignore_ascii_case("trailers"))
     {
-        return Ok(());
+        return Err(Http3Outcome::H3(
+            "Invalid TE header in HTTP/3 (only 'trailers' permitted)".into(),
+        ));
     }
 
-    *h3_mask |= h3_bit;
-    decoded.headers.push_prehashed(key_hash, hname, hval);
+    if key_hash == KEY_HOST && hname == http::header::HOST {
+        let host_str = hval
+            .to_str()
+            .map_err(|_| Http3Outcome::H3("Non-ASCII Host header in HTTP/3".into()))?;
+        if let Some(auth) = st.raw_authority.as_deref() {
+            if !host_str.eq_ignore_ascii_case(auth) {
+                return Err(Http3Outcome::H3(
+                    "HTTP/3 Host header mismatches :authority".into(),
+                ));
+            }
+            return Ok(());
+        }
+        if (st.h3_mask & crate::headers::H3_BIT_HOST) != 0 {
+            return Err(Http3Outcome::H3("Duplicate Host header in HTTP/3".into()));
+        }
+    }
+
+    if hname == http::header::CONTENT_LENGTH {
+        let cl_bytes = hval.as_bytes();
+        if cl_bytes.is_empty() || !cl_bytes.iter().all(|b| b.is_ascii_digit()) {
+            return Err(Http3Outcome::H3(
+                "Invalid Content-Length header in HTTP/3".into(),
+            ));
+        }
+        let parsed = std::str::from_utf8(cl_bytes)
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(|| Http3Outcome::H3("Content-Length overflow in HTTP/3".into()))?;
+        if let Some(prev) = st.decoded.declared_content_length {
+            if prev != parsed {
+                return Err(Http3Outcome::H3(
+                    "Conflicting Content-Length headers in HTTP/3".into(),
+                ));
+            }
+            return Ok(());
+        }
+        st.decoded.declared_content_length = Some(parsed);
+    }
+
+    let Some(next) = st.rem_slots.checked_sub(1) else {
+        return Err(Http3Outcome::H3(
+            "Header count exceeds MAX_WIRE_HEADERS".into(),
+        ));
+    };
+    st.rem_slots = next;
+    st.h3_mask |= h3_bit;
+    st.decoded.headers.push_prehashed(key_hash, hname, hval);
     Ok(())
 }
 
@@ -1045,21 +1141,17 @@ mod tests {
         encode_string_literal(b"/test", &mut buf);
         encode_literal_name_and_value(b"x-request-id", b"spoofed-id", &mut buf);
         encode_literal_name_and_value(b"x-forwarded-for", b"203.0.113.195", &mut buf);
-        encode_literal_name_and_value(b"connection", b"close", &mut buf);
         encode_literal_name_and_value(b"x-custom", b"ok", &mut buf);
 
-        let dec = decode_qpack_ingress(
-            &buf,
-            H3IngressEnrich {
-                request_id: HeaderValue::from_static("auth-req-id"),
-                forwarding: Some(H3ForwardingAddrs {
-                    peer_ip: velda_core::lut::ip::v4_to_u128(0xC000_021E),
-                    local_ip: velda_core::lut::ip::v4_to_u128(0x0A00_0001),
-                    local_port_be: 443u16.to_be(),
-                }),
-            },
-        )
-        .unwrap();
+        let enrich = H3IngressEnrich {
+            request_id: HeaderValue::from_static("auth-req-id"),
+            forwarding: Some(H3ForwardingAddrs {
+                peer_ip: velda_core::lut::ip::v4_to_u128(0xC000_021E),
+                local_ip: velda_core::lut::ip::v4_to_u128(0x0A00_0001),
+                local_port_be: 443u16.to_be(),
+            }),
+        };
+        let dec = decode_qpack_ingress(&buf, enrich.clone()).unwrap();
 
         assert_eq!(dec.headers.get("x-request-id").unwrap(), "auth-req-id");
         assert!(
@@ -1079,7 +1171,9 @@ mod tests {
             dec.headers.get("forwarded").unwrap(),
             "for=192.0.2.30;proto=https;by=10.0.0.1;host=\"quic.example.com\""
         );
-        assert!(dec.headers.get("connection").is_none());
         assert_eq!(dec.headers.get("x-custom").unwrap(), "ok");
+
+        encode_literal_name_and_value(b"connection", b"close", &mut buf);
+        assert!(decode_qpack_ingress(&buf, enrich).is_err());
     }
 }

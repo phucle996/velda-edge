@@ -231,6 +231,7 @@ where
                 &plan.arena,
                 post_hooks,
                 &l7_req.state,
+                &l7_req.uri,
                 &l7_req.headers,
                 &mut resp,
             )
@@ -377,6 +378,7 @@ where
                 &plan.arena,
                 post_hooks,
                 &l7_req.state,
+                &l7_req.uri,
                 &l7_req.headers,
                 &mut resp,
             )
@@ -891,16 +893,17 @@ pub(crate) async fn run_http1_loop<IO>(
             break;
         }
 
-        let raw_uri_before_norm = if req_head
-            .uri
-            .path()
-            .as_bytes()
-            .windows(2)
-            .any(|w| w == b"..")
-        {
-            Some(req_head.uri.clone())
-        } else {
-            None
+        let raw_uri_before_norm = {
+            let p = req_head.uri.path();
+            let b = p.as_bytes();
+            if b.iter().any(|&c| c == b'%' || c == b'\\' || c == b';')
+                || b.windows(2).any(|w| w == b".." || w == b"//")
+                || p.ends_with("/.")
+            {
+                Some(req_head.uri.clone())
+            } else {
+                None
+            }
         };
 
         if let Err(e) = velda_http1::server::path::normalize_path(&mut req_head.uri) {
@@ -1013,54 +1016,7 @@ pub(crate) async fn run_http1_loop<IO>(
                 l7_req.ingress_time_nanos = ingress_nanos;
                 l7_req.state = req_state;
 
-                if let Some(hooks) = &plan.pre_route_hooks {
-                    let saved_norm_uri = raw_uri_before_norm
-                        .map(|raw_uri| std::mem::replace(&mut l7_req.uri, raw_uri));
-                    let mut action =
-                        velda_plugin::run_pre_route_plan(&plan.arena, hooks, &mut l7_req).await;
-                    while let Action::Delay { duration, and_then } = action {
-                        action = sleep_and_unwrap_action(duration, and_then).await;
-                    }
-                    if let Some(norm_uri) = saved_norm_uri {
-                        l7_req.uri = norm_uri;
-                    }
-
-                    match action {
-                        Action::Continue => {}
-                        Action::Respond(resp) => {
-                            short_circuit_resp = Some(resp);
-                        }
-                        Action::Status(reason) => {
-                            let keep_open = finish_action_status(
-                                &mut conn,
-                                &meta,
-                                framing,
-                                l7_req,
-                                reason,
-                                emit_telemetry,
-                                request_id,
-                                ingress_nanos,
-                                route.id,
-                                log_method,
-                                ua_family,
-                                ua_os,
-                                ua_major_version,
-                            )
-                            .await;
-                            if keep_open {
-                                continue;
-                            } else {
-                                break;
-                            }
-                        }
-                        Action::Delay { .. } => unreachable!(),
-                    }
-                }
-
-                if short_circuit_resp.is_none()
-                    && !plan.is_request_payload_passthrough()
-                    && framing != Http1BodyFraming::Empty
-                {
+                if !plan.is_request_payload_passthrough() && framing != Http1BodyFraming::Empty {
                     match conn
                         .read_body_into_slab(framing, Some((&meta.memory_arena, meta.io_owner)))
                         .await
@@ -1103,6 +1059,50 @@ pub(crate) async fn run_http1_loop<IO>(
                             .await;
                             break;
                         }
+                    }
+                }
+
+                if let Some(hooks) = &plan.pre_route_hooks {
+                    let saved_norm_uri = raw_uri_before_norm
+                        .map(|raw_uri| std::mem::replace(&mut l7_req.uri, raw_uri));
+                    let mut action =
+                        velda_plugin::run_pre_route_plan(&plan.arena, hooks, &mut l7_req).await;
+                    while let Action::Delay { duration, and_then } = action {
+                        action = sleep_and_unwrap_action(duration, and_then).await;
+                    }
+                    if let Some(norm_uri) = saved_norm_uri {
+                        l7_req.uri = norm_uri;
+                    }
+
+                    match action {
+                        Action::Continue => {}
+                        Action::Respond(resp) => {
+                            short_circuit_resp = Some(resp);
+                        }
+                        Action::Status(reason) => {
+                            let keep_open = finish_action_status(
+                                &mut conn,
+                                &meta,
+                                framing,
+                                l7_req,
+                                reason,
+                                emit_telemetry,
+                                request_id,
+                                ingress_nanos,
+                                route.id,
+                                log_method,
+                                ua_family,
+                                ua_os,
+                                ua_major_version,
+                            )
+                            .await;
+                            if keep_open {
+                                continue;
+                            } else {
+                                break;
+                            }
+                        }
+                        Action::Delay { .. } => unreachable!(),
                     }
                 }
 

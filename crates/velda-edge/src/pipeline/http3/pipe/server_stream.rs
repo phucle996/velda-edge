@@ -149,6 +149,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
             &plan.arena,
             post_hooks,
             &req.state,
+            &req.uri,
             &req.headers,
             &mut l7_resp,
         )
@@ -359,6 +360,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
             &plan.arena,
             post_hooks,
             &req.state,
+            &req.uri,
             &req.headers,
             &mut l7_resp,
         )
@@ -516,6 +518,7 @@ pub(in crate::pipeline::http3) async fn serve_h3(
             &plan.arena,
             post_hooks,
             &req.state,
+            &req.uri,
             &req.headers,
             &mut l7_resp,
         )

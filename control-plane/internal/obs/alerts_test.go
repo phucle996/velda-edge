@@ -47,6 +47,7 @@ func makeSelfSignedCertPEM(t *testing.T, notAfter time.Time) string {
 }
 
 func TestAlertsSeedSecretsAndLifecycle(t *testing.T) {
+	t.Setenv("VELDA_ALLOW_PRIVATE_UPSTREAMS", "1")
 	ctx := context.Background()
 	store, err := db.Open(ctx, "", filepath.Join(t.TempDir(), "alerts.db"))
 	if err != nil {

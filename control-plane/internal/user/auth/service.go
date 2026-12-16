@@ -2,8 +2,11 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"log"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -14,6 +17,11 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 	"github.com/phucle/velda-edge/control-plane/internal/user"
+)
+
+const (
+	maxLoginRateLimitIPs = 16384
+	dummyBcryptHash      = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 )
 
 type Options struct {
@@ -128,9 +136,13 @@ func (s *Service) Bootstrap(ctx context.Context, defaultUser, defaultPassword st
 	pass := defaultPassword
 	mustChange := false
 	if pass == "" {
-		pass = "velda-admin"
+		var raw [24]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return err
+		}
+		pass = base64.RawURLEncoding.EncodeToString(raw[:])
 		mustChange = true
-		log.Printf("[Auth] bootstrapped default admin user=%q (must change password on first login)", username)
+		log.Printf("[Auth] bootstrapped admin user=%q with one-time password=%s (must change password on first login)", username, pass)
 	}
 	hash, err := user.HashPassword(pass)
 	if err != nil {
@@ -144,7 +156,11 @@ func (s *Service) Login(ctx context.Context, username, password, clientIP, userA
 	if err != nil {
 		return nil, err
 	}
-	if u == nil || !u.Enabled || !user.VerifyPassword(passHash, password) {
+	if u == nil || !u.Enabled {
+		_ = user.VerifyPassword(dummyBcryptHash, password)
+		return nil, errx.Unauthorized("invalid_credentials", "invalid username or password")
+	}
+	if !user.VerifyPassword(passHash, password) {
 		return nil, errx.Unauthorized("invalid_credentials", "invalid username or password")
 	}
 	if u.TOTPEnabled {
@@ -279,12 +295,17 @@ func (s *Service) StartOIDCFlow(ctx context.Context, slug, kind, userID, callbac
 	if err != nil {
 		return "", "", errx.Internal("failed to initialize PKCE challenge", err)
 	}
+	var nonceRaw [16]byte
+	if _, err := rand.Read(nonceRaw[:]); err != nil {
+		return "", "", errx.Internal("failed to initialize OIDC nonce", err)
+	}
+	nonce := base64.RawURLEncoding.EncodeToString(nonceRaw[:])
 	if err := s.repo.CreateAuthFlow(ctx, AuthFlow{
 		TokenHash:    stateHash,
 		Kind:         kind,
 		UserID:       userID,
 		ProviderID:   p.ID,
-		CodeVerifier: verifier,
+		CodeVerifier: verifier + ":" + nonce,
 		ExpiresAt:    time.Now().Add(10 * time.Minute),
 	}); err != nil {
 		return "", "", errx.Internal("failed to persist OAuth2 state", err)
@@ -299,6 +320,7 @@ func (s *Service) StartOIDCFlow(ctx context.Context, slug, kind, userID, callbac
 	if p.ProviderType != "github" {
 		q.Set("code_challenge", challenge)
 		q.Set("code_challenge_method", "S256")
+		q.Set("nonce", nonce)
 	}
 	sep := "?"
 	if strings.Contains(ep.AuthURL, "?") {
@@ -321,11 +343,12 @@ func (s *Service) CompleteOIDCCallback(ctx context.Context, slug, state, code, c
 	if err != nil {
 		return OIDCCallbackResult{FlowKind: flow.Kind, ErrMsg: err.Error()}
 	}
-	verifier := flow.CodeVerifier
+	verifier, nonce, _ := strings.Cut(flow.CodeVerifier, ":")
 	if p.ProviderType == "github" {
 		verifier = ""
+		nonce = ""
 	}
-	ident, err := exchangeOIDCCode(ctx, *p, clientSecret, ep, code, callbackURL, verifier)
+	ident, err := exchangeOIDCCode(ctx, *p, clientSecret, ep, code, callbackURL, verifier, nonce)
 	if err != nil {
 		return OIDCCallbackResult{FlowKind: flow.Kind, ErrMsg: err.Error()}
 	}
@@ -517,6 +540,31 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*user.Actor, error) {
 	return &actor, nil
 }
 
+func verifyCookieOrigin(c *gin.Context) error {
+	switch c.Request.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return nil
+	}
+	reqHost := strings.ToLower(strings.TrimSpace(c.Request.Host))
+	if reqHost == "" {
+		return nil
+	}
+	if origin := strings.TrimSpace(c.GetHeader("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || !strings.EqualFold(u.Host, reqHost) {
+			return errx.Forbidden("csrf_origin_mismatch", "cross-origin mutating request denied")
+		}
+		return nil
+	}
+	if ref := strings.TrimSpace(c.GetHeader("Referer")); ref != "" {
+		u, err := url.Parse(ref)
+		if err != nil || !strings.EqualFold(u.Host, reqHost) {
+			return errx.Forbidden("csrf_origin_mismatch", "cross-origin mutating request denied")
+		}
+	}
+	return nil
+}
+
 func (s *Service) AdminMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		actor, err := s.AuthenticateAdmin(c)
@@ -524,6 +572,13 @@ func (s *Service) AdminMiddleware() gin.HandlerFunc {
 			errx.Write(c, err)
 			c.Abort()
 			return
+		}
+		if actor.AuthType == "session" {
+			if err := verifyCookieOrigin(c); err != nil {
+				errx.Write(c, err)
+				c.Abort()
+				return
+			}
 		}
 		path := c.Request.URL.Path
 		if actor.MustChangePassword && path != "/api/v1/auth/me" && path != "/api/v1/auth/logout" && path != "/api/v1/auth/change-password" {
@@ -662,6 +717,19 @@ func (rl *LoginRateLimiter) Middleware() gin.HandlerFunc {
 			errx.Write(c, errx.TooManyRequests("too_many_login_attempts", "too many login attempts, try again later"))
 			c.Abort()
 			return
+		}
+		if _, exists := rl.attempts[ip]; !exists && len(rl.attempts) >= maxLoginRateLimitIPs {
+			for k, v := range rl.attempts {
+				if len(v) == 0 || !v[len(v)-1].After(cutoff) {
+					delete(rl.attempts, k)
+				}
+			}
+			if len(rl.attempts) >= maxLoginRateLimitIPs {
+				rl.mu.Unlock()
+				errx.Write(c, errx.TooManyRequests("too_many_login_attempts", "too many login attempts, try again later"))
+				c.Abort()
+				return
+			}
 		}
 		rl.attempts[ip] = append(kept, now)
 		rl.mu.Unlock()

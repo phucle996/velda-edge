@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/netguard"
 )
 
 type connSettings struct {
@@ -72,10 +73,7 @@ func buildHTTPClient(tlsRaw, settingsRaw json.RawMessage) (*http.Client, error) 
 		}
 		tCfg.Certificates = []tls.Certificate{cert}
 	}
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: &http.Transport{TLSClientConfig: tCfg},
-	}, nil
+	return netguard.SafeHTTPClient(timeout, tCfg), nil
 }
 
 func applyAuthAndSettings(req *http.Request, authRaw, settingsRaw json.RawMessage) {
@@ -131,6 +129,9 @@ func applyAuthAndSettings(req *http.Request, authRaw, settingsRaw json.RawMessag
 }
 
 func proxyRequest(ctx context.Context, conn *Connection, method, fullURL, contentType string, payload []byte) (json.RawMessage, error) {
+	if err := netguard.ValidateOutboundURL(fullURL, false); err != nil {
+		return nil, errx.Validation("blocked_proxy_url", err.Error())
+	}
 	client, err := buildHTTPClient(conn.TLS, conn.Settings)
 	if err != nil {
 		return nil, err

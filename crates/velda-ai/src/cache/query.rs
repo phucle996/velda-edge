@@ -10,7 +10,7 @@ pub struct ExtractedCacheQuery<'a> {
 }
 
 pub fn extract_cache_query<'a>(
-    key_idx: u32,
+    key_hash: &[u8; 32],
     model: &[u8],
     body: &'a [u8],
 ) -> Option<ExtractedCacheQuery<'a>> {
@@ -30,6 +30,9 @@ pub fn extract_cache_query<'a>(
         }
         let (k_start, k_end) = scan_json_string(body, i)?;
         let key = &body[k_start..k_end];
+        if memchr(b'\\', key).is_some() {
+            return None;
+        }
         i = skip_ws(body, k_end + 1);
         if i >= body.len() || body[i] != b':' {
             return None;
@@ -103,6 +106,9 @@ pub fn extract_cache_query<'a>(
                 }
                 let (ks, ke) = scan_json_string(body, q)?;
                 let fk = &body[ks..ke];
+                if memchr(b'\\', fk).is_some() {
+                    return None;
+                }
                 q = skip_ws(body, ke + 1);
                 if q >= obj_end || body[q] != b':' {
                     return None;
@@ -160,7 +166,7 @@ pub fn extract_cache_query<'a>(
     }
 
     let mut ns_hasher = Hash128::new();
-    ns_hasher.update(&key_idx.to_le_bytes());
+    ns_hasher.update(key_hash);
     ns_hasher.update(&[0x00, temp_bucket]);
     ns_hasher.update(model);
     ns_hasher.update(&[0x00]);

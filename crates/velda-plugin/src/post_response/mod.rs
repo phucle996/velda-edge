@@ -26,6 +26,7 @@ pub trait PostResponsePlugin: Send + Sync {
     fn on_response(
         &self,
         req_state: &velda_core::RequestState,
+        req_uri: &http::Uri,
         req_headers: &velda_core::HeaderWorkspace,
         resp: &mut L7Response,
     );
@@ -67,11 +68,12 @@ pub trait PostResponsePlugin: Send + Sync {
 pub fn run_post_response_plugins(
     chain: &[Arc<dyn PostResponsePlugin>],
     req_state: &velda_core::RequestState,
+    req_uri: &http::Uri,
     req_headers: &velda_core::HeaderWorkspace,
     resp: &mut L7Response,
 ) {
     for plugin in chain {
-        plugin.on_response(req_state, req_headers, resp);
+        plugin.on_response(req_state, req_uri, req_headers, resp);
     }
 }
 
@@ -136,7 +138,8 @@ mod tests {
             http::HeaderValue::from_static("https://app.example.com"),
         );
 
-        run_post_response_plugins(&chain, &req_state, &req_headers, &mut resp);
+        let uri = http::Uri::from_static("/");
+        run_post_response_plugins(&chain, &req_state, &uri, &req_headers, &mut resp);
 
         assert!(resp.headers.contains_key("strict-transport-security"));
         assert_eq!(

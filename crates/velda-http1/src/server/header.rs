@@ -99,7 +99,7 @@ pub fn enrich_headers(
 
     if let Some(h) = host_str {
         let h_bytes = h.as_bytes();
-        if rem.len() >= 8 + h_bytes.len() {
+        if !h_bytes.iter().any(|&b| b == b'"' || b == b'\\') && rem.len() >= 8 + h_bytes.len() {
             push(&mut rem, b";host=\"");
             push(&mut rem, h_bytes);
             push(&mut rem, b"\"");

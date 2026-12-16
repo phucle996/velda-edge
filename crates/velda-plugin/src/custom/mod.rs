@@ -162,12 +162,13 @@ impl CustomPlugin {
     pub fn try_on_post_response(
         &self,
         req_state: &RequestState,
+        req_uri: &http::Uri,
         req_headers: &HeaderWorkspace,
         resp: &mut L7Response,
     ) -> Option<()> {
         match self {
             Self::Script(p) => {
-                PostResponsePlugin::on_response(p.as_ref(), req_state, req_headers, resp);
+                PostResponsePlugin::on_response(p.as_ref(), req_state, req_uri, req_headers, resp);
                 Some(())
             }
             Self::ServerlessInvoke(p) => p.try_on_response(req_state, resp),
@@ -177,12 +178,13 @@ impl CustomPlugin {
     pub async fn on_post_response_async(
         &self,
         req_state: &RequestState,
+        req_uri: &http::Uri,
         req_headers: &HeaderWorkspace,
         resp: &mut L7Response,
     ) {
         match self {
             Self::Script(p) => {
-                PostResponsePlugin::on_response(p.as_ref(), req_state, req_headers, resp);
+                PostResponsePlugin::on_response(p.as_ref(), req_state, req_uri, req_headers, resp);
             }
             Self::ServerlessInvoke(p) => {
                 p.on_response_async(req_state, resp).await;
@@ -415,7 +417,7 @@ mod tests {
             HeaderWorkspace::default(),
             Body::from_bytes(b"ok".as_slice()),
         );
-        plugin.on_response(&RequestState::default(), &req.headers, &mut resp);
+        plugin.on_response(&RequestState::default(), &req.uri, &req.headers, &mut resp);
         assert_eq!(
             resp.headers.get("x-wasm-ran").and_then(|v| v.to_str().ok()),
             Some("yes")

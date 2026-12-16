@@ -196,16 +196,17 @@ pub(crate) async fn run_http2_loop<IO>(
                     }
                     let emit_telemetry = sampling.should_sample();
 
-                    let raw_uri_before_norm = if req_head
-                        .uri
-                        .path()
-                        .as_bytes()
-                        .windows(2)
-                        .any(|w| w == b"..")
-                    {
-                        Some(req_head.uri.clone())
-                    } else {
-                        None
+                    let raw_uri_before_norm = {
+                        let p = req_head.uri.path();
+                        let b = p.as_bytes();
+                        if b.iter().any(|&c| c == b'%' || c == b'\\' || c == b';')
+                            || b.windows(2).any(|w| w == b".." || w == b"//")
+                            || p.ends_with("/.")
+                        {
+                            Some(req_head.uri.clone())
+                        } else {
+                            None
+                        }
                     };
 
                     if let Err(e) = velda_http2::server::path::normalize_path(&mut req_head.uri) {
@@ -668,6 +669,33 @@ async fn serve_http2_stream(
             l7_req.ingress_time_nanos = ingress_time_nanos;
             l7_req.state = req_state;
 
+            if !plan.is_request_payload_passthrough() && !receiver.is_end_stream() {
+                match receiver
+                    .consume_all_into_slab(Some((&meta.memory_arena, meta.io_owner)))
+                    .await
+                {
+                    Ok(body) => {
+                        l7_req.body = body;
+                    }
+                    Err(err) => {
+                        let reason = match err {
+                            velda_http2::outcome::Http2Outcome::PayloadTooLarge(_) => {
+                                velda_core::Reason::PayloadTooLarge
+                            }
+                            _ => velda_core::Reason::BadRequest,
+                        };
+                        let mut resp = velda_http2::server::early_response::status_response(
+                            reason,
+                            l7_req.headers,
+                        );
+                        meta.inject_response_headers(&mut resp.headers);
+                        let mut responder = responder;
+                        let _ = responder.send_response_and_cancel_upload(&resp);
+                        return;
+                    }
+                }
+            }
+
             if let Some(hooks) = &plan.pre_route_hooks {
                 let saved_norm_uri =
                     raw_uri_before_norm.map(|raw_uri| std::mem::replace(&mut l7_req.uri, raw_uri));
@@ -740,36 +768,6 @@ async fn serve_http2_stream(
                         return;
                     }
                     Action::Delay { .. } => unreachable!(),
-                }
-            }
-
-            if short_circuit_resp.is_none()
-                && !plan.is_request_payload_passthrough()
-                && !receiver.is_end_stream()
-            {
-                match receiver
-                    .consume_all_into_slab(Some((&meta.memory_arena, meta.io_owner)))
-                    .await
-                {
-                    Ok(body) => {
-                        l7_req.body = body;
-                    }
-                    Err(err) => {
-                        let reason = match err {
-                            velda_http2::outcome::Http2Outcome::PayloadTooLarge(_) => {
-                                velda_core::Reason::PayloadTooLarge
-                            }
-                            _ => velda_core::Reason::BadRequest,
-                        };
-                        let mut resp = velda_http2::server::early_response::status_response(
-                            reason,
-                            l7_req.headers,
-                        );
-                        meta.inject_response_headers(&mut resp.headers);
-                        let mut responder = responder;
-                        let _ = responder.send_response_and_cancel_upload(&resp);
-                        return;
-                    }
                 }
             }
 
@@ -867,6 +865,7 @@ async fn serve_http2_stream(
                         &plan.arena,
                         post_hooks,
                         &l7_req.state,
+                        &l7_req.uri,
                         &l7_req.headers,
                         &mut resp,
                     )
@@ -997,6 +996,7 @@ async fn serve_http2_stream(
                 &plan.arena,
                 post_hooks,
                 &l7_req.state,
+                &l7_req.uri,
                 &l7_req.headers,
                 &mut resp,
             )

@@ -414,7 +414,7 @@ fn get_huffman_automaton() -> &'static HuffmanDecoderAutomaton {
     })
 }
 
-pub(crate) fn decode_huffman_bytes(input: &[u8]) -> Option<Vec<u8>> {
+pub fn decode_huffman_bytes(input: &[u8]) -> Option<Vec<u8>> {
     let automaton = get_huffman_automaton();
     let table = automaton.transitions.as_slice();
     let expanded_cap = input.len() + (input.len() >> 1).max(16);

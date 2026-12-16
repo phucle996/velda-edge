@@ -732,23 +732,16 @@ impl PrometheusTemplate {
 
         buf.extend_from_slice(HELP_TYPE_CONTAINER_DURATION);
         let c = &snapshot.container;
-        let b1 = c.duration_le_1us;
-        let b2 = b1.saturating_add(c.duration_le_5us);
-        let b3 = b2.saturating_add(c.duration_le_20us);
-        let b4 = b3.saturating_add(c.duration_le_100us);
-        let b5 = b4.saturating_add(c.duration_le_500us);
-        let b6 = b5.saturating_add(c.duration_le_2ms);
-        let b7 = b6.saturating_add(c.duration_le_10ms);
-        let b_inf = b7.saturating_add(c.duration_gt_10ms);
+        let b_inf = c.duration_le_10ms.saturating_add(c.duration_gt_10ms);
 
         for (prefix, val) in [
-            (PREFIX_CONTAINER_DUR_1US, b1),
-            (PREFIX_CONTAINER_DUR_5US, b2),
-            (PREFIX_CONTAINER_DUR_20US, b3),
-            (PREFIX_CONTAINER_DUR_100US, b4),
-            (PREFIX_CONTAINER_DUR_500US, b5),
-            (PREFIX_CONTAINER_DUR_2MS, b6),
-            (PREFIX_CONTAINER_DUR_10MS, b7),
+            (PREFIX_CONTAINER_DUR_1US, c.duration_le_1us),
+            (PREFIX_CONTAINER_DUR_5US, c.duration_le_5us),
+            (PREFIX_CONTAINER_DUR_20US, c.duration_le_20us),
+            (PREFIX_CONTAINER_DUR_100US, c.duration_le_100us),
+            (PREFIX_CONTAINER_DUR_500US, c.duration_le_500us),
+            (PREFIX_CONTAINER_DUR_2MS, c.duration_le_2ms),
+            (PREFIX_CONTAINER_DUR_10MS, c.duration_le_10ms),
             (PREFIX_CONTAINER_DUR_INF, b_inf),
             (PREFIX_CONTAINER_DUR_COUNT, b_inf),
         ] {

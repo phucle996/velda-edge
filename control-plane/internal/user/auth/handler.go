@@ -244,7 +244,8 @@ func (h *Handler) OIDCCallback(c *gin.Context) {
 		return
 	}
 	if res.MFARequired {
-		c.Redirect(http.StatusFound, "/login?mfa_token="+url.QueryEscape(res.MFAToken))
+		c.Header("Cache-Control", "no-store")
+		c.Redirect(http.StatusFound, "/login#mfa_token="+url.QueryEscape(res.MFAToken))
 		return
 	}
 	c.Set(middleware.ActorIDContextKey, res.Session.Actor.ID)

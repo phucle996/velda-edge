@@ -692,7 +692,7 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             let cache_start = fast_now();
             let (hit, state) = lookup_ai_cache(
                 cache_rt,
-                key_idx,
+                &ai_rt.keys.entries[key_idx as usize].key_hash,
                 scan.model,
                 &body_buf,
                 req.cache_bypass,

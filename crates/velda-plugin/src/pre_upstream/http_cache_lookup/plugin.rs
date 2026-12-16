@@ -179,12 +179,26 @@ impl PreUpstreamPlugin for HttpCacheLookupPlugin {
             return Action::Continue;
         }
 
-        let has_auth = req.headers.contains_prehashed(&KEY_AUTHORIZATION);
+        if let Some(req_cc) = req
+            .headers
+            .get(http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            && (req_cc.to_ascii_lowercase().contains("no-store")
+                || req_cc.to_ascii_lowercase().contains("no-cache"))
+        {
+            return Action::Continue;
+        }
+
+        let has_auth = req.headers.contains_prehashed(&KEY_AUTHORIZATION)
+            || req.headers.contains_key(http::header::COOKIE);
         let bypass_auth = has_auth && self.bypass_authenticated_requests && !self.auth_in_key;
 
-        let key_hash =
-            self.storage
-                .route_key_hash(&req.state, &req.headers, &self.compiled_key_headers);
+        let key_hash = self.storage.route_key_hash(
+            &req.state,
+            &req.uri,
+            &req.headers,
+            &self.compiled_key_headers,
+        );
         let accept_encoding = req.headers.get_prehashed(&KEY_ACCEPT_ENCODING);
 
         match self.storage.lookup_variant(
@@ -379,7 +393,7 @@ mod tests {
             http::header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        store.on_response(&req_a.state, &req_a.headers, &mut resp);
+        store.on_response(&req_a.state, &req_a.uri, &req_a.headers, &mut resp);
         assert_eq!(resp.headers.get(&X_CACHE).unwrap(), "MISS");
 
         let mut req_enc = make_req(
@@ -414,7 +428,12 @@ mod tests {
 
         let req_zstd_only = make_req(5, Method::GET, vec![("x-tenant-id", "acme")]);
         let key_hdrs = compile_key_headers(&["x-tenant-id".into()]).unwrap();
-        let hash = storage.route_key_hash(&req_zstd_only.state, &req_zstd_only.headers, &key_hdrs);
+        let hash = storage.route_key_hash(
+            &req_zstd_only.state,
+            &req_zstd_only.uri,
+            &req_zstd_only.headers,
+            &key_hdrs,
+        );
         storage.store_bytes(StoreBytesParams {
             hash,
             status: StatusCode::OK,

@@ -193,18 +193,6 @@ fn lookup_source<'a>(req: &'a L7Request, src: &KeySourceKind) -> Option<&'a str>
 
 #[inline]
 fn resolve_client_ip(req: &L7Request) -> &str {
-    if let Some(xff) = req
-        .headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        && let Some(first) = xff
-            .split(',')
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        return first;
-    }
     if let Some(real_ip) = req
         .headers
         .get("x-real-ip")
@@ -213,6 +201,18 @@ fn resolve_client_ip(req: &L7Request) -> &str {
         .filter(|s| !s.is_empty())
     {
         return real_ip;
+    }
+    if let Some(xff) = req
+        .headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        && let Some(last) = xff
+            .split(',')
+            .next_back()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return last;
     }
     "unknown-client"
 }

@@ -89,7 +89,8 @@ async fn serve_vetp_stream<S>(
             let _ = write_vetp_resp(&mut stream, VETP_GW_BAD_FRAME, b"invalid key length").await;
             return;
         }
-        let flags = u16::from_le_bytes([hdr[6], hdr[7]]);
+        let flags_le = [hdr[6], hdr[7]];
+        let flags = u16::from_le_bytes(flags_le);
         let ts_le: [u8; 8] = [
             hdr[8], hdr[9], hdr[10], hdr[11], hdr[12], hdr[13], hdr[14], hdr[15],
         ];
@@ -124,32 +125,32 @@ async fn serve_vetp_stream<S>(
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         if now_secs.abs_diff(ts_secs) > MAX_CLOCK_SKEW_SECS as u64 {
-            if write_vetp_resp(&mut stream, VETP_GW_AUTH_FAIL, b"expired timestamp")
-                .await
-                .is_err()
-            {
-                return;
-            }
-            continue;
+            let _ = write_vetp_resp(&mut stream, VETP_GW_AUTH_FAIL, b"expired timestamp").await;
+            return;
         }
 
         let rt = shared_runtime.load();
-        let Some(target) =
-            rt.etp_router
-                .authenticate(listener_hash, conn_key, &ts_le, &payload, &sig)
-        else {
-            if write_vetp_resp(&mut stream, VETP_GW_AUTH_FAIL, b"unauthorized")
-                .await
-                .is_err()
-            {
-                return;
-            }
-            continue;
+        let Some(target) = rt.etp_router.authenticate(
+            listener_hash,
+            hdr[4],
+            &flags_le,
+            conn_key,
+            &ts_le,
+            now_secs,
+            &payload,
+            &sig,
+        ) else {
+            let _ = write_vetp_resp(&mut stream, VETP_GW_AUTH_FAIL, b"unauthorized").await;
+            return;
         };
 
         if (flags & VETP_FLAG_PING) != 0 {
             let etp_id_bytes = target.etp_id.as_bytes().to_vec();
             drop(rt);
+            if payload.capacity() > 65_536 {
+                payload.clear();
+                payload.shrink_to(4096);
+            }
             if write_vetp_resp(&mut stream, VETP_GW_OK, &etp_id_bytes)
                 .await
                 .is_err()
@@ -163,13 +164,8 @@ async fn serve_vetp_stream<S>(
         drop(rt);
 
         let Ok(decoded) = decode_etp_request(&payload) else {
-            if write_vetp_resp(&mut stream, VETP_GW_BAD_FRAME, b"malformed etp request")
-                .await
-                .is_err()
-            {
-                return;
-            }
-            continue;
+            let _ = write_vetp_resp(&mut stream, VETP_GW_BAD_FRAME, b"malformed etp request").await;
+            return;
         };
         let invoke_req = EtpInvokeReq {
             verb: decoded.verb,
@@ -179,6 +175,10 @@ async fn serve_vetp_stream<S>(
             body: decoded.body,
         };
         let resp = inst.invoke(&invoke_req).await;
+        if payload.capacity() > 65_536 {
+            payload.clear();
+            payload.shrink_to(4096);
+        }
         let meta_refs: Vec<(&[u8], &[u8])> = resp
             .meta
             .iter()

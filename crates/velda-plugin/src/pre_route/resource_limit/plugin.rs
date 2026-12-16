@@ -1,5 +1,4 @@
 use crate::config::PluginConfig;
-use http::header::HeaderName;
 use velda_core::{Action, L7Request, Reason};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
@@ -87,26 +86,29 @@ impl PreRoutePlugin for ResourceLimitPlugin {
             return Action::Status(Reason::HeaderFieldsTooLarge);
         }
 
-        let mut prev_name: Option<&HeaderName> = None;
-        let mut current_key_val_bytes = 0usize;
+        let mut name_totals: [(&str, usize); 64] = [("", 0); 64];
+        let mut name_count = 0usize;
         let mut max_single_header_seen = 0usize;
         let mut total_header_bytes = 0usize;
 
         for (name, val) in &req.headers {
-            let name_len = name.as_str().len();
+            let name_str = name.as_str();
+            let name_len = name_str.len();
             let val_len = val.as_bytes().len();
 
             total_header_bytes += name_len + val_len + 4;
+            max_single_header_seen = max_single_header_seen.max(name_len).max(val_len);
 
-            max_single_header_seen = max_single_header_seen.max(name_len);
-
-            if prev_name == Some(name) {
-                current_key_val_bytes += val_len + 2;
-            } else {
-                prev_name = Some(name);
-                current_key_val_bytes = val_len;
+            if let Some(slot) = name_totals[..name_count]
+                .iter_mut()
+                .find(|(n, _)| *n == name_str)
+            {
+                slot.1 += val_len + 2;
+                max_single_header_seen = max_single_header_seen.max(slot.1);
+            } else if name_count < name_totals.len() {
+                name_totals[name_count] = (name_str, val_len);
+                name_count += 1;
             }
-            max_single_header_seen = max_single_header_seen.max(current_key_val_bytes);
         }
 
         if (max_single_header_seen > self.limits.max_single_header_bytes)
@@ -219,7 +221,7 @@ mod tests {
         );
         let mut h_name = HeaderWorkspace::empty(2);
         h_name.insert(
-            HeaderName::from_bytes(b"x-an-extremely-long-header-name-bomb").unwrap(),
+            http::header::HeaderName::from_bytes(b"x-an-extremely-long-header-name-bomb").unwrap(),
             "1".parse().unwrap(),
         );
         assert!(matches!(

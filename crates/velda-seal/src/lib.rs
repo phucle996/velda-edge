@@ -75,6 +75,13 @@ pub struct GeneratedKeypair {
     pub key_id_hex: String,
 }
 
+impl Drop for GeneratedKeypair {
+    fn drop(&mut self) {
+        // SAFETY: zeroize PEM private key bytes before drop.
+        unsafe { wipe_bytes(self.private_pem.as_bytes_mut()) };
+    }
+}
+
 #[inline]
 pub fn is_sealed(value: &str) -> bool {
     value.starts_with(VSEAL_PREFIX)
@@ -160,11 +167,22 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-pub fn sign_vetp_hmac(secret: &[u8], conn_key: &[u8], ts_le: &[u8; 8], payload: &[u8]) -> [u8; 32] {
+pub fn sign_vetp_hmac(
+    secret: &[u8],
+    version: u8,
+    flags_le: &[u8; 2],
+    conn_key: &[u8],
+    ts_le: &[u8; 8],
+    payload: &[u8],
+) -> [u8; 32] {
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
     let mut ctx = hmac::Context::with_key(&key);
+    ctx.update(&[version]);
+    ctx.update(flags_le);
+    ctx.update(&(conn_key.len() as u16).to_le_bytes());
     ctx.update(conn_key);
     ctx.update(ts_le);
+    ctx.update(&(payload.len() as u32).to_le_bytes());
     ctx.update(payload);
     let tag = ctx.sign();
     let mut out = [0u8; 32];
@@ -174,17 +192,19 @@ pub fn sign_vetp_hmac(secret: &[u8], conn_key: &[u8], ts_le: &[u8; 8], payload: 
 
 pub fn verify_vetp_hmac(
     secret: &[u8],
+    version: u8,
+    flags_le: &[u8; 2],
     conn_key: &[u8],
     ts_le: &[u8; 8],
     payload: &[u8],
     sig: &[u8; 32],
 ) -> bool {
-    let mut msg = Vec::with_capacity(conn_key.len() + 8 + payload.len());
-    msg.extend_from_slice(conn_key);
-    msg.extend_from_slice(ts_le);
-    msg.extend_from_slice(payload);
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
-    hmac::verify(&key, &msg, sig).is_ok()
+    let computed = sign_vetp_hmac(secret, version, flags_le, conn_key, ts_le, payload);
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= computed[i] ^ sig[i];
+    }
+    diff == 0
 }
 
 pub fn generate_local_key_hex() -> Result<String, SealError> {
@@ -272,12 +292,15 @@ impl PublicSealKey {
             .map_err(|e| SealError::Crypto(format!("zstd compress failed: {e}")))?;
 
         let mut nonce_bytes = [0u8; NONCE_LEN];
-        rng.fill(&mut nonce_bytes)
-            .map_err(|_| SealError::Crypto("failed to generate nonce".into()))?;
+        if rng.fill(&mut nonce_bytes).is_err() {
+            wipe_bytes(&mut aead_key);
+            return Err(SealError::Crypto("failed to generate nonce".into()));
+        }
 
-        let unbound = UnboundKey::new(&AES_256_GCM, &aead_key)
-            .map_err(|_| SealError::Crypto("failed to init AES-256-GCM key".into()))?;
+        let unbound_res = UnboundKey::new(&AES_256_GCM, &aead_key);
         wipe_bytes(&mut aead_key);
+        let unbound =
+            unbound_res.map_err(|_| SealError::Crypto("failed to init AES-256-GCM key".into()))?;
         let key = LessSafeKey::new(unbound);
 
         let mut in_out = compressed;
@@ -369,36 +392,40 @@ impl PrivateSealKey {
             |shared| derive_aead_key(shared, &eph_pub_raw, &self.public_raw),
         )?;
 
-        let unbound = UnboundKey::new(&AES_256_GCM, &aead_key)
-            .map_err(|_| SealError::Crypto("failed to init AES-256-GCM key".into()))?;
+        let unbound_res = UnboundKey::new(&AES_256_GCM, &aead_key);
         wipe_bytes(&mut aead_key);
+        let unbound =
+            unbound_res.map_err(|_| SealError::Crypto("failed to init AES-256-GCM key".into()))?;
         let key = LessSafeKey::new(unbound);
 
         let mut buf = wire[HEADER_LEN..].to_vec();
-        let compressed: &[u8] = key
-            .open_in_place(
-                Nonce::assume_unique_for_key(nonce_bytes),
-                Aad::from(aad),
-                &mut buf,
-            )
-            .map_err(|_| SealError::Crypto("AES-256-GCM authentication failed".into()))?;
+        let dec_res = (|| -> Result<Vec<u8>, SealError> {
+            let compressed: &[u8] = key
+                .open_in_place(
+                    Nonce::assume_unique_for_key(nonce_bytes),
+                    Aad::from(aad),
+                    &mut buf,
+                )
+                .map_err(|_| SealError::Crypto("AES-256-GCM authentication failed".into()))?;
 
-        let mut decoder = zstd::stream::Decoder::new(compressed)
-            .map_err(|e| SealError::InvalidEnvelope(format!("invalid zstd stream: {e}")))?;
-        let mut plain = Vec::new();
-        let mut limited = (&mut decoder).take((MAX_DECOMPRESSED_BYTES + 1) as u64);
-        limited
-            .read_to_end(&mut plain)
-            .map_err(|e| SealError::InvalidEnvelope(format!("zstd decompress failed: {e}")))?;
-        drop(decoder);
+            let mut decoder = zstd::stream::Decoder::new(compressed)
+                .map_err(|e| SealError::InvalidEnvelope(format!("invalid zstd stream: {e}")))?;
+            let mut plain = Vec::new();
+            let mut limited = (&mut decoder).take((MAX_DECOMPRESSED_BYTES + 1) as u64);
+            limited
+                .read_to_end(&mut plain)
+                .map_err(|e| SealError::InvalidEnvelope(format!("zstd decompress failed: {e}")))?;
+            drop(decoder);
+            if plain.len() > MAX_DECOMPRESSED_BYTES {
+                wipe_bytes(&mut plain);
+                return Err(SealError::InvalidEnvelope(
+                    "decompressed payload exceeds 16 MiB limit".into(),
+                ));
+            }
+            Ok(plain)
+        })();
         wipe_bytes(&mut buf);
-        if plain.len() > MAX_DECOMPRESSED_BYTES {
-            wipe_bytes(&mut plain);
-            return Err(SealError::InvalidEnvelope(
-                "decompressed payload exceeds 16 MiB limit".into(),
-            ));
-        }
-        Ok(plain)
+        dec_res
     }
 }
 
@@ -578,16 +605,23 @@ fn decode_pem(pem: &str, expected_label: &str) -> Result<Vec<u8>, SealError> {
         }
         if line == end {
             if !in_block {
+                // SAFETY: zeroize temporary base64 buffer on error path.
+                unsafe { wipe_bytes(b64.as_bytes_mut()) };
                 return Err(SealError::InvalidPem("unexpected END marker".into()));
             }
-            return B64_STD
+            let res = B64_STD
                 .decode(b64.as_bytes())
                 .map_err(|e| SealError::InvalidPem(format!("invalid PEM base64: {e}")));
+            // SAFETY: zeroize temporary base64 buffer containing potential private key text.
+            unsafe { wipe_bytes(b64.as_bytes_mut()) };
+            return res;
         }
         if in_block {
             b64.push_str(line);
         }
     }
+    // SAFETY: zeroize temporary base64 buffer on missing END marker.
+    unsafe { wipe_bytes(b64.as_bytes_mut()) };
     Err(SealError::InvalidPem(format!(
         "missing PEM block for '{expected_label}'"
     )))

@@ -2,7 +2,7 @@ mod flow_control;
 pub mod frame;
 mod guard;
 pub mod hpack;
-mod huffman;
+pub mod huffman;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::pin::Pin;
@@ -117,6 +117,8 @@ pub(crate) enum H2Event {
 struct StreamEntry {
     state: StreamState,
     received_initial_headers: bool,
+    expected_content_length: Option<u64>,
+    received_data_bytes: u64,
     flow: StreamFlowControl,
     send_queue: VecDeque<Bytes>,
     send_end_stream_pending: bool,
@@ -127,6 +129,8 @@ impl StreamEntry {
         Self {
             state: StreamState::Open,
             received_initial_headers: false,
+            expected_content_length: None,
+            received_data_bytes: 0,
             flow: StreamFlowControl::new(recv_window, send_window),
             send_queue: VecDeque::new(),
             send_end_stream_pending: false,
@@ -877,7 +881,13 @@ impl H2Connection {
                 end_stream,
                 payload,
             } => {
-                self.control_flood_guard.on_productive_frame();
+                if payload.is_empty() && !end_stream {
+                    if let Err((code, msg)) = self.control_flood_guard.on_control_frame() {
+                        return Err(self.fail_connection(code, msg));
+                    }
+                } else if !payload.is_empty() {
+                    self.control_flood_guard.on_productive_frame();
+                }
                 let wire_len = wire_payload_len as i64;
                 if let Err(code) = self.conn_flow.consume_recv(wire_len) {
                     return Err(self.fail_connection(code, "connection receive window exhausted"));
@@ -912,9 +922,34 @@ impl H2Connection {
                 if let Err(code) = stream.flow.consume_recv(wire_len) {
                     write_rst_stream(stream_id, code, &mut self.outbound_buf);
                     self.retire_stream(stream_id);
+                    self.release_recv_capacity(stream_id, wire_payload_len as u32);
                     events.push(H2Event::StreamReset {
                         stream_id,
                         error_code: code,
+                    });
+                    return Ok(());
+                }
+
+                let pad_overhead = wire_payload_len.saturating_sub(payload.len()) as u32;
+                stream.received_data_bytes = stream
+                    .received_data_bytes
+                    .saturating_add(payload.len() as u64);
+                let cl_mismatch = match stream.expected_content_length {
+                    Some(expected) if stream.received_data_bytes > expected => true,
+                    Some(expected) if end_stream && stream.received_data_bytes != expected => true,
+                    _ => false,
+                };
+                if cl_mismatch {
+                    write_rst_stream(
+                        stream_id,
+                        H2ErrorCode::PROTOCOL_ERROR,
+                        &mut self.outbound_buf,
+                    );
+                    self.retire_stream(stream_id);
+                    self.release_recv_capacity(stream_id, wire_payload_len as u32);
+                    events.push(H2Event::StreamReset {
+                        stream_id,
+                        error_code: H2ErrorCode::PROTOCOL_ERROR,
                     });
                     return Ok(());
                 }
@@ -926,14 +961,23 @@ impl H2Connection {
                         self.rapid_reset_guard.on_clean_stream_complete();
                     }
                 }
+                if pad_overhead > 0 {
+                    self.release_recv_capacity(stream_id, pad_overhead);
+                }
 
-                events.push(H2Event::Data {
-                    stream_id,
-                    payload,
-                    end_stream,
-                });
+                if !payload.is_empty() || end_stream {
+                    events.push(H2Event::Data {
+                        stream_id,
+                        payload,
+                        end_stream,
+                    });
+                }
             }
-            H2Frame::Unknown { .. } => {}
+            H2Frame::Unknown { .. } => {
+                if let Err((code, msg)) = self.control_flood_guard.on_control_frame() {
+                    return Err(self.fail_connection(code, msg));
+                }
+            }
         }
 
         Ok(())
@@ -959,9 +1003,14 @@ impl H2Connection {
             false
         };
 
+        let mut refuse_new_stream = false;
         if !is_existing {
             if self.role != H2Role::Server {
                 if self.closed_streams.contains(&stream_id) {
+                    let _ = self
+                        .decoder
+                        .decode(header_block)
+                        .map_err(|he| self.fail_connection(he.code, he.msg))?;
                     return Ok(());
                 }
                 return Err(self.fail_connection(
@@ -978,31 +1027,23 @@ impl H2Connection {
                     "invalid client-initiated HTTP/2 stream identifier",
                 ));
             }
-            if self.local_goaway_sent {
-                write_rst_stream(
-                    stream_id,
-                    H2ErrorCode::REFUSED_STREAM,
-                    &mut self.outbound_buf,
+            if self.local_goaway_sent
+                || self.active_streams.len() >= self.config.max_concurrent_streams as usize
+            {
+                refuse_new_stream = true;
+            } else {
+                self.last_peer_stream_id = stream_id;
+                let entry = StreamEntry::new(
+                    self.config.initial_stream_window_size.min(MAX_WINDOW_SIZE),
+                    self.peer_initial_window_size,
                 );
-                return Ok(());
+                self.active_streams.insert(stream_id, entry);
             }
-            if self.active_streams.len() >= self.config.max_concurrent_streams as usize {
-                write_rst_stream(
-                    stream_id,
-                    H2ErrorCode::REFUSED_STREAM,
-                    &mut self.outbound_buf,
-                );
-                return Ok(());
-            }
-            self.last_peer_stream_id = stream_id;
-            let entry = StreamEntry::new(
-                self.config.initial_stream_window_size.min(MAX_WINDOW_SIZE),
-                self.peer_initial_window_size,
-            );
-            self.active_streams.insert(stream_id, entry);
         }
 
-        let decoded = if self.role == H2Role::Server && !is_trailing {
+        let decoded = if refuse_new_stream {
+            self.decoder.decode(header_block)
+        } else if self.role == H2Role::Server && !is_trailing {
             match make_enrich(stream_id) {
                 Some(enrich) => self.decoder.decode_ingress(header_block, enrich),
                 None => self.decoder.decode(header_block),
@@ -1011,6 +1052,15 @@ impl H2Connection {
             self.decoder.decode(header_block)
         }
         .map_err(|he| self.fail_connection(he.code, he.msg))?;
+
+        if refuse_new_stream {
+            write_rst_stream(
+                stream_id,
+                H2ErrorCode::REFUSED_STREAM,
+                &mut self.outbound_buf,
+            );
+            return Ok(());
+        }
 
         let Some(stream) = self.active_streams.get_mut(&stream_id) else {
             return Ok(());
@@ -1033,6 +1083,21 @@ impl H2Connection {
                     "invalid trailing HEADERS (missing END_STREAM or contains pseudo-header)",
                 ));
             }
+            if let Some(expected) = stream.expected_content_length
+                && stream.received_data_bytes != expected
+            {
+                write_rst_stream(
+                    stream_id,
+                    H2ErrorCode::PROTOCOL_ERROR,
+                    &mut self.outbound_buf,
+                );
+                self.retire_stream(stream_id);
+                events.push(H2Event::StreamReset {
+                    stream_id,
+                    error_code: H2ErrorCode::PROTOCOL_ERROR,
+                });
+                return Ok(());
+            }
             stream.close_remote();
             if stream.state == StreamState::Closed {
                 self.retire_stream(stream_id);
@@ -1054,6 +1119,7 @@ impl H2Connection {
             };
             if !status.is_informational() {
                 stream.received_initial_headers = true;
+                stream.expected_content_length = decoded.declared_content_length;
             }
             if end_stream {
                 stream.close_remote();
@@ -1068,16 +1134,27 @@ impl H2Connection {
                 end_stream,
             });
         } else {
+            let is_connect = decoded.method == Some(velda_core::HttpMethod::Connect);
             if decoded.method.is_none()
-                || (decoded.method != Some(velda_core::HttpMethod::Connect)
-                    && decoded.uri.is_none())
+                || decoded.uri.is_none()
+                || (!is_connect && !decoded.has_scheme)
             {
                 return Err(self.fail_connection(
                     H2ErrorCode::PROTOCOL_ERROR,
-                    "request HEADERS missing required :method or :path pseudo-header",
+                    "request HEADERS missing required :method, :scheme, or :path pseudo-header",
                 ));
             }
+            if end_stream && decoded.declared_content_length.is_some_and(|cl| cl > 0) {
+                write_rst_stream(
+                    stream_id,
+                    H2ErrorCode::PROTOCOL_ERROR,
+                    &mut self.outbound_buf,
+                );
+                self.retire_stream(stream_id);
+                return Ok(());
+            }
             stream.received_initial_headers = true;
+            stream.expected_content_length = decoded.declared_content_length;
             if end_stream {
                 stream.close_remote();
                 if stream.state == StreamState::Closed {

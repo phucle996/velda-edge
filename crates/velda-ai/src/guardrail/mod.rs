@@ -180,6 +180,7 @@ impl AiGuardrailEngine {
 
         let block_only = self.action == GuardrailAction::Block;
         let mut spans: Vec<GuardrailSpan> = Vec::new();
+        let mut unescaped: Vec<u8> = Vec::new();
 
         let mut i = 0usize;
         while i < body.len() {
@@ -197,14 +198,33 @@ impl AiGuardrailEngine {
                 continue;
             }
 
-            let slice = &body[val_start..val_end];
-            if slice.len() < 3 {
+            let raw_slice = &body[val_start..val_end];
+            if raw_slice.len() < 3 {
                 continue;
             }
+
+            let has_escape = memchr(b'\\', raw_slice).is_some();
+            let slice = if has_escape {
+                unescape_json_string(raw_slice, &mut unescaped);
+                unescaped.as_slice()
+            } else {
+                raw_slice
+            };
 
             if block_only {
                 if let Some(kind) = self.find_first_violation(slice) {
                     return GuardrailInputOutcome::Blocked(kind);
+                }
+            } else if has_escape {
+                if let Some(kind) = self.find_first_violation(slice) {
+                    if kind == GuardrailViolationKind::PromptInjection {
+                        return GuardrailInputOutcome::Blocked(kind);
+                    }
+                    spans.push(GuardrailSpan {
+                        start: val_start,
+                        end: val_end,
+                        kind,
+                    });
                 }
             } else {
                 self.collect_violations(slice, val_start, &mut spans);
@@ -298,6 +318,91 @@ impl AiGuardrailEngine {
             collect_verified_pii(text, base_offset, out);
         }
     }
+}
+
+fn unescape_json_string(src: &[u8], dst: &mut Vec<u8>) {
+    dst.clear();
+    dst.reserve(src.len());
+    let mut i = 0;
+    while i < src.len() {
+        if src[i] != b'\\' || i + 1 >= src.len() {
+            dst.push(src[i]);
+            i += 1;
+            continue;
+        }
+        match src[i + 1] {
+            b'"' | b'\\' | b'/' => {
+                dst.push(src[i + 1]);
+                i += 2;
+            }
+            b'b' => {
+                dst.push(0x08);
+                i += 2;
+            }
+            b'f' => {
+                dst.push(0x0c);
+                i += 2;
+            }
+            b'n' => {
+                dst.push(b'\n');
+                i += 2;
+            }
+            b'r' => {
+                dst.push(b'\r');
+                i += 2;
+            }
+            b't' => {
+                dst.push(b'\t');
+                i += 2;
+            }
+            b'u' if i + 6 <= src.len() => {
+                if let Some(code) = parse_hex4(&src[i + 2..i + 6]) {
+                    if (0xD800..=0xDBFF).contains(&code)
+                        && i + 12 <= src.len()
+                        && src[i + 6] == b'\\'
+                        && src[i + 7] == b'u'
+                        && let Some(low) = parse_hex4(&src[i + 8..i + 12])
+                        && (0xDC00..=0xDFFF).contains(&low)
+                    {
+                        let cp = 0x10000 + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                        if let Some(ch) = char::from_u32(cp) {
+                            let mut tmp = [0u8; 4];
+                            dst.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
+                        }
+                        i += 12;
+                        continue;
+                    }
+                    if let Some(ch) = char::from_u32(code as u32) {
+                        let mut tmp = [0u8; 4];
+                        dst.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
+                    }
+                    i += 6;
+                } else {
+                    dst.push(src[i]);
+                    i += 1;
+                }
+            }
+            _ => {
+                dst.push(src[i]);
+                i += 1;
+            }
+        }
+    }
+}
+
+#[inline]
+fn parse_hex4(b: &[u8]) -> Option<u16> {
+    let mut v = 0u16;
+    for &c in b {
+        let d = match c {
+            b'0'..=b'9' => (c - b'0') as u16,
+            b'a'..=b'f' => (c - b'a' + 10) as u16,
+            b'A'..=b'F' => (c - b'A' + 10) as u16,
+            _ => return None,
+        };
+        v = (v << 4) | d;
+    }
+    Some(v)
 }
 
 #[cfg(test)]

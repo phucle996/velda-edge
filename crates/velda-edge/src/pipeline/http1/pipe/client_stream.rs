@@ -131,6 +131,7 @@ where
                 velda_plugin::run_post_response_plan(&plan.arena,
                     post_hooks,
                     req_state,
+                    &req.uri,
                     &req.headers,
                     &mut l7_resp,
                 ).await;
@@ -346,6 +347,7 @@ where
             velda_plugin::run_post_response_plan(&plan.arena,
                 post_hooks,
                 req_state,
+                &req_head.uri,
                 &req_head.headers,
                 &mut l7_resp,
             ).await;
@@ -673,6 +675,7 @@ where
             &plan.arena,
             post_hooks,
             req_state,
+            &req_head.uri,
             &req_head.headers,
             &mut l7_resp,
         )
@@ -985,6 +988,7 @@ where
             &plan.arena,
             post_hooks,
             req_state,
+            &req_head.uri,
             &req_head.headers,
             &mut l7_resp,
         )

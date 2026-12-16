@@ -425,6 +425,18 @@ func (s *Service) handleCreatePR(c *gin.Context) {
 	c.JSON(http.StatusCreated, pr)
 }
 
+func (s *Service) ensurePRVisible(ctx context.Context, actor user.Actor, pr *ChangeRequest) (ChangeRequest, error) {
+	owners := s.loadETPOwnerMap(ctx)
+	redacted := *pr
+	redacted.Payload = secretbox.RedactJSON(redacted.Payload, secretbox.AllConfigSecretKeys())
+	redacted.Diff = secretbox.RedactJSON(redacted.Diff, secretbox.AllConfigSecretKeys())
+	filtered, visible := filterPRForActor(actor, redacted, owners)
+	if !visible {
+		return ChangeRequest{}, errx.NotFound("pr_not_found", fmt.Sprintf("change request %q not found", pr.ID))
+	}
+	return filtered, nil
+}
+
 func (s *Service) handleAddPRComment(c *gin.Context) {
 	var req struct {
 		Body string `json:"body"`
@@ -438,8 +450,18 @@ func (s *Service) handleAddPRComment(c *gin.Context) {
 		errx.Write(c, errx.Validation("invalid_comment", "comment body must be 1..4000 characters"))
 		return
 	}
+	ctx := c.Request.Context()
 	actor := user.ActorFromContext(c)
-	cm, err := s.repo.AddPRComment(c.Request.Context(), c.Param("id"), actor.ID, actor.Username, body)
+	pr, err := s.repo.GetPRRaw(ctx, c.Param("id"))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if _, err := s.ensurePRVisible(ctx, actor, pr); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	cm, err := s.repo.AddPRComment(ctx, pr.ID, actor.ID, actor.Username, body)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -458,6 +480,10 @@ func (s *Service) handleApprovePR(c *gin.Context) {
 
 	pr, err := s.repo.GetPRRaw(ctx, id)
 	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if _, err := s.ensurePRVisible(ctx, actor, pr); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -486,7 +512,8 @@ func (s *Service) handleApprovePR(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, updated)
+	filtered, _ := s.ensurePRVisible(ctx, actor, updated)
+	c.JSON(http.StatusOK, filtered)
 }
 
 func (s *Service) handleRejectPR(c *gin.Context) {
@@ -503,6 +530,10 @@ func (s *Service) handleRejectPR(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
+	if _, err := s.ensurePRVisible(ctx, actor, pr); err != nil {
+		errx.Write(c, err)
+		return
+	}
 	if pr.Status != "open" {
 		errx.Write(c, errx.Conflict("pr_not_open", fmt.Sprintf("change request is already %q", pr.Status), nil))
 		return
@@ -512,7 +543,8 @@ func (s *Service) handleRejectPR(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, updated)
+	filtered, _ := s.ensurePRVisible(ctx, actor, updated)
+	c.JSON(http.StatusOK, filtered)
 }
 
 func (s *Service) handleRebasePR(c *gin.Context) {
@@ -525,6 +557,10 @@ func (s *Service) handleRebasePR(c *gin.Context) {
 	}
 	pr, err := s.repo.GetPRRaw(ctx, id)
 	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if _, err := s.ensurePRVisible(ctx, actor, pr); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -592,6 +628,10 @@ func (s *Service) handleMergePR(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
+	if _, err := s.ensurePRVisible(ctx, actor, pr); err != nil {
+		errx.Write(c, err)
+		return
+	}
 	if pr.Status != "approved" {
 		errx.Write(c, errx.Conflict("pr_not_approved", fmt.Sprintf("change request must be 'approved' before merge (current: %q)", pr.Status), nil))
 		return
@@ -642,5 +682,7 @@ func (s *Service) handleMergePR(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"pr": updated, "release": rel})
+	s.syncSvc.FilterReleaseForActor(ctx, actor, rel)
+	filtered, _ := s.ensurePRVisible(ctx, actor, updated)
+	c.JSON(http.StatusOK, gin.H{"pr": filtered, "release": rel})
 }

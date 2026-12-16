@@ -563,6 +563,12 @@ pub(crate) async fn run_client_driver(
                                 }
                                 Http3Frame::Data(payload) => match &mut slot.reply {
                                     StreamReply::Buffered { data_payload, .. } => {
+                                        if data_payload.len().saturating_add(payload.len())
+                                            > max_body_size
+                                        {
+                                            payload_too_large = true;
+                                            break;
+                                        }
                                         data_payload.extend_from_slice(&payload);
                                     }
                                     StreamReply::Streaming { chunk_tx, .. } => {
@@ -572,6 +578,15 @@ pub(crate) async fn run_client_driver(
                                 _ => {}
                             }
                         }
+                    }
+                    if payload_too_large {
+                        let _ = conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
+                            error_code::H3_MESSAGE_ERROR as u32,
+                        ));
+                        if let Some(slot) = streams.remove(&id) {
+                            fail_slot(slot.reply, Http3Outcome::PayloadTooLarge(max_body_size + 1));
+                        }
+                        continue;
                     }
 
                     let slot = if stream_finished {

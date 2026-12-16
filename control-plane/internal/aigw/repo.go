@@ -266,8 +266,58 @@ func (r *Repository) GetAiModel(ctx context.Context, actor user.Actor, id string
 	return m, nil
 }
 
+func canAccessOwner(actor user.Actor, ownerID string, ownerLevel int) bool {
+	eff := actor.EffectiveLevel()
+	if eff == user.RootLevel {
+		return true
+	}
+	if eff < ownerLevel {
+		return true
+	}
+	return ownerID != "" && ownerID == actor.ID && eff <= ownerLevel
+}
+
+func (r *Repository) checkModelReferences(ctx context.Context, actor user.Actor, req AiModelUpsert) error {
+	if actor.EffectiveLevel() == user.RootLevel {
+		return nil
+	}
+	checkOwner := func(table, id, code, label string) error {
+		if id == "" {
+			return nil
+		}
+		var ownerID string
+		var ownerLevel int
+		err := r.store.QueryRow(ctx, `SELECT owner_id, owner_level FROM `+table+` WHERE id = ?`, id).Scan(&ownerID, &ownerLevel)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return errx.Internal("verify "+label+" ownership", err)
+		}
+		if !canAccessOwner(actor, ownerID, ownerLevel) {
+			return errx.Forbidden(code, "access denied to referenced "+label+" "+id)
+		}
+		return nil
+	}
+	if err := checkOwner("llm_upstreams", req.LlmUpstreamID, "llm_upstream_access_denied", "llm_upstream"); err != nil {
+		return err
+	}
+	if req.Cache != nil && req.Cache.Enabled && req.Cache.SemanticEnabled {
+		if err := checkOwner("ai_models", req.Cache.EmbeddingModelID, "embedding_model_access_denied", "embedding_model"); err != nil {
+			return err
+		}
+		if err := checkOwner("etps", req.Cache.VectorETPID, "vector_etp_access_denied", "vector_etp"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *Repository) CreateAiModel(ctx context.Context, actor user.Actor, id string, req AiModelUpsert) (*AiModel, error) {
 	if err := ValidateAiModel(id, &req); err != nil {
+		return nil, err
+	}
+	if err := r.checkModelReferences(ctx, actor, req); err != nil {
 		return nil, err
 	}
 	enabled := true
@@ -305,6 +355,9 @@ func (r *Repository) CreateAiModel(ctx context.Context, actor user.Actor, id str
 
 func (r *Repository) UpdateAiModel(ctx context.Context, actor user.Actor, id string, req AiModelUpsert) (*AiModel, error) {
 	if err := ValidateAiModel(id, &req); err != nil {
+		return nil, err
+	}
+	if err := r.checkModelReferences(ctx, actor, req); err != nil {
 		return nil, err
 	}
 	existing, err := r.GetAiModel(ctx, actor, id)
@@ -404,6 +457,19 @@ func (r *Repository) ListAiKeys(ctx context.Context, actor user.Actor) ([]AiKey,
 func (r *Repository) CreateAiKey(ctx context.Context, actor user.Actor, req AiKeyCreate) (*AiKeySecretResponse, error) {
 	if err := ValidateAiKey(&req); err != nil {
 		return nil, err
+	}
+	if !actor.IsAdmin() {
+		for _, mid := range req.AllowedModels {
+			if mid == "*" {
+				return nil, errx.Forbidden("wildcard_models_forbidden", "only admins may create wildcard ('*') AI keys")
+			}
+			var ownerID string
+			var ownerLevel int
+			err := r.store.QueryRow(ctx, `SELECT owner_id, owner_level FROM ai_models WHERE id = ? OR model_name = ? LIMIT 1`, mid, mid).Scan(&ownerID, &ownerLevel)
+			if err == nil && !canAccessOwner(actor, ownerID, ownerLevel) {
+				return nil, errx.Forbidden("ai_model_access_denied", "access denied to AI model "+mid)
+			}
+		}
 	}
 	plaintext, prefix, hashHex, err := GenerateAiKeyToken()
 	if err != nil {

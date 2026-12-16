@@ -12,12 +12,19 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
-	totpDigits = 6
-	totpPeriod = 30
+	totpDigits          = 6
+	totpPeriod          = 30
+	maxTOTPReplayStates = 16384
+)
+
+var (
+	totpReplayMu   sync.Mutex
+	totpReplayLast = map[[32]byte]uint64{}
 )
 
 func GenerateTOTPSecret() (string, error) {
@@ -61,6 +68,7 @@ func VerifyTOTPCode(secret, candidate string, now time.Time) bool {
 		return false
 	}
 	step := uint64(now.UTC().Unix() / totpPeriod)
+	secretHash := sha256.Sum256([]byte(strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(secret), " ", ""))))
 	for delta := int64(-1); delta <= 1; delta++ {
 		c := uint64(int64(step) + delta)
 		expected, err := computeTOTP(secret, c)
@@ -68,6 +76,23 @@ func VerifyTOTPCode(secret, candidate string, now time.Time) bool {
 			return false
 		}
 		if subtle.ConstantTimeCompare([]byte(expected), []byte(code)) == 1 {
+			totpReplayMu.Lock()
+			if last, seen := totpReplayLast[secretHash]; seen && c <= last {
+				totpReplayMu.Unlock()
+				return false
+			}
+			if len(totpReplayLast) >= maxTOTPReplayStates {
+				for k, v := range totpReplayLast {
+					if v+2 < step {
+						delete(totpReplayLast, k)
+					}
+				}
+				if len(totpReplayLast) >= maxTOTPReplayStates {
+					clear(totpReplayLast)
+				}
+			}
+			totpReplayLast[secretHash] = c
+			totpReplayMu.Unlock()
 			return true
 		}
 	}

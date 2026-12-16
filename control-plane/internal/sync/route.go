@@ -28,13 +28,17 @@ func RegisterSyncArtifactRoute(r *gin.Engine, syncAuth gin.HandlerFunc, handler 
 	r.GET("/api/v1/sync/artifacts/:sha256", middleware.WithTimeout(30*time.Second), syncAuth, handler)
 }
 
-func RegisterAdminRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
+func RegisterAdminRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set, requireAny func(perms ...string) gin.HandlerFunc) {
 	h := NewHandler(svc)
-	v1.GET("/sync/status", middleware.WithTimeout(15*time.Second), mw.Admin, mw.Perm("releases:sync"), h.Status)
+	readReleases := mw.Perm("releases:read")
+	if requireAny != nil {
+		readReleases = requireAny("releases:read", "releases:sync")
+	}
+	v1.GET("/sync/status", middleware.WithTimeout(15*time.Second), mw.Admin, readReleases, h.Status)
 	v1.POST("/sync/validate", middleware.WithTimeout(20*time.Second), mw.Admin, mw.Perm("config:validate"), h.Validate)
 
 	rels := v1.Group("/releases", mw.Admin)
-	rels.GET("", middleware.WithTimeout(15*time.Second), mw.Perm("releases:sync"), h.ListReleases)
-	rels.GET("/:revision", middleware.WithTimeout(15*time.Second), mw.Perm("releases:sync"), h.GetRelease)
+	rels.GET("", middleware.WithTimeout(15*time.Second), readReleases, h.ListReleases)
+	rels.GET("/:revision", middleware.WithTimeout(15*time.Second), readReleases, h.GetRelease)
 	rels.POST("/:revision/rollback", middleware.WithTimeout(25*time.Second), mw.Perm("releases:rollback"), h.RollbackRelease)
 }

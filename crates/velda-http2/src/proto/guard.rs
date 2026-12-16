@@ -32,7 +32,7 @@ impl RapidResetGuard {
 
     #[inline]
     pub fn on_clean_stream_complete(&mut self) {
-        self.consecutive_resets = 0;
+        self.consecutive_resets = self.consecutive_resets.saturating_sub(1);
     }
 }
 
@@ -133,6 +133,12 @@ mod tests {
             rr.on_rst_stream().unwrap_err().0,
             H2ErrorCode::ENHANCE_YOUR_CALM
         );
+        rr.on_clean_stream_complete();
+        assert_eq!(
+            rr.on_rst_stream().unwrap_err().0,
+            H2ErrorCode::ENHANCE_YOUR_CALM
+        );
+        rr.on_clean_stream_complete();
         rr.on_clean_stream_complete();
         assert!(rr.on_rst_stream().is_ok());
 

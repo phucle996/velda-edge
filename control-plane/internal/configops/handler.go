@@ -23,19 +23,49 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
+func canExportSection(actor user.Actor, section string) bool {
+	if actor.IsAdmin() {
+		return true
+	}
+	switch section {
+	case "listeners":
+		return actor.HasPermission("listeners:read")
+	case "upstreams":
+		return actor.HasPermission("upstreams:read")
+	case "containers":
+		return actor.HasPermission("containers:read")
+	case "tls":
+		return actor.HasPermission("tls:read")
+	case "etp":
+		return actor.HasPermission("etp:read")
+	case "plugins":
+		return actor.HasPermission("plugins:read")
+	case "routes":
+		return actor.HasPermission("routes:read")
+	case "active_release", "releases":
+		return actor.HasPermission("releases:read") || actor.HasPermission("releases:sync")
+	case "commits", "prs", "discussions":
+		return actor.HasPermission("changes:read")
+	case "roles":
+		return actor.HasPermission("roles:read")
+	case "obs_connections":
+		return actor.HasPermission("observability:connections:read")
+	default:
+		return false
+	}
+}
+
 func (h *Handler) Export(c *gin.Context) {
+	actor := user.ActorFromContext(c)
 	raw := strings.TrimSpace(c.Query("include"))
 	var include map[string]bool
 	if raw == "" {
-		include = map[string]bool{
-			"active_release": true,
-			"listeners":      true,
-			"upstreams":      true,
-			"containers":     true,
-			"tls":            true,
-			"etp":            true,
-			"plugins":        true,
-			"routes":         true,
+		defaults := []string{"active_release", "listeners", "upstreams", "containers", "tls", "etp", "plugins", "routes"}
+		include = make(map[string]bool, len(defaults))
+		for _, k := range defaults {
+			if canExportSection(actor, k) {
+				include[k] = true
+			}
 		}
 	} else {
 		include = map[string]bool{}
@@ -47,6 +77,10 @@ func (h *Handler) Export(c *gin.Context) {
 			switch k {
 			case "listeners", "upstreams", "containers", "tls", "etp", "plugins", "routes",
 				"active_release", "releases", "commits", "prs", "discussions", "roles", "obs_connections":
+				if !canExportSection(actor, k) {
+					errx.Write(c, errx.Forbidden("forbidden", fmt.Sprintf("missing read permission for export section %q", k)))
+					return
+				}
 				include[k] = true
 			default:
 				errx.Write(c, errx.Validation("invalid_include", fmt.Sprintf("unknown export section %q", k)))
@@ -58,7 +92,7 @@ func (h *Handler) Export(c *gin.Context) {
 			return
 		}
 	}
-	bundle, err := h.svc.Export(c.Request.Context(), user.ActorFromContext(c), include)
+	bundle, err := h.svc.Export(c.Request.Context(), actor, include)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -102,6 +136,10 @@ func (h *Handler) Import(c *gin.Context) {
 }
 
 func (h *Handler) Rekey(c *gin.Context) {
+	if !user.ActorFromContext(c).IsAdmin() {
+		errx.Write(c, errx.Forbidden("admin_required", "rekeying control plane secrets requires admin privileges"))
+		return
+	}
 	res, err := h.svc.RekeySecrets(c.Request.Context())
 	if err != nil {
 		errx.Write(c, err)

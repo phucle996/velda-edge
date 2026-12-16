@@ -526,6 +526,7 @@ async fn dispatch_grpc_tcp_request_stream(
                         &plan.arena,
                         post_hooks,
                         &l7_req.state,
+                        &l7_req.uri,
                         &l7_req.headers,
                         &mut resp,
                     )

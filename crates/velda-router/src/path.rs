@@ -392,7 +392,10 @@ impl PathPrefixMatcher {
 
             if child.pattern_idx != 0xFFFF && count < buf.len() {
                 let is_exact = remaining.is_empty();
-                if is_exact || child.is_prefix != 0 {
+                let matched_prefix = &path.as_bytes()[..path.len() - remaining.len()];
+                let is_boundary =
+                    is_exact || remaining.starts_with(b"/") || matched_prefix.ends_with(b"/");
+                if is_exact || (child.is_prefix != 0 && is_boundary) {
                     buf[count] = MatchedPattern {
                         pattern_idx: child.pattern_idx,
                         is_exact,

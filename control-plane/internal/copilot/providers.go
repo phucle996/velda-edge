@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/phucle/velda-edge/control-plane/internal/platform/netguard"
 )
 
 const (
@@ -58,11 +60,14 @@ func callProvider(
 	messages []ChatMessage,
 ) (string, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = netguard.SafeHTTPClient(60*time.Second, nil)
 	}
 	endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
 	if endpoint == "" {
 		endpoint = defaultEndpointFor(provider)
+	}
+	if err := netguard.ValidateOutboundURL(endpoint, false); err != nil {
+		return "", err
 	}
 	if model == "" {
 		model = defaultModelFor(provider)

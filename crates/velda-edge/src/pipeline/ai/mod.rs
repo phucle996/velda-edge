@@ -282,7 +282,7 @@ pub(super) fn header_disables_cache(val: &[u8]) -> bool {
 
 pub(super) async fn lookup_ai_cache(
     cache_rt: &AiCacheRuntime,
-    key_idx: u32,
+    key_hash: &[u8; 32],
     model: &[u8],
     body: &[u8],
     bypass: bool,
@@ -291,7 +291,7 @@ pub(super) async fn lookup_ai_cache(
     if bypass {
         return (None, None);
     }
-    let Some(query) = extract_cache_query(key_idx, model, body) else {
+    let Some(query) = extract_cache_query(key_hash, model, body) else {
         return (None, None);
     };
 

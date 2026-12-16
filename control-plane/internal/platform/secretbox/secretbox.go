@@ -62,6 +62,7 @@ func makeKeyMaterial(rawKey string) (keyMaterial, bool) {
 		return keyMaterial{}, false
 	}
 	legacyKey := sha256.Sum256([]byte(rawKey))
+	defer clear(legacyKey[:])
 	legacyBlock, err := aes.NewCipher(legacyKey[:])
 	if err != nil {
 		return keyMaterial{}, false
@@ -71,6 +72,7 @@ func makeKeyMaterial(rawKey string) (keyMaterial, bool) {
 		return keyMaterial{}, false
 	}
 	blobKey := deriveSubkey(rawKey, blobDomainLabel)
+	defer clear(blobKey)
 	blobBlock, err := aes.NewCipher(blobKey)
 	if err != nil {
 		return keyMaterial{}, false

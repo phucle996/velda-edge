@@ -185,7 +185,10 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
     i = skip_ws(body, i + 1);
 
     let mut model: &[u8] = &[];
+    let mut saw_model = false;
     let mut stream: Option<bool> = None;
+    let mut saw_stream = false;
+    let mut saw_stream_options = false;
     let mut has_include_usage = false;
     let mut stream_options_open_brace: Option<usize> = None;
     let mut stream_options_has_entries = false;
@@ -193,6 +196,9 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
     let mut prefix_slice: &[u8] = &[];
 
     if i < body.len() && body[i] == b'}' {
+        if skip_ws(body, i + 1) != body.len() {
+            return Err(OpenAiErrorKind::InvalidJson);
+        }
         return Ok(ScannedAiRequest {
             model,
             stream,
@@ -212,6 +218,9 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
         }
         let (ks, ke) = scan_json_string(body, i).ok_or(OpenAiErrorKind::InvalidJson)?;
         let key = &body[ks..ke];
+        if memchr::memchr(b'\\', key).is_some() {
+            return Err(OpenAiErrorKind::InvalidJson);
+        }
 
         i = skip_ws(body, ke + 1);
         if i >= body.len() || body[i] != b':' {
@@ -225,8 +234,15 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
         let val_start = i;
         match key {
             b"model" => {
+                if saw_model {
+                    return Err(OpenAiErrorKind::InvalidJson);
+                }
+                saw_model = true;
                 if body[i] == b'"' {
                     let (vs, ve) = scan_json_string(body, i).ok_or(OpenAiErrorKind::InvalidJson)?;
+                    if memchr::memchr(b'\\', &body[vs..ve]).is_some() {
+                        return Err(OpenAiErrorKind::InvalidJson);
+                    }
                     model = &body[vs..ve];
                     i = ve + 1;
                 } else {
@@ -234,6 +250,10 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                 }
             }
             b"stream" => {
+                if saw_stream {
+                    return Err(OpenAiErrorKind::InvalidJson);
+                }
+                saw_stream = true;
                 if body[i..].starts_with(b"true") {
                     stream = Some(true);
                     i += 4;
@@ -246,7 +266,12 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                 }
             }
             b"stream_options" if body[i] == b'{' => {
+                if saw_stream_options {
+                    return Err(OpenAiErrorKind::InvalidJson);
+                }
+                saw_stream_options = true;
                 stream_options_open_brace = Some(i);
+                let mut saw_include_usage = false;
                 let mut j = skip_ws(body, i + 1);
                 if j < body.len() && body[j] == b'}' {
                     i = j + 1;
@@ -258,6 +283,9 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                         let (sks, ske) =
                             scan_json_string(body, j).ok_or(OpenAiErrorKind::InvalidJson)?;
                         let skey = &body[sks..ske];
+                        if memchr::memchr(b'\\', skey).is_some() {
+                            return Err(OpenAiErrorKind::InvalidJson);
+                        }
                         stream_options_has_entries = true;
                         j = skip_ws(body, ske + 1);
                         if j >= body.len() || body[j] != b':' {
@@ -268,6 +296,10 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
                             return Err(OpenAiErrorKind::InvalidJson);
                         }
                         if skey == b"include_usage" {
+                            if saw_include_usage {
+                                return Err(OpenAiErrorKind::InvalidJson);
+                            }
+                            saw_include_usage = true;
                             if body[j..].starts_with(b"true") {
                                 has_include_usage = true;
                                 include_usage_false_span = None;
@@ -330,6 +362,9 @@ pub fn scan_openai_request(body: &[u8]) -> Result<ScannedAiRequest<'_>, OpenAiEr
             continue;
         }
         if body[i] == b'}' {
+            if skip_ws(body, i + 1) != body.len() {
+                return Err(OpenAiErrorKind::InvalidJson);
+            }
             let mut h = 0xcbf2_9ce4_8422_2325u64;
             h = fnv1a_update(h, model);
             h = fnv1a_update(h, b"\x00");

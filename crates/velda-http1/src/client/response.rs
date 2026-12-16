@@ -89,7 +89,7 @@ fn parse_response_head(
     let status = StatusCode::from_u16(status_code)
         .map_err(|e| Http1Outcome::Parse(format!("Invalid status code {status_code}: {e}")))?;
 
-    let Some(parsed) =
+    let Some(mut parsed) =
         crate::simd::parse_headers_into_workspace(data, headers_offset, config, true, None)?
     else {
         return Ok(None);
@@ -110,6 +110,10 @@ fn parse_response_head(
             Http1BodyFraming::ContentLength(len)
         }
     } else {
+        parsed.workspace.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("close"),
+        );
         Http1BodyFraming::Empty
     };
 

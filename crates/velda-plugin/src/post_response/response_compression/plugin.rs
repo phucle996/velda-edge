@@ -99,6 +99,7 @@ impl PostResponsePlugin for ResponseCompressionPlugin {
     fn on_response(
         &self,
         _req_state: &velda_core::RequestState,
+        _req_uri: &http::Uri,
         req_headers: &velda_core::HeaderWorkspace,
         resp: &mut L7Response,
     ) {
@@ -116,10 +117,21 @@ impl PostResponsePlugin for ResponseCompressionPlugin {
         if resp.headers.contains_key(CONTENT_ENCODING) {
             return;
         }
+        if resp
+            .headers
+            .get(http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|cc| cc.to_ascii_lowercase().contains("no-transform"))
+        {
+            return;
+        }
 
         let original_bytes = resp.body.as_slice();
 
-        if original_bytes.is_empty() || original_bytes.len() < self.config.min_length {
+        if original_bytes.is_empty()
+            || original_bytes.len() < self.config.min_length
+            || original_bytes.len() > 16 * 1024 * 1024
+        {
             return;
         }
 
@@ -159,6 +171,16 @@ impl PostResponsePlugin for ResponseCompressionPlugin {
 
         resp.headers
             .insert(CONTENT_ENCODING, selected_algo.as_header_value());
+        if let Some(etag) = resp.headers.get(http::header::ETAG).cloned()
+            && let Some(raw) = etag.as_bytes().strip_prefix(b"\"")
+        {
+            let mut weak = Vec::with_capacity(raw.len() + 3);
+            weak.extend_from_slice(b"W/\"");
+            weak.extend_from_slice(raw);
+            if let Ok(weak_val) = HeaderValue::from_bytes(&weak) {
+                resp.headers.insert(http::header::ETAG, weak_val);
+            }
+        }
 
         if let Some(existing_vary) = resp.headers.get(VARY).and_then(|v| v.to_str().ok()) {
             let has_vary = existing_vary.split(',').any(|part| {

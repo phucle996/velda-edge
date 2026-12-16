@@ -489,6 +489,20 @@ extern "C" fn native_slow_trampoline(
                 let len = pop(&mut vsp) as u32 as usize;
                 let src = pop(&mut vsp) as u32;
                 let dst = pop(&mut vsp) as u32;
+                let bulk_cost = (len as u64) >> 6;
+                if bulk_cost > 0 {
+                    let avail = ctx.fuel.saturating_add(ctx.total_fuel_rem);
+                    if avail < bulk_cost {
+                        return Err(ContainerTrap::OutOfFuel { func_idx, pc: 0 });
+                    }
+                    if ctx.fuel >= bulk_cost {
+                        ctx.fuel -= bulk_cost;
+                    } else {
+                        let rem_cost = bulk_cost - ctx.fuel;
+                        ctx.fuel = 0;
+                        ctx.total_fuel_rem -= rem_cost;
+                    }
+                }
                 // SAFETY: `ctx.arena_ptr` uniquely borrows the active `ContainerArena` for this call.
                 let arena = unsafe { &mut *ctx.arena_ptr };
                 arena.memory_copy(dst, src, len, func_idx)?;
@@ -497,6 +511,20 @@ extern "C" fn native_slow_trampoline(
                 let len = pop(&mut vsp) as u32 as usize;
                 let val = pop(&mut vsp) as u8;
                 let dst = pop(&mut vsp) as u32;
+                let bulk_cost = (len as u64) >> 6;
+                if bulk_cost > 0 {
+                    let avail = ctx.fuel.saturating_add(ctx.total_fuel_rem);
+                    if avail < bulk_cost {
+                        return Err(ContainerTrap::OutOfFuel { func_idx, pc: 0 });
+                    }
+                    if ctx.fuel >= bulk_cost {
+                        ctx.fuel -= bulk_cost;
+                    } else {
+                        let rem_cost = bulk_cost - ctx.fuel;
+                        ctx.fuel = 0;
+                        ctx.total_fuel_rem -= rem_cost;
+                    }
+                }
                 // SAFETY: `ctx.arena_ptr` uniquely borrows the active `ContainerArena` for this call.
                 let arena = unsafe { &mut *ctx.arena_ptr };
                 arena.memory_fill(dst, val, len, func_idx)?;
@@ -505,6 +533,20 @@ extern "C" fn native_slow_trampoline(
                 let len = pop(&mut vsp) as u32 as usize;
                 let src = pop(&mut vsp) as u32 as usize;
                 let dst = pop(&mut vsp) as u32;
+                let bulk_cost = (len as u64) >> 6;
+                if bulk_cost > 0 {
+                    let avail = ctx.fuel.saturating_add(ctx.total_fuel_rem);
+                    if avail < bulk_cost {
+                        return Err(ContainerTrap::OutOfFuel { func_idx, pc: 0 });
+                    }
+                    if ctx.fuel >= bulk_cost {
+                        ctx.fuel -= bulk_cost;
+                    } else {
+                        let rem_cost = bulk_cost - ctx.fuel;
+                        ctx.fuel = 0;
+                        ctx.total_fuel_rem -= rem_cost;
+                    }
+                }
                 // SAFETY: `ctx.arena_ptr` uniquely borrows the active `ContainerArena` for this call.
                 let arena = unsafe { &mut *ctx.arena_ptr };
                 arena.memory_init(imm, dst, src, len, func_idx)?;
@@ -819,6 +861,9 @@ impl NativeModule {
             .ctx
             .total_fuel_rem
             .min(state.slice_fuel.saturating_sub(state.ctx.fuel));
+        if grant == 0 && state.ctx.fuel == 0 {
+            return Err(ContainerTrap::OutOfFuel { func_idx: 0, pc: 0 });
+        }
         state.ctx.total_fuel_rem -= grant;
         state.ctx.fuel = state.ctx.fuel.saturating_add(grant);
         state.ctx.host_ctx = host as *mut ContainerHostCtx;

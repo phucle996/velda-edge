@@ -201,22 +201,11 @@ where
                 decode_request_head(&mut self.read_buf, &self.config, enrich)?
             {
                 let is_http10 = head.version == http::Version::HTTP_10;
-                let conn_header = if crate::simd::h1_has_bit(
-                    head.headers.proto_mask(),
-                    crate::simd::H1_BIT_CONNECTION,
-                ) {
-                    head.headers
-                        .get_prehashed(&crate::simd::H1_KEY_CONNECTION)
-                        .and_then(|h| h.to_str().ok())
-                } else {
-                    None
-                };
-
                 if is_http10 {
-                    if !conn_header.is_some_and(|s| s.eq_ignore_ascii_case("keep-alive")) {
+                    if !crate::server::response::has_connection_token(&head.headers, "keep-alive") {
                         self.close_requested = true;
                     }
-                } else if conn_header.is_some_and(|s| s.eq_ignore_ascii_case("close")) {
+                } else if crate::server::response::is_connection_close(&head.headers) {
                     self.close_requested = true;
                 }
 

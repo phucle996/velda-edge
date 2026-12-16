@@ -147,14 +147,15 @@ export function LoginPage() {
       params.delete('auth_error');
       dirty = true;
     }
-    const mfaParam = params.get('mfa_token');
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const mfaParam = hashParams.get('mfa_token') ?? params.get('mfa_token');
     if (mfaParam) {
       setMfaToken(mfaParam);
       setMfaCode('');
       params.delete('mfa_token');
       dirty = true;
     }
-    if (dirty) {
+    if (dirty || hashParams.has('mfa_token')) {
       const next = params.toString();
       window.history.replaceState({}, '', window.location.pathname + (next ? `?${next}` : ''));
     }

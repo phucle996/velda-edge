@@ -180,8 +180,8 @@ impl GrpcServerStream {
             return Err(GrpcOutcome::PayloadTooLarge(len));
         }
 
-        if self.receiver.is_end_stream() {
-            Ok(chunk)
+        let raw = if self.receiver.is_end_stream() {
+            chunk
         } else {
             let mut buf = BytesMut::with_capacity(len * 2);
             buf.extend_from_slice(&chunk);
@@ -208,7 +208,28 @@ impl GrpcServerStream {
                     return Err(GrpcOutcome::PayloadTooLarge(buf.len()));
                 }
             }
-            Ok(buf.freeze())
+            buf.freeze()
+        };
+
+        if !raw.is_empty() {
+            if raw.len() < GrpcFrame::HEADER_SIZE {
+                return Err(GrpcOutcome::Protocol(
+                    "truncated gRPC length-prefixed frame header".into(),
+                ));
+            }
+            if raw[0] != GrpcFrame::FLAG_UNCOMPRESSED && raw[0] != GrpcFrame::FLAG_COMPRESSED {
+                return Err(GrpcOutcome::Protocol(format!(
+                    "invalid gRPC compression flag: {}",
+                    raw[0]
+                )));
+            }
+            let declared_len = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]) as usize;
+            if raw.len() != GrpcFrame::HEADER_SIZE.saturating_add(declared_len) {
+                return Err(GrpcOutcome::Protocol(
+                    "gRPC frame length mismatch with received payload".into(),
+                ));
+            }
         }
+        Ok(raw)
     }
 }

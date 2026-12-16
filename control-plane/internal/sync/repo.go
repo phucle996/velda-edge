@@ -152,6 +152,24 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 			out.Containers[i].Config = opened
 		}
 	}
+	if len(draft.LlmUpstreams) > 0 {
+		out.LlmUpstreams = make([]aigw.LlmUpstream, len(draft.LlmUpstreams))
+		copy(out.LlmUpstreams, draft.LlmUpstreams)
+		for i := range out.LlmUpstreams {
+			if len(out.LlmUpstreams[i].SealedHeaders) == 0 {
+				continue
+			}
+			openedHdrs := make([]aigw.LlmSealedHeader, len(out.LlmUpstreams[i].SealedHeaders))
+			for j, h := range out.LlmUpstreams[i].SealedHeaders {
+				val, err := r.secrets.Open(h.ValueEnc)
+				if err != nil {
+					return WorkingDraft{}, errx.Internal("decrypt llm upstream header", err)
+				}
+				openedHdrs[j] = aigw.LlmSealedHeader{Name: h.Name, ValueEnc: val}
+			}
+			out.LlmUpstreams[i].SealedHeaders = openedHdrs
+		}
+	}
 	return out, nil
 }
 
@@ -330,6 +348,128 @@ func (r *Repository) PublishDraftAtBase(ctx context.Context, draft WorkingDraft,
 		return nil
 	})
 	if err != nil {
+		return nil, nil, err
+	}
+	return &rel, compiled, nil
+}
+
+func (r *Repository) PatchActiveDomains(
+	ctx context.Context,
+	summary string,
+	createdBy string,
+	patch func(domains map[string]json.RawMessage) (bool, error),
+) (*Release, *CompiledBundle, error) {
+	var rel Release
+	var compiled *CompiledBundle
+	var skipped bool
+
+	err := r.store.WithReleaseLock(ctx, func(tx *db.Tx) error {
+		var domainsRaw json.RawMessage
+		var maxRev uint64
+		err := tx.QueryRow(ctx, `
+			WITH active AS (
+				SELECT domains_json FROM releases WHERE is_active = TRUE ORDER BY revision DESC LIMIT 1
+			)
+			SELECT active.domains_json, (SELECT COALESCE(MAX(revision), 0) FROM releases)
+			FROM active
+		`).Scan(db.ScanJSON(&domainsRaw), &maxRev)
+		if errors.Is(err, sql.ErrNoRows) {
+			skipped = true
+			return nil
+		}
+		if err != nil {
+			return errx.Internal("load active release domains", err)
+		}
+
+		var domains map[string]json.RawMessage
+		if err := json.Unmarshal(domainsRaw, &domains); err != nil {
+			return errx.Internal("decode active domains", err)
+		}
+		changed, err := patch(domains)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			skipped = true
+			return nil
+		}
+
+		nextRev := maxRev + 1
+		manifest := ManifestConfig{
+			SchemaVersion: 1,
+			Revision:      nextRev,
+			Configuration: ManifestFiles{
+				Files: []ManifestFileEntry{
+					{Name: "listeners", Path: "listeners.json", Required: true},
+					{Name: "upstreams", Path: "upstreams.json", Required: true},
+					{Name: "containers", Path: "containers.json", Required: false},
+					{Name: "tls", Path: "tls.json", Required: false},
+					{Name: "etp", Path: "etp.json", Required: false},
+					{Name: "routes", Path: "routes.json", Required: true},
+					{Name: "plugins", Path: "plugins.json", Required: false},
+					{Name: "ai", Path: "ai.json", Required: false},
+				},
+			},
+		}
+		manifestBytes, _ := json.Marshal(manifest)
+		domainsBytes, _ := json.Marshal(domains)
+		bundleBytes, err := json.Marshal(SnapshotEnvelope{
+			SchemaVersion: 1,
+			Revision:      nextRev,
+			Manifest:      manifestBytes,
+			Domains:       domains,
+		})
+		if err != nil {
+			return errx.Internal("marshal patched bundle", err)
+		}
+		sum := sha256.Sum256(bundleBytes)
+		zstdEnc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
+		if err != nil {
+			return errx.Internal("create zstd encoder", err)
+		}
+		zstdBytes := zstdEnc.EncodeAll(bundleBytes, make([]byte, 0, len(bundleBytes)/2))
+		_ = zstdEnc.Close()
+
+		var gzBuf bytes.Buffer
+		gzW, err := gzip.NewWriterLevel(&gzBuf, gzip.DefaultCompression)
+		if err != nil {
+			return errx.Internal("create gzip encoder", err)
+		}
+		_, _ = gzW.Write(bundleBytes)
+		_ = gzW.Close()
+
+		compiled = &CompiledBundle{
+			Revision:     nextRev,
+			ConfigHash:   hex.EncodeToString(sum[:]),
+			ManifestJSON: manifestBytes,
+			DomainsJSON:  domainsBytes,
+			BundleJSON:   bundleBytes,
+			ZstdPayload:  zstdBytes,
+			GzipPayload:  gzBuf.Bytes(),
+			Summary:      summary,
+		}
+		if _, err := tx.Exec(ctx, `UPDATE releases SET is_active = FALSE WHERE is_active = TRUE`); err != nil {
+			return errx.Internal("deactivate old release", err)
+		}
+		err = tx.QueryRow(ctx, `
+			INSERT INTO releases (
+				revision, config_hash, manifest_json, domains_json,
+				bundle_json, zstd_payload, gzip_payload, summary,
+				source_pr_id, created_by, is_active
+			) VALUES (?,?,?,?,?,?,?,?,NULL,?,TRUE)
+			RETURNING revision, config_hash, manifest_json, domains_json, summary, source_pr_id, created_by, is_active, created_at
+		`, compiled.Revision, compiled.ConfigHash, string(compiled.ManifestJSON), string(compiled.DomainsJSON),
+			compiled.BundleJSON, compiled.ZstdPayload, compiled.GzipPayload, summary, createdBy,
+		).Scan(&rel.Revision, &rel.ConfigHash, db.ScanJSON(&rel.ManifestJSON), db.ScanJSON(&rel.DomainsJSON), &rel.Summary, &rel.SourcePRID, &rel.CreatedBy, &rel.IsActive, db.ScanTime(&rel.CreatedAt))
+		if err != nil {
+			return errx.Internal("insert patched release", err)
+		}
+		if err := r.store.NotifyRelease(ctx, tx, rel.Revision); err != nil {
+			return errx.Internal("notify patched release", err)
+		}
+		return nil
+	})
+	if err != nil || skipped {
 		return nil, nil, err
 	}
 	return &rel, compiled, nil

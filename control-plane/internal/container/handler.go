@@ -2,6 +2,7 @@ package container
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 )
+
+const maxWasmJSONBodyBytes = 24 * 1024 * 1024
 
 type Handler struct {
 	svc *Service
@@ -91,7 +94,16 @@ func (h *Handler) uploadArtifact(c *gin.Context, serverless bool) {
 			GitCommit  string           `json:"git_commit"`
 			CIRunURL   string           `json:"ci_run_url"`
 		}
-		if err := c.ShouldBindJSON(&in); err != nil {
+		rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, maxWasmJSONBodyBytes+1))
+		if err != nil {
+			errx.Write(c, errx.Validation("invalid_body", "failed to read request body"))
+			return
+		}
+		if len(rawBody) > maxWasmJSONBodyBytes {
+			errx.Write(c, errx.Validation("body_too_large", "request body exceeds 24 MiB limit"))
+			return
+		}
+		if err := json.Unmarshal(rawBody, &in); err != nil {
 			errx.Write(c, errx.Validation("invalid_json", err.Error()))
 			return
 		}
@@ -141,8 +153,17 @@ func (h *Handler) uploadArtifact(c *gin.Context, serverless bool) {
 }
 
 func (h *Handler) Simulate(c *gin.Context) {
+	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, maxWasmJSONBodyBytes+1))
+	if err != nil {
+		errx.Write(c, errx.Validation("invalid_body", "failed to read request body"))
+		return
+	}
+	if len(rawBody) > maxWasmJSONBodyBytes {
+		errx.Write(c, errx.Validation("body_too_large", "request body exceeds 24 MiB limit"))
+		return
+	}
 	var in SimulateRequest
-	if err := c.ShouldBindJSON(&in); err != nil {
+	if err := json.Unmarshal(rawBody, &in); err != nil {
 		errx.Write(c, errx.Validation("invalid_json", err.Error()))
 		return
 	}

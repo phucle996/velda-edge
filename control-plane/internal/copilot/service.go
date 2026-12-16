@@ -12,6 +12,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/netguard"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 	"github.com/phucle/velda-edge/control-plane/internal/user"
@@ -37,7 +38,7 @@ func NewService(
 		env:       env,
 		syncSvc:   syncSvc,
 		configOps: configOps,
-		client:    &http.Client{Timeout: 60 * time.Second},
+		client:    netguard.SafeHTTPClient(60*time.Second, nil),
 	}
 }
 

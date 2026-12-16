@@ -547,7 +547,10 @@ impl RouteArena {
 
             if child.entry_start != ARENA_NONE && child.entry_count > 0 && count < out.len() {
                 let is_exact = remaining.is_empty();
-                if is_exact || (child.flags & 0x01) != 0 {
+                let is_boundary = is_exact
+                    || remaining.starts_with(b"/")
+                    || path.as_bytes()[..path.len() - remaining.len()].ends_with(b"/");
+                if is_exact || ((child.flags & 0x01) != 0 && is_boundary) {
                     out[count] = (child.entry_start, child.entry_count, is_exact);
                     count += 1;
                 }

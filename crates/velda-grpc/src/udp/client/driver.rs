@@ -247,11 +247,28 @@ pub(crate) async fn run_client_driver(
                                     }
                                 }
                                 UdpFrame::Data(data_bytes) => {
+                                    if slot.data_payload.len().saturating_add(data_bytes.len())
+                                        > max_message_size.saturating_add(5)
+                                    {
+                                        payload_too_large = true;
+                                        break;
+                                    }
                                     slot.data_payload.extend_from_slice(&data_bytes);
                                 }
                                 _ => {}
                             }
                         }
+                    }
+                    if payload_too_large {
+                        let _ = conn
+                            .recv_stream(id)
+                            .stop(quinn_proto::VarInt::from_u32(0x10e));
+                        if let Some(slot) = streams.remove(&id) {
+                            let _ = slot
+                                .reply_tx
+                                .send(Err(GrpcOutcome::PayloadTooLarge(max_message_size + 1)));
+                        }
+                        continue;
                     }
                 }
 

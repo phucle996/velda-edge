@@ -154,6 +154,8 @@ pub struct DecodedH2Headers {
     pub uri: Option<Uri>,
     pub status: Option<StatusCode>,
     pub headers: HeaderWorkspace,
+    pub declared_content_length: Option<u64>,
+    pub has_scheme: bool,
     pub pseudo_order: u8,
     pub wire_traits: u64,
 }
@@ -166,6 +168,8 @@ impl Default for DecodedH2Headers {
             uri: None,
             status: None,
             headers: HeaderWorkspace::empty(DEFAULT_HEADER_CAPACITY),
+            declared_content_length: None,
+            has_scheme: false,
             pseudo_order: 0,
             wire_traits: 0,
         }
@@ -519,6 +523,7 @@ impl HpackDecoder {
         decoded.pseudo_order = velda_core::bitfield::encode_pseudo_order(
             &pseudo_seq[..pseudo_seq_len.min(pseudo_seq.len())],
         );
+        decoded.has_scheme = raw_scheme.is_some();
 
         if let Some(path) = raw_path {
             let uri_str = if let (Some(scheme), Some(auth)) = (raw_scheme, raw_authority) {
@@ -526,12 +531,16 @@ impl HpackDecoder {
             } else {
                 Cow::Borrowed(path.as_str())
             };
-            if let Ok(u) = uri_str.parse::<Uri>() {
-                decoded.uri = Some(u);
-            }
-        } else if let Some(auth) = raw_authority
-            && let Ok(u) = auth.parse::<Uri>()
-        {
+            let u = uri_str.parse::<Uri>().map_err(|_| HpackError {
+                code: H2ErrorCode::PROTOCOL_ERROR,
+                msg: "invalid :path or authority URI in HTTP/2 headers",
+            })?;
+            decoded.uri = Some(u);
+        } else if let Some(auth) = raw_authority {
+            let u = auth.parse::<Uri>().map_err(|_| HpackError {
+                code: H2ErrorCode::PROTOCOL_ERROR,
+                msg: "invalid :authority URI in HTTP/2 headers",
+            })?;
             decoded.uri = Some(u);
         }
 
@@ -607,7 +616,9 @@ impl HpackDecoder {
 
             if let Some(h) = host_str {
                 let h_bytes = h.as_bytes();
-                if rem.len() >= 8 + h_bytes.len() {
+                if !h_bytes.iter().any(|&b| b == b'"' || b == b'\\')
+                    && rem.len() >= 8 + h_bytes.len()
+                {
                     push(&mut rem, b";host=\"");
                     push(&mut rem, h_bytes);
                     push(&mut rem, b"\"");
@@ -895,17 +906,20 @@ fn apply_resolved_header(
         });
     };
 
+    if (resolved.key_hash == KEY_CONNECTION && hname == http::header::CONNECTION)
+        || (resolved.key_hash == KEY_KEEP_ALIVE && hname.as_str() == "keep-alive")
+        || (resolved.key_hash == KEY_PROXY_CONNECTION && hname.as_str() == "proxy-connection")
+        || (resolved.key_hash == KEY_TRANSFER_ENCODING && hname == http::header::TRANSFER_ENCODING)
+        || (resolved.key_hash == KEY_UPGRADE && hname == http::header::UPGRADE)
+    {
+        return Err(HpackError {
+            code: H2ErrorCode::PROTOCOL_ERROR,
+            msg: "forbidden connection-specific header in HTTP/2",
+        });
+    }
+
     if is_ingress {
         if resolved.key_hash == KEY_X_REQUEST_ID && hname == X_REQUEST_ID {
-            return Ok(());
-        }
-        if (resolved.key_hash == KEY_CONNECTION && hname == http::header::CONNECTION)
-            || (resolved.key_hash == KEY_KEEP_ALIVE && hname.as_str() == "keep-alive")
-            || (resolved.key_hash == KEY_PROXY_CONNECTION && hname.as_str() == "proxy-connection")
-            || (resolved.key_hash == KEY_TRANSFER_ENCODING
-                && hname == http::header::TRANSFER_ENCODING)
-            || (resolved.key_hash == KEY_UPGRADE && hname == http::header::UPGRADE)
-        {
             return Ok(());
         }
         if has_forwarding {
@@ -932,14 +946,65 @@ fn apply_resolved_header(
         msg: "invalid HTTP/2 header value bytes",
     })?;
 
-    if is_ingress
-        && resolved.key_hash == KEY_TE
+    if resolved.key_hash == KEY_TE
         && hname == http::header::TE
         && !hval
             .to_str()
-            .is_ok_and(|s| s.trim().eq_ignore_ascii_case("trailers"))
+            .is_ok_and(|s| s.eq_ignore_ascii_case("trailers"))
     {
-        return Ok(());
+        return Err(HpackError {
+            code: H2ErrorCode::PROTOCOL_ERROR,
+            msg: "invalid TE header in HTTP/2 (only 'trailers' permitted)",
+        });
+    }
+
+    if resolved.key_hash == KEY_HOST && hname == http::header::HOST {
+        let host_str = hval.to_str().map_err(|_| HpackError {
+            code: H2ErrorCode::PROTOCOL_ERROR,
+            msg: "non-ASCII Host header in HTTP/2",
+        })?;
+        if let Some(auth) = raw_authority.as_deref() {
+            if !host_str.eq_ignore_ascii_case(auth) {
+                return Err(HpackError {
+                    code: H2ErrorCode::PROTOCOL_ERROR,
+                    msg: "HTTP/2 Host header mismatches :authority",
+                });
+            }
+            return Ok(());
+        }
+        if (*h2_mask & crate::headers::H2_BIT_HOST) != 0 {
+            return Err(HpackError {
+                code: H2ErrorCode::PROTOCOL_ERROR,
+                msg: "duplicate Host header in HTTP/2",
+            });
+        }
+    }
+
+    if hname == http::header::CONTENT_LENGTH {
+        let cl_bytes = hval.as_bytes();
+        if cl_bytes.is_empty() || !cl_bytes.iter().all(|b| b.is_ascii_digit()) {
+            return Err(HpackError {
+                code: H2ErrorCode::PROTOCOL_ERROR,
+                msg: "invalid Content-Length header in HTTP/2",
+            });
+        }
+        let parsed = std::str::from_utf8(cl_bytes)
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or(HpackError {
+                code: H2ErrorCode::PROTOCOL_ERROR,
+                msg: "Content-Length integer overflow in HTTP/2",
+            })?;
+        if let Some(prev) = decoded.declared_content_length {
+            if prev != parsed {
+                return Err(HpackError {
+                    code: H2ErrorCode::PROTOCOL_ERROR,
+                    msg: "conflicting Content-Length headers in HTTP/2",
+                });
+            }
+            return Ok(());
+        }
+        decoded.declared_content_length = Some(parsed);
     }
 
     let next = rem_slots.checked_sub(1).ok_or(HpackError {

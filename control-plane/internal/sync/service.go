@@ -205,12 +205,110 @@ func (s *Service) ReadWorkingDraft(ctx context.Context) (WorkingDraft, error) {
 }
 
 func (s *Service) TriggerAIRefresh(ctx context.Context) {
-	if s == nil || s.cached.Load() == nil {
+	if s == nil || s.cached.Load() == nil || s.aigwRepo == nil {
 		return
 	}
-	if _, err := s.PublishWorkingDraft(ctx, "ai gateway config updated", nil, "ai-gateway"); err != nil {
-		log.Printf("[Sync] auto-refresh after AI gateway mutation skipped: %v", err)
+	models, err := s.aigwRepo.ListAllAiModelsForSync(ctx)
+	if err != nil {
+		log.Printf("[Sync] AI refresh skipped (models): %v", err)
+		return
 	}
+	ups, err := s.aigwRepo.ListAllLlmUpstreamsForSync(ctx)
+	if err != nil {
+		log.Printf("[Sync] AI refresh skipped (upstreams): %v", err)
+		return
+	}
+	keys, err := s.aigwRepo.ListAllAiKeysForSync(ctx)
+	if err != nil {
+		log.Printf("[Sync] AI refresh skipped (keys): %v", err)
+		return
+	}
+	dec, err := s.repo.DecryptDraft(WorkingDraft{LlmUpstreams: ups})
+	if err != nil {
+		log.Printf("[Sync] AI refresh skipped (seal): %v", err)
+		return
+	}
+	aiDomain, err := buildAIDomain(models, dec.LlmUpstreams, keys)
+	if err != nil {
+		log.Printf("[Sync] AI refresh skipped (build): %v", err)
+		return
+	}
+	rel, compiled, err := s.repo.PatchActiveDomains(ctx, "ai gateway config updated", "ai-gateway", func(domains map[string]json.RawMessage) (bool, error) {
+		domains["ai"] = aiDomain
+		return true, nil
+	})
+	if err != nil {
+		log.Printf("[Sync] AI refresh skipped: %v", err)
+		return
+	}
+	if rel != nil && compiled != nil {
+		s.cached.Store(&cachedSnapshot{
+			Revision:    compiled.Revision,
+			ConfigHash:  compiled.ConfigHash,
+			BundleJSON:  compiled.BundleJSON,
+			ZstdPayload: compiled.ZstdPayload,
+			GzipPayload: compiled.GzipPayload,
+		})
+	}
+}
+
+func (s *Service) RefreshActiveETPCredentials(ctx context.Context, etpID, newKey, newSecret, createdBy string) (*Release, error) {
+	if s == nil || s.cached.Load() == nil {
+		return nil, nil
+	}
+	syncSecret := newSecret
+	if s.repo.dpSealer.Enabled() {
+		sealed, err := s.repo.dpSealer.SealBytes([]byte(newSecret), secretbox.AADETP(etpID))
+		if err != nil {
+			return nil, err
+		}
+		syncSecret = sealed
+	}
+	rel, compiled, err := s.repo.PatchActiveDomains(ctx, "rotate etp key "+etpID, createdBy, func(domains map[string]json.RawMessage) (bool, error) {
+		raw, ok := domains["etp"]
+		if !ok || len(raw) == 0 {
+			return false, nil
+		}
+		var doc struct {
+			SchemaVersion uint32           `json:"schema_version"`
+			ETPs          []map[string]any `json:"etps"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return false, err
+		}
+		updated := false
+		for i := range doc.ETPs {
+			if id, _ := doc.ETPs[i]["id"].(string); id == etpID {
+				doc.ETPs[i]["connection_key"] = newKey
+				doc.ETPs[i]["connection_secret"] = syncSecret
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			return false, nil
+		}
+		patched, err := json.Marshal(doc)
+		if err != nil {
+			return false, err
+		}
+		domains["etp"] = patched
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if rel != nil && compiled != nil {
+		s.cached.Store(&cachedSnapshot{
+			Revision:    compiled.Revision,
+			ConfigHash:  compiled.ConfigHash,
+			BundleJSON:  compiled.BundleJSON,
+			ZstdPayload: compiled.ZstdPayload,
+			GzipPayload: compiled.GzipPayload,
+		})
+		rel.DomainsJSON = secretbox.RedactJSON(rel.DomainsJSON, secretbox.AllConfigSecretKeys())
+	}
+	return rel, nil
 }
 
 func (s *Service) CompilePreview(ctx context.Context, draft WorkingDraft, nextRev uint64) (*CompiledBundle, error) {

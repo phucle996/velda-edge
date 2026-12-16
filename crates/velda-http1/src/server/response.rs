@@ -76,14 +76,22 @@ impl Http1ServerResponse {
 }
 
 #[inline]
-pub fn is_connection_close(headers: &HeaderWorkspace) -> bool {
-    if !crate::simd::h1_has_bit(headers.proto_mask(), crate::simd::H1_BIT_CONNECTION) {
+pub fn has_connection_token(headers: &HeaderWorkspace, token: &str) -> bool {
+    if crate::simd::h1_is_indexed(headers.proto_mask())
+        && !crate::simd::h1_has_bit(headers.proto_mask(), crate::simd::H1_BIT_CONNECTION)
+    {
         return false;
     }
     headers
-        .get_prehashed(&crate::simd::H1_KEY_CONNECTION)
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|s| s.eq_ignore_ascii_case("close"))
+        .iter()
+        .filter(|(name, _)| *name == http::header::CONNECTION)
+        .filter_map(|(_, h)| h.to_str().ok())
+        .any(|s| s.split(',').any(|t| t.trim().eq_ignore_ascii_case(token)))
+}
+
+#[inline]
+pub fn is_connection_close(headers: &HeaderWorkspace) -> bool {
+    has_connection_token(headers, "close")
 }
 
 fn encode_status_line(version: Version, status: StatusCode, dst: &mut BytesMut) {

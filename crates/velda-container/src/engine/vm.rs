@@ -341,6 +341,12 @@ pub(crate) fn resume_vm_slice(
     let grant = state
         .total_fuel_rem
         .min(state.slice_fuel.saturating_sub(state.fuel));
+    if grant == 0 && state.fuel == 0 {
+        return Err(ContainerTrap::OutOfFuel {
+            func_idx: state.cur_func_idx,
+            pc: state.pc as u32,
+        });
+    }
     state.total_fuel_rem -= grant;
     state.fuel = state.fuel.saturating_add(grant);
     run_vm_loop(module, arena, host, state)
@@ -366,7 +372,7 @@ fn run_vm_loop(
     let mut sp = state.sp;
     let mut pc = state.pc;
     let mut slice_fuel = state.fuel;
-    let total_fuel_rem = state.total_fuel_rem;
+    let mut total_fuel_rem = state.total_fuel_rem;
 
     let mut ops = module.funcs[cur_local_idx as usize].ops.as_ref();
     let mut br_tables = module.funcs[cur_local_idx as usize].br_tables.as_ref();
@@ -770,18 +776,72 @@ fn run_vm_loop(
                 let len = pop!() as u32 as usize;
                 let src = pop!() as u32;
                 let dst = pop!() as u32;
+                let bulk_cost = (len as u64) >> 6;
+                if bulk_cost > 0 {
+                    if slice_fuel.saturating_add(total_fuel_rem) < bulk_cost {
+                        state.fuel = 0;
+                        return Err(ContainerTrap::OutOfFuel {
+                            func_idx: cur_func_idx,
+                            pc: (pc - 1) as u32,
+                        });
+                    }
+                    if slice_fuel >= bulk_cost {
+                        slice_fuel -= bulk_cost;
+                    } else {
+                        let rem_cost = bulk_cost - slice_fuel;
+                        slice_fuel = 0;
+                        total_fuel_rem -= rem_cost;
+                        state.total_fuel_rem = total_fuel_rem;
+                    }
+                }
                 arena.memory_copy(dst, src, len, cur_func_idx)?;
             }
             Op::MemoryFill => {
                 let len = pop!() as u32 as usize;
                 let val = pop!() as u8;
                 let dst = pop!() as u32;
+                let bulk_cost = (len as u64) >> 6;
+                if bulk_cost > 0 {
+                    if slice_fuel.saturating_add(total_fuel_rem) < bulk_cost {
+                        state.fuel = 0;
+                        return Err(ContainerTrap::OutOfFuel {
+                            func_idx: cur_func_idx,
+                            pc: (pc - 1) as u32,
+                        });
+                    }
+                    if slice_fuel >= bulk_cost {
+                        slice_fuel -= bulk_cost;
+                    } else {
+                        let rem_cost = bulk_cost - slice_fuel;
+                        slice_fuel = 0;
+                        total_fuel_rem -= rem_cost;
+                        state.total_fuel_rem = total_fuel_rem;
+                    }
+                }
                 arena.memory_fill(dst, val, len, cur_func_idx)?;
             }
             Op::MemoryInit(seg_idx) => {
                 let len = pop!() as u32 as usize;
                 let src = pop!() as u32 as usize;
                 let dst = pop!() as u32;
+                let bulk_cost = (len as u64) >> 6;
+                if bulk_cost > 0 {
+                    if slice_fuel.saturating_add(total_fuel_rem) < bulk_cost {
+                        state.fuel = 0;
+                        return Err(ContainerTrap::OutOfFuel {
+                            func_idx: cur_func_idx,
+                            pc: (pc - 1) as u32,
+                        });
+                    }
+                    if slice_fuel >= bulk_cost {
+                        slice_fuel -= bulk_cost;
+                    } else {
+                        let rem_cost = bulk_cost - slice_fuel;
+                        slice_fuel = 0;
+                        total_fuel_rem -= rem_cost;
+                        state.total_fuel_rem = total_fuel_rem;
+                    }
+                }
                 arena.memory_init(seg_idx, dst, src, len, cur_func_idx)?;
             }
             Op::DataDrop(seg_idx) => {

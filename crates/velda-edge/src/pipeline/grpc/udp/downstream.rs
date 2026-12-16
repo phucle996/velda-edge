@@ -399,6 +399,7 @@ async fn process_grpc_udp_request(
                     &plan.arena,
                     post_hooks,
                     &req.state,
+                    &req.uri,
                     &req.headers,
                     &mut resp,
                 )
@@ -647,6 +648,7 @@ async fn process_grpc_udp_request(
             &plan.arena,
             post_hooks,
             &req.state,
+            &req.uri,
             &req.headers,
             &mut resp,
         )

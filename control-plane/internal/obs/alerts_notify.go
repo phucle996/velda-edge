@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/netguard"
 )
 
 type alertNotification struct {
@@ -35,9 +36,8 @@ func validateChannelSecrets(kind string, secrets map[string]string) error {
 		if rawURL == "" {
 			return errx.Validation("missing_webhook_url", "webhook_url is required")
 		}
-		u, err := url.Parse(rawURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return errx.Validation("invalid_webhook_url", "webhook_url must be a valid http:// or https:// URL")
+		if err := netguard.ValidateOutboundURL(rawURL, false); err != nil {
+			return errx.Validation("invalid_webhook_url", err.Error())
 		}
 	case AlertChannelTelegram:
 		if strings.TrimSpace(secrets["bot_token"]) == "" {
@@ -60,7 +60,7 @@ func dispatchNotification(ctx context.Context, ch alertChannelRecord, secrets ma
 	if raw, ok := ch.Config["timeout_sec"].(float64); ok && raw >= 2 && raw <= 30 {
 		timeoutSec = int(raw)
 	}
-	client := &http.Client{Timeout: time.Duration(timeoutSec) * time.Second}
+	client := netguard.SafeHTTPClient(time.Duration(timeoutSec)*time.Second, nil)
 
 	var targetURL string
 	var payload []byte
@@ -138,6 +138,10 @@ func dispatchNotification(ctx context.Context, ch alertChannelRecord, secrets ma
 		return res
 	}
 
+	if err := netguard.ValidateOutboundURL(targetURL, false); err != nil {
+		res.Error = "blocked target URL: " + err.Error()
+		return res
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
 	if err != nil {
 		res.Error = "failed to build outbound request"

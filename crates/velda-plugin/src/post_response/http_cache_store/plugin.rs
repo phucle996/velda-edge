@@ -216,6 +216,7 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
     fn on_response(
         &self,
         req_state: &velda_core::RequestState,
+        req_uri: &http::Uri,
         req_headers: &velda_core::HeaderWorkspace,
         resp: &mut L7Response,
     ) {
@@ -240,31 +241,58 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
         let mut computed_ttl = Duration::from_secs(self.config.default_ttl_secs.max(1));
         let mut is_public = false;
 
-        if self.config.respect_cache_control
-            && let Some(cc) = resp.headers.get_prehashed(&KEY_CACHE_CONTROL)
-        {
-            let parsed = parse_cache_control_fast(cc.as_bytes());
-            if parsed.is_no_cache_or_no_store() || (parsed.flags & CC_FLAG_PRIVATE) != 0 {
+        if self.config.respect_cache_control {
+            if let Some(req_cc) = req_headers
+                .get(http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok())
+                && req_cc.to_ascii_lowercase().contains("no-store")
+            {
                 resp.headers
                     .insert_prehashed(&KEY_X_CACHE, HeaderValue::from_static("BYPASS"));
                 return;
             }
-
-            if parsed.is_public_or_s_maxage() {
-                is_public = true;
-            }
-
-            if let Some(ttl_secs) = parsed.effective_ttl_secs() {
-                if ttl_secs == 0 {
+            if let Some(cc) = resp.headers.get_prehashed(&KEY_CACHE_CONTROL) {
+                let parsed = parse_cache_control_fast(cc.as_bytes());
+                if parsed.is_no_cache_or_no_store() || (parsed.flags & CC_FLAG_PRIVATE) != 0 {
                     resp.headers
                         .insert_prehashed(&KEY_X_CACHE, HeaderValue::from_static("BYPASS"));
                     return;
                 }
-                computed_ttl = Duration::from_secs(ttl_secs as u64);
+
+                if parsed.is_public_or_s_maxage() {
+                    is_public = true;
+                }
+
+                if let Some(ttl_secs) = parsed.effective_ttl_secs() {
+                    if ttl_secs == 0 {
+                        resp.headers
+                            .insert_prehashed(&KEY_X_CACHE, HeaderValue::from_static("BYPASS"));
+                        return;
+                    }
+                    computed_ttl = Duration::from_secs(ttl_secs as u64);
+                }
             }
         }
 
-        let has_auth = req_headers.contains_prehashed(&KEY_AUTHORIZATION);
+        if resp.headers.contains_key(http::header::SET_COOKIE)
+            || resp
+                .headers
+                .get(http::header::VARY)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| {
+                    v.split(',').any(|tok| {
+                        let t = tok.trim();
+                        t == "*" || (!t.is_empty() && !t.eq_ignore_ascii_case("accept-encoding"))
+                    })
+                })
+        {
+            resp.headers
+                .insert_prehashed(&KEY_X_CACHE, HeaderValue::from_static("BYPASS"));
+            return;
+        }
+
+        let has_auth = req_headers.contains_prehashed(&KEY_AUTHORIZATION)
+            || req_headers.contains_key(http::header::COOKIE);
         if has_auth && self.config.bypass_authenticated_requests && !self.auth_in_key && !is_public
         {
             resp.headers
@@ -282,9 +310,12 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
             return;
         }
 
-        let hash = self
-            .storage
-            .route_key_hash(req_state, req_headers, &self.compiled_key_headers);
+        let hash = self.storage.route_key_hash(
+            req_state,
+            req_uri,
+            req_headers,
+            &self.compiled_key_headers,
+        );
 
         let content_type = resp.headers.get_prehashed(&KEY_CONTENT_TYPE).cloned();
         let encoding = resp
@@ -374,17 +405,18 @@ mod tests {
             http::header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache"),
         );
-        plugin.on_response(&req_state, &req_headers, &mut resp_no_cache);
+        let uri = http::Uri::from_static("/items/1");
+        plugin.on_response(&req_state, &uri, &req_headers, &mut resp_no_cache);
         assert_eq!(resp_no_cache.headers.get(&X_CACHE).unwrap(), "BYPASS");
 
-        let hash = storage.route_key_hash(&req_state, &req_headers, &[]);
+        let hash = storage.route_key_hash(&req_state, &uri, &req_headers, &[]);
         assert!(storage.get(hash).is_none());
 
         req_state.set_method(HttpMethod::Post);
         let mut resp_post = L7Response::from_bytes(StatusCode::OK, b"created".as_slice());
-        plugin.on_response(&req_state, &req_headers, &mut resp_post);
+        plugin.on_response(&req_state, &uri, &req_headers, &mut resp_post);
         assert!(resp_post.headers.get(&X_CACHE).is_none());
-        let post_hash = storage.route_key_hash(&req_state, &req_headers, &[]);
+        let post_hash = storage.route_key_hash(&req_state, &uri, &req_headers, &[]);
         assert!(storage.get(post_hash).is_none());
     }
 }

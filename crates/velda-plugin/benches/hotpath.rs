@@ -162,6 +162,7 @@ fn main() {
         || header_mut.on_upstream_request(&mut req, &mut targets),
     ));
 
+    let req_uri = http::Uri::from_static("/api/v1/orders");
     let mut resp = L7Response::new(
         StatusCode::OK,
         Version::HTTP_11,
@@ -174,7 +175,7 @@ fn main() {
         2_000,
         || {
             resp.headers.clear();
-            security_headers.on_response(&req_state, &req_headers, &mut resp);
+            security_headers.on_response(&req_state, &req_uri, &req_headers, &mut resp);
         },
     ));
     results.push(measure(
@@ -183,7 +184,7 @@ fn main() {
         5_000,
         || {
             resp.headers.clear();
-            cors.on_response(&req_state, &req_headers, &mut resp);
+            cors.on_response(&req_state, &req_uri, &req_headers, &mut resp);
         },
     ));
 

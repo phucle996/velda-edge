@@ -699,7 +699,7 @@ func (s *Service) rotateETPKey() gin.HandlerFunc {
 			return
 		}
 		var rev uint64
-		if rel, pubErr := s.syncSvc.PublishWorkingDraft(c.Request.Context(), "rotate etp key "+id, nil, actor.Username); pubErr == nil && rel != nil {
+		if rel, pubErr := s.syncSvc.RefreshActiveETPCredentials(c.Request.Context(), id, newKey, newSecret, actor.Username); pubErr == nil && rel != nil {
 			rev = rel.Revision
 		}
 		c.JSON(http.StatusOK, gin.H{

@@ -748,15 +748,17 @@ mod tests {
         let body_diff_sys = br#"{"model":"smollm2","stream":true,"messages":[{"role":"system","content":"be verbose"},{"role":"user","content":"what is rust"}]}"#;
         let body_tools = br#"{"model":"smollm2","stream":true,"tools":[{"type":"function"}],"messages":[{"role":"user","content":"what is rust"}]}"#;
 
-        let q1 = extract_cache_query(1, b"smollm2", body_a).unwrap();
-        let q1_norm = extract_cache_query(1, b"smollm2", body_a_norm).unwrap();
-        let q_tenant2 = extract_cache_query(2, b"smollm2", body_a).unwrap();
-        let q_sys2 = extract_cache_query(1, b"smollm2", body_diff_sys).unwrap();
+        let k1 = [1u8; 32];
+        let k2 = [2u8; 32];
+        let q1 = extract_cache_query(&k1, b"smollm2", body_a).unwrap();
+        let q1_norm = extract_cache_query(&k1, b"smollm2", body_a_norm).unwrap();
+        let q_tenant2 = extract_cache_query(&k2, b"smollm2", body_a).unwrap();
+        let q_sys2 = extract_cache_query(&k1, b"smollm2", body_diff_sys).unwrap();
         assert_eq!(q1.namespace_hash, q1_norm.namespace_hash);
         assert_eq!(q1.exact_hash, q1_norm.exact_hash);
         assert_ne!(q1.namespace_hash, q_tenant2.namespace_hash);
         assert_ne!(q1.namespace_hash, q_sys2.namespace_hash);
-        assert!(extract_cache_query(1, b"smollm2", body_tools).is_none());
+        assert!(extract_cache_query(&k1, b"smollm2", body_tools).is_none());
 
         let emb_resp = br#"{"data":[{"embedding":[0.6,0.8,0.0]}]}"#;
         let qv1 = parse_embedding_vector(emb_resp).unwrap();

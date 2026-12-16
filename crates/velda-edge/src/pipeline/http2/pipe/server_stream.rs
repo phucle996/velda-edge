@@ -177,6 +177,7 @@ pub(crate) async fn serve_h1(
             &plan.arena,
             post_hooks,
             req_state,
+            &req_head.uri,
             h1_req_headers,
             &mut l7_resp,
         )
@@ -307,6 +308,7 @@ async fn forward_server_stream(
             &plan.arena,
             post_hooks,
             req_state,
+            &req_head.uri,
             &req_head.headers,
             &mut l7_resp,
         )
@@ -624,6 +626,7 @@ pub(crate) async fn serve_h3(
             &plan.arena,
             post_hooks,
             req_state,
+            &l7_req.uri,
             &l7_req.headers,
             &mut l7_resp,
         )

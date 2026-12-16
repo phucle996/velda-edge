@@ -533,6 +533,7 @@ impl PostResponsePlugin for CustomScriptPlugin {
     fn on_response(
         &self,
         req_state: &RequestState,
+        _req_uri: &http::Uri,
         _req_headers: &HeaderWorkspace,
         resp: &mut L7Response,
     ) {

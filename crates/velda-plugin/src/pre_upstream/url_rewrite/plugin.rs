@@ -447,7 +447,14 @@ impl PreUpstreamPlugin for UrlRewritePlugin {
         let Ok(pq) = PathAndQuery::from_maybe_shared(buf.freeze()) else {
             return Action::Status(Reason::BadRequest);
         };
-        if !pq.path().starts_with('/') {
+        let p = pq.path();
+        if !p.starts_with('/')
+            || p.contains('\\')
+            || p.split('/').any(|seg| {
+                let base = seg.split(';').next().unwrap_or(seg);
+                matches!(base, "." | "..")
+            })
+        {
             return Action::Status(Reason::BadRequest);
         }
 

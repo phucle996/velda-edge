@@ -35,6 +35,7 @@ pub struct GrpcUdpRequestEvent {
 struct StreamSlot {
     wire_buf: BytesMut,
     body_buf: Option<BytesMut>,
+    body_bytes_received: usize,
     request: Option<L7Request>,
 }
 
@@ -346,6 +347,16 @@ impl GrpcUdpEngine {
             match decode_udp_frame(&mut slot.wire_buf) {
                 Ok(Some(frame)) => match frame {
                     UdpFrame::Headers(payload) => {
+                        if payload.len() > 65536 {
+                            let _ = conn
+                                .recv_stream(id)
+                                .stop(quinn_proto::VarInt::from_u32(0x0107));
+                            streams.remove(&(handle, id));
+                            return;
+                        }
+                        if slot.request.is_some() {
+                            continue;
+                        }
                         let ingress_nanos = velda_core::clock::now_unix_nanos();
                         let (_id, req_id) = velda_core::request_id::next_request_id(ingress_nanos);
                         match decode_qpack_ingress(
@@ -356,9 +367,17 @@ impl GrpcUdpEngine {
                             },
                         ) {
                             Ok(decoded) => {
+                                let (Some(method), Some(uri)) = (decoded.method, decoded.uri)
+                                else {
+                                    let _ = conn
+                                        .recv_stream(id)
+                                        .stop(quinn_proto::VarInt::from_u32(0x010e));
+                                    streams.remove(&(handle, id));
+                                    return;
+                                };
                                 let mut req = L7Request::new(
-                                    decoded.method.unwrap_or(velda_core::HttpMethod::Post),
-                                    decoded.uri.unwrap_or_else(|| http::Uri::from_static("/")),
+                                    method,
+                                    uri,
                                     http::Version::HTTP_3,
                                     decoded.headers,
                                     Body::Empty,
@@ -377,27 +396,41 @@ impl GrpcUdpEngine {
                         }
                     }
                     UdpFrame::Data(payload) => {
-                        if let Some(ref mut req) = slot.request {
-                            match req.body {
-                                Body::Empty => {
-                                    if let Some(ref mut body_buf) = slot.body_buf {
-                                        body_buf.extend_from_slice(&payload);
-                                    } else {
-                                        req.body = Body::Bytes(payload);
-                                    }
-                                }
-                                Body::Bytes(_) | Body::Region(_) => {
-                                    let existing = req.body.as_slice();
-                                    let mut body_buf = BytesMut::with_capacity(
-                                        (existing.len() + payload.len())
-                                            .max(8192)
-                                            .next_power_of_two(),
-                                    );
-                                    body_buf.extend_from_slice(existing);
+                        let Some(ref mut req) = slot.request else {
+                            let _ = conn
+                                .recv_stream(id)
+                                .stop(quinn_proto::VarInt::from_u32(0x0105));
+                            streams.remove(&(handle, id));
+                            return;
+                        };
+                        let new_len = slot.body_bytes_received.saturating_add(payload.len());
+                        if new_len > max_message_size.saturating_add(5) {
+                            let _ = conn
+                                .recv_stream(id)
+                                .stop(quinn_proto::VarInt::from_u32(0x010e));
+                            streams.remove(&(handle, id));
+                            return;
+                        }
+                        slot.body_bytes_received = new_len;
+                        match req.body {
+                            Body::Empty => {
+                                if let Some(ref mut body_buf) = slot.body_buf {
                                     body_buf.extend_from_slice(&payload);
-                                    req.body = Body::Empty;
-                                    slot.body_buf = Some(body_buf);
+                                } else {
+                                    req.body = Body::Bytes(payload);
                                 }
+                            }
+                            Body::Bytes(_) | Body::Region(_) => {
+                                let existing = req.body.as_slice();
+                                let mut body_buf = BytesMut::with_capacity(
+                                    (existing.len() + payload.len())
+                                        .max(8192)
+                                        .next_power_of_two(),
+                                );
+                                body_buf.extend_from_slice(existing);
+                                body_buf.extend_from_slice(&payload);
+                                req.body = Body::Empty;
+                                slot.body_buf = Some(body_buf);
                             }
                         }
                     }

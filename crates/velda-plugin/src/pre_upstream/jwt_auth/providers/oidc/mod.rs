@@ -284,22 +284,9 @@ fn parse_jwk(
                 },
             })
         }
-        "OCT" => {
-            let raw = b64(v
-                .get("k")
-                .and_then(|x| x.as_str())
-                .ok_or_else(|| PluginError::Config("missing k".into()))?)?;
-            let alg = decl.unwrap_or_else(|| {
-                default_alg
-                    .filter(|a| a.is_symmetric())
-                    .unwrap_or(JwtAlgorithm::HS256)
-            });
-            Ok(KeyEntrySpec {
-                raw_kid: kid,
-                alg,
-                key: VerifierKey::from_hmac_bytes(alg, &raw)?,
-            })
-        }
+        "OCT" => Err(PluginError::Config(
+            "symmetric 'oct' keys are forbidden in remote OIDC JWKS".into(),
+        )),
         o => Err(PluginError::Config(format!("kty '{o}'"))),
     }
 }

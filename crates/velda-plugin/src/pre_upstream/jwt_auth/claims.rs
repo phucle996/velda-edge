@@ -273,30 +273,31 @@ impl<'de, 'a, 's> Visitor<'de> for PayloadRootSeed<'a, 's> {
         Ok(())
     }
 
-    fn visit_bool<E>(self, _v: bool) -> Result<(), E> {
-        Ok(())
+    fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<(), E> {
+        Err(E::custom("JWT payload must be a JSON object"))
     }
-    fn visit_i64<E>(self, _v: i64) -> Result<(), E> {
-        Ok(())
+    fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<(), E> {
+        Err(E::custom("JWT payload must be a JSON object"))
     }
-    fn visit_u64<E>(self, _v: u64) -> Result<(), E> {
-        Ok(())
+    fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<(), E> {
+        Err(E::custom("JWT payload must be a JSON object"))
     }
-    fn visit_f64<E>(self, _v: f64) -> Result<(), E> {
-        Ok(())
+    fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<(), E> {
+        Err(E::custom("JWT payload must be a JSON object"))
     }
-    fn visit_str<E>(self, _v: &str) -> Result<(), E> {
-        Ok(())
+    fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<(), E> {
+        Err(E::custom("JWT payload must be a JSON object"))
     }
-    fn visit_unit<E>(self) -> Result<(), E> {
-        Ok(())
+    fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+        Err(E::custom("JWT payload must be a JSON object"))
     }
-    fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
+    fn visit_seq<A>(self, _seq: A) -> Result<(), A::Error>
     where
         A: SeqAccess<'de>,
     {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(())
+        Err(serde::de::Error::custom(
+            "JWT payload must be a JSON object",
+        ))
     }
 }
 
@@ -1157,7 +1158,7 @@ mod tests {
 
         assert_eq!(
             eval_jwt_payload_streaming(br#"[1, 2, 3]"#, true, 0, None, None, &[], &[], 1000).err(),
-            Some(JwtVerifyError::MissingExp)
+            Some(JwtVerifyError::MalformedToken)
         );
     }
 }

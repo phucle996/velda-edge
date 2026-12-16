@@ -229,6 +229,7 @@ impl PostResponsePlugin for CorsResponsePlugin {
     fn on_response(
         &self,
         _req_state: &velda_core::RequestState,
+        _req_uri: &http::Uri,
         req_headers: &HeaderWorkspace,
         resp: &mut L7Response,
     ) {
@@ -315,8 +316,10 @@ mod tests {
         let mut resp = L7Response::empty(StatusCode::OK);
         let mut req_headers = HeaderWorkspace::default();
         req_headers.insert(ORIGIN, HeaderValue::from_static("https://random.com"));
+        let uri = http::Uri::from_static("/cors");
         wildcard.on_response(
             &velda_core::RequestState::default(),
+            &uri,
             &req_headers,
             &mut resp,
         );
@@ -344,6 +347,7 @@ mod tests {
         );
         plugin.on_response(
             &velda_core::RequestState::default(),
+            &uri,
             &req_headers,
             &mut resp,
         );
@@ -371,6 +375,7 @@ mod tests {
         bad_headers.insert(ORIGIN, HeaderValue::from_static("https://evil.com"));
         plugin.on_response(
             &velda_core::RequestState::default(),
+            &uri,
             &bad_headers,
             &mut disallowed_resp,
         );

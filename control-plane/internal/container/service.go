@@ -234,9 +234,15 @@ func (s *Service) Simulate(ctx context.Context, in SimulateRequest) (map[string]
 		}
 		simIn["wasm_zstd_base64"] = base64.StdEncoding.EncodeToString(rec.WasmZstd)
 	} else if b64 := strings.TrimSpace(in.WasmBase64); b64 != "" {
+		if base64.StdEncoding.DecodedLen(len(b64)) > maxWasmUploadBytes+4 {
+			return nil, errx.Validation("wasm_too_large", "WebAssembly binary exceeds 16 MiB limit")
+		}
 		raw, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil {
 			return nil, errx.Validation("invalid_base64", err.Error())
+		}
+		if len(raw) > maxWasmUploadBytes {
+			return nil, errx.Validation("wasm_too_large", "WebAssembly binary exceeds 16 MiB limit")
 		}
 		if !isWasmMagic(raw) {
 			return nil, errx.Validation("invalid_wasm", "invalid WebAssembly binary: missing \\0asm header")

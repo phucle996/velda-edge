@@ -159,6 +159,11 @@ pub fn validate_cors_preflight_config(
     }
 
     for header in &cfg.allowed_headers {
+        if header.trim() == "*" && cfg.allow_credentials {
+            return Err(PluginError::Config(format!(
+                "Plugin '{plugin_id}': wildcard '*' in allowed_headers is forbidden when allow_credentials is true"
+            )));
+        }
         if !is_valid_header_name(header) {
             return Err(PluginError::Config(format!(
                 "Plugin '{plugin_id}': invalid HTTP header name '{header}' in allowed_headers"

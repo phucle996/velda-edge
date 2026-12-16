@@ -17,9 +17,13 @@ const (
 	defaultMemoryBytes = 4 * 1024 * 1024
 	maxMemoryBytes     = 64 * 1024 * 1024
 	defaultLogBytes    = 16 * 1024
+	maxLogBytes        = 64 * 1024
 	defaultCallDepth   = 256
+	maxCallDepth       = 1024
 	defaultFuelLimit   = 50000000
+	maxFuelLimit       = 100000000
 	defaultCodeBytes   = 4 * 1024 * 1024
+	maxCodeBytes       = 4 * 1024 * 1024
 	maxETPBindings     = 64
 )
 
@@ -39,16 +43,19 @@ func normalizeContainerLimits(in *ContainerLimits) ContainerLimits {
 		return d
 	}
 	if in.MaxMemoryBytes != 0 {
-		d.MaxMemoryBytes = in.MaxMemoryBytes
+		d.MaxMemoryBytes = min(max(in.MaxMemoryBytes, minMemoryBytes), maxMemoryBytes)
+	}
+	if in.MaxLogBytes != 0 {
+		d.MaxLogBytes = min(in.MaxLogBytes, maxLogBytes)
 	}
 	if in.MaxCallDepth != 0 {
-		d.MaxCallDepth = in.MaxCallDepth
+		d.MaxCallDepth = min(in.MaxCallDepth, maxCallDepth)
 	}
 	if in.MaxFuel != 0 {
-		d.MaxFuel = in.MaxFuel
+		d.MaxFuel = min(in.MaxFuel, maxFuelLimit)
 	}
 	if in.MaxCodeBytes != 0 {
-		d.MaxCodeBytes = in.MaxCodeBytes
+		d.MaxCodeBytes = min(in.MaxCodeBytes, maxCodeBytes)
 	}
 	return d
 }

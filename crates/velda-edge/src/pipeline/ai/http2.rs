@@ -320,7 +320,7 @@ async fn handle_ai_h2_stream(
         let cache_start = fast_now();
         let (hit, state) = lookup_ai_cache(
             cache_rt,
-            key_idx,
+            &ai_rt.keys.entries[key_idx as usize].key_hash,
             scan.model,
             &body_buf,
             cache_bypass,

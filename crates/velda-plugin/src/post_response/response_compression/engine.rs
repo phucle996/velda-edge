@@ -127,10 +127,15 @@ pub fn encode_zstd(data: &[u8], level: i32) -> std::io::Result<Bytes> {
             let mut scratch = buf.borrow_mut();
             scratch.clear();
             scratch.reserve(max_dest_len);
-            match compressor.compress_to_buffer(data, &mut *scratch) {
+            let res = match compressor.compress_to_buffer(data, &mut *scratch) {
                 Ok(_) => Ok(streaming_to_bytes(&scratch)),
                 Err(_) => encode_zstd_fallback(data, level),
+            };
+            if scratch.capacity() > 262_144 {
+                scratch.clear();
+                scratch.shrink_to(65_536);
             }
+            res
         })
     })
 }

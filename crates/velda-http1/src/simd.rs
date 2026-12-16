@@ -711,32 +711,40 @@ pub(crate) fn parse_headers_into_workspace(
             if host_count > 1 {
                 return Err(cold_smuggling_error("Multiple Host headers in request"));
             }
-            if enrich.is_some() {
-                host_header = Some(value.clone());
+            let hb = value.as_bytes();
+            if hb.is_empty()
+                || hb
+                    .iter()
+                    .any(|&b| matches!(b, b' ' | b'\t' | b'/' | b'@' | b'"' | b'\\' | b'?' | b'#'))
+            {
+                return Err(cold_parse_error("Invalid Host header syntax"));
             }
+            host_header = Some(value.clone());
         } else if key_hash == KEY_CONTENT_LENGTH && name == CONTENT_LENGTH {
             content_length_count += 1;
             let parsed_cl = parse_ascii_digits(value.as_bytes())?;
-            if let Some(prev) = content_length
-                && prev != parsed_cl
-            {
-                return Err(cold_smuggling_error(if is_response {
-                    "Multiple conflicting Content-Length headers in response"
-                } else {
-                    "Multiple conflicting Content-Length headers"
-                }));
+            if let Some(prev) = content_length {
+                if prev != parsed_cl {
+                    return Err(cold_smuggling_error(if is_response {
+                        "Multiple conflicting Content-Length headers in response"
+                    } else {
+                        "Multiple conflicting Content-Length headers"
+                    }));
+                }
+                offset = next_offset;
+                continue;
             }
             content_length = Some(parsed_cl);
         } else if key_hash == KEY_TRANSFER_ENCODING && name == TRANSFER_ENCODING {
+            if has_transfer_encoding {
+                return Err(cold_smuggling_error(
+                    "Multiple Transfer-Encoding headers are forbidden",
+                ));
+            }
             has_transfer_encoding = true;
             let val_str = std::str::from_utf8(value.as_bytes())
                 .map_err(|_| cold_parse_error("Invalid non-UTF8 Transfer-Encoding"))?;
-            if val_str
-                .split(',')
-                .next_back()
-                .map(str::trim)
-                .is_some_and(|c| c.eq_ignore_ascii_case("chunked"))
-            {
+            if val_str.trim().eq_ignore_ascii_case("chunked") {
                 is_chunked = true;
             } else {
                 return Err(cold_parse_error(format!(

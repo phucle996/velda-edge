@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
              USAGE:\n    velda-edge [OPTIONS|SUBCOMMAND]\n\n\
              SUBCOMMANDS:\n    keygen [--out <dir>] [--force]    Generate X25519 dp-seal.pub, dp-seal.key, and cp-local.key\n\n\
              OPTIONS:\n    -v, --version, version    Print version and build provenance information\n    -h, --help, help          Print help information\n\n\
-             ENVIRONMENT:\n    VELDA_RUNTIME_DIR             Directory containing compiled runtime profiles and configurations\n    VELDA_DP_SEAL_KEY_FILE        Path to X25519 PKCS#8 private key PEM for RAM unsealing\n    VELDA_DP_SEAL_KEY_PREV_FILES  Comma-separated paths to previous X25519 private key PEMs for rotation\n"
+             ENVIRONMENT:\n    VELDA_STORAGE_DIR             Storage directory containing compiled runtime/ and artifacts/\n    VELDA_SOCKET_PATH             Unix domain socket path for velda-sync IPC notifications\n    VELDA_DP_SEAL_KEY_FILE        Path to X25519 PKCS#8 private key PEM for RAM unsealing\n    VELDA_DP_SEAL_KEY_PREV_FILES  Comma-separated paths to previous X25519 private key PEMs for rotation\n"
         );
         return Ok(());
     }

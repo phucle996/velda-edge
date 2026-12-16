@@ -30,17 +30,16 @@ pub fn encode_request_head(
 
     encode_request_line(*method, uri, dst);
     for (name, val) in headers.iter() {
+        if *name == http::header::CONTENT_LENGTH || *name == http::header::TRANSFER_ENCODING {
+            continue;
+        }
         dst.put_slice(name.as_str().as_bytes());
         dst.put_slice(b": ");
         dst.put_slice(val.as_bytes());
         dst.put_slice(b"\r\n");
     }
 
-    if let Some(len) = body_len
-        && (!crate::simd::h1_has_bit(headers.proto_mask(), crate::simd::H1_BIT_CONTENT_LENGTH)
-            || (!crate::simd::h1_is_indexed(headers.proto_mask())
-                && !headers.contains_prehashed(&crate::simd::H1_KEY_CONTENT_LENGTH)))
-    {
+    if let Some(len) = body_len {
         dst.put_slice(b"content-length: ");
         let mut itoa_buf = itoa::Buffer::new();
         dst.put_slice(itoa_buf.format(len).as_bytes());
@@ -185,21 +184,14 @@ pub fn encode_request_head_chunked(head: &Http1ServerRequestHead, write_buf: &mu
     write_buf.reserve(128 + head.headers.len() * 48);
     encode_request_line(head.method, &head.uri, write_buf);
 
-    let mut has_te = false;
     for (name, val) in head.headers.iter() {
-        if *name == http::header::CONTENT_LENGTH {
+        if *name == http::header::CONTENT_LENGTH || *name == http::header::TRANSFER_ENCODING {
             continue;
-        }
-        if *name == http::header::TRANSFER_ENCODING {
-            has_te = true;
         }
         write_buf.put_slice(name.as_str().as_bytes());
         write_buf.put_slice(b": ");
         write_buf.put_slice(val.as_bytes());
         write_buf.put_slice(b"\r\n");
     }
-    if !has_te {
-        write_buf.put_slice(b"transfer-encoding: chunked\r\n");
-    }
-    write_buf.put_slice(b"\r\n");
+    write_buf.put_slice(b"transfer-encoding: chunked\r\n\r\n");
 }

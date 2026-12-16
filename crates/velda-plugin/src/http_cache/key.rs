@@ -36,13 +36,39 @@ pub fn compile_key_headers(header_names: &[String]) -> Result<Box<[CompiledKeyHe
 pub fn hash_route_request(
     route_id: u16,
     method: HttpMethod,
+    uri: &http::Uri,
     headers: &HeaderWorkspace,
     key_headers: &[CompiledKeyHeader],
 ) -> u64 {
+    static BOOT_SALT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let salt = *BOOT_SALT.get_or_init(|| {
+        let mut raw = [0u8; 8];
+        let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw);
+        u64::from_le_bytes(raw) | 1
+    });
+
     let mut hasher = FxHasher::default();
+    hasher.write_u64(salt);
     hasher.write_u16(route_id);
     hasher.write_u8(method as u8);
     hasher.write_u8(0xff);
+
+    if let Some(host) = headers
+        .get(http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| uri.host())
+    {
+        for b in host.as_bytes() {
+            hasher.write_u8(b.to_ascii_lowercase());
+        }
+    }
+    hasher.write_u8(0xfe);
+    hasher.write(uri.path().as_bytes());
+    hasher.write_u8(0xfd);
+    if let Some(q) = uri.query() {
+        hasher.write(q.as_bytes());
+    }
+    hasher.write_u8(0xfc);
 
     for hdr in key_headers {
         hasher.write(hdr.canonical_name.as_bytes());
@@ -97,35 +123,41 @@ mod tests {
         ws1.insert("x-tenant-id", HeaderValue::from_static("acme"));
         ws1.insert("x-user-id", HeaderValue::from_static("u42"));
 
+        let u1 = http::Uri::from_static("/users/1");
+        let u2 = http::Uri::from_static("/users/2");
         assert_eq!(
-            hash_route_request(7, HttpMethod::Get, &ws1, &h_ab),
-            hash_route_request(7, HttpMethod::Get, &ws1, &h_ba)
+            hash_route_request(7, HttpMethod::Get, &u1, &ws1, &h_ab),
+            hash_route_request(7, HttpMethod::Get, &u1, &ws1, &h_ba)
+        );
+        assert_ne!(
+            hash_route_request(7, HttpMethod::Get, &u1, &ws1, &h_ab),
+            hash_route_request(7, HttpMethod::Get, &u2, &ws1, &h_ab)
         );
 
         assert_ne!(
-            hash_route_request(7, HttpMethod::Get, &ws1, &h_ab),
-            hash_route_request(8, HttpMethod::Get, &ws1, &h_ab)
+            hash_route_request(7, HttpMethod::Get, &u1, &ws1, &h_ab),
+            hash_route_request(8, HttpMethod::Get, &u1, &ws1, &h_ab)
         );
 
         assert_ne!(
-            hash_route_request(7, HttpMethod::Get, &ws1, &h_ab),
-            hash_route_request(7, HttpMethod::Head, &ws1, &h_ab)
+            hash_route_request(7, HttpMethod::Get, &u1, &ws1, &h_ab),
+            hash_route_request(7, HttpMethod::Head, &u1, &ws1, &h_ab)
         );
 
         let mut ws2 = HeaderWorkspace::new(4);
         ws2.insert("x-tenant-id", HeaderValue::from_static("acme"));
         ws2.insert("x-user-id", HeaderValue::from_static("u99"));
         assert_ne!(
-            hash_route_request(7, HttpMethod::Get, &ws1, &h_ab),
-            hash_route_request(7, HttpMethod::Get, &ws2, &h_ab)
+            hash_route_request(7, HttpMethod::Get, &u1, &ws1, &h_ab),
+            hash_route_request(7, HttpMethod::Get, &u1, &ws2, &h_ab)
         );
 
         let ws_missing = HeaderWorkspace::new(2);
         let mut ws_empty = HeaderWorkspace::new(2);
         ws_empty.insert("x-tenant-id", HeaderValue::from_static(""));
         assert_ne!(
-            hash_route_request(7, HttpMethod::Get, &ws_missing, &h_ab),
-            hash_route_request(7, HttpMethod::Get, &ws_empty, &h_ab)
+            hash_route_request(7, HttpMethod::Get, &u1, &ws_missing, &h_ab),
+            hash_route_request(7, HttpMethod::Get, &u1, &ws_empty, &h_ab)
         );
     }
 }

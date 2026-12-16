@@ -185,15 +185,23 @@ func TestProfileAvatarSessionsAnd2FA(t *testing.T) {
 		t.Fatalf("mfa verify with recovery code: %d %s", wVerify.Code, wVerify.Body.String())
 	}
 
-	if wDis := doJSON(r, http.MethodPost, "/api/v1/auth/me/2fa/disable", map[string]any{
+	if wReplay := doJSON(r, http.MethodPost, "/api/v1/auth/me/2fa/disable", map[string]any{
 		"current_password": "admin-pass-123",
 		"code":             totpCodeNow(t, setupResp.Secret),
+	}, nil, c1); wReplay.Code != http.StatusUnauthorized {
+		t.Fatalf("expected TOTP replay within same step to be rejected, got %d %s", wReplay.Code, wReplay.Body.String())
+	}
+
+	if wDis := doJSON(r, http.MethodPost, "/api/v1/auth/me/2fa/disable", map[string]any{
+		"current_password": "admin-pass-123",
+		"code":             confirmResp.RecoveryCodes[1],
 	}, nil, c1); wDis.Code != http.StatusNoContent {
 		t.Fatalf("disable 2fa: %d %s", wDis.Code, wDis.Body.String())
 	}
 }
 
 func TestOIDCStrictExplicitLinkAndLogin(t *testing.T) {
+	t.Setenv("VELDA_ALLOW_PRIVATE_UPSTREAMS", "1")
 	r := setupAccountTest(t)
 	wLoginAdmin := doJSON(r, http.MethodPost, "/api/v1/auth/login", map[string]string{
 		"username": "admin",

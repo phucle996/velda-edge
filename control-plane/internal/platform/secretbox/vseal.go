@@ -65,6 +65,7 @@ func GenerateDPKeypairPEM() (publicPEM, privatePEM, keyIDHex string, err error) 
 	if err != nil {
 		return "", "", "", err
 	}
+	defer clear(pkcs8)
 	spki, err := x509.MarshalPKIXPublicKey(priv.PublicKey())
 	if err != nil {
 		return "", "", "", err
@@ -72,6 +73,7 @@ func GenerateDPKeypairPEM() (publicPEM, privatePEM, keyIDHex string, err error) 
 	sum := sha256.Sum256(priv.PublicKey().Bytes())
 	pubBlock := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki})
 	privBlock := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+	defer clear(privBlock)
 	return string(pubBlock), string(privBlock), hex.EncodeToString(sum[:vsealKeyIDLen]), nil
 }
 
@@ -167,6 +169,7 @@ func (s *DPSealer) SealBytes(plain []byte, aad string) (string, error) {
 	}
 	compressed := enc.EncodeAll(plain, make([]byte, 0, len(plain)))
 	_ = enc.Close()
+	defer clear(compressed)
 
 	block, err := aes.NewCipher(aeadKey)
 	if err != nil {
@@ -371,6 +374,7 @@ func (u *DPUnsealer) UnsealBytes(envelope, aad string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(compressed)
 	dec, err := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(16*1024*1024))
 	if err != nil {
 		return nil, err

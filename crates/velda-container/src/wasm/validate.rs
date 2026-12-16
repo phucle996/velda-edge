@@ -672,6 +672,9 @@ impl<'a> FuncValidator<'a> {
         self.ops.push(op);
         if !matches!(op, Op::ConsumeFuel(_)) {
             self.cur_block_ops = self.cur_block_ops.saturating_add(1);
+            if self.cur_block_ops >= 4096 {
+                self.begin_fuel_block();
+            }
         }
         idx
     }

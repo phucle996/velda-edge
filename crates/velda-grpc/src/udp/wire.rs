@@ -73,6 +73,8 @@ pub static STATIC_TABLE: [(&str, &str); 99] = [
     ("strict-transport-security", "max-age=31536000; includesubdomains"),
     ("vary", "accept-encoding"),
     ("vary", "origin"),
+    ("x-content-type-options", "nosniff"),
+    ("x-xss-protection", "1; mode=block"),
     (":status", "100"),
     (":status", "204"),
     (":status", "206"),
@@ -99,18 +101,16 @@ pub static STATIC_TABLE: [(&str, &str); 99] = [
     ("early-data", "1"),
     ("expect-ct", ""),
     ("forwarded", ""),
-    ("if-range", ""),
-    ("origin", ""),
-    ("purpose", "prefetch"),
     ("server", ""),
+    ("origin", ""),
     ("timing-allow-origin", "*"),
-    ("upgrade-insecure-requests", "1"),
-    ("user-agent", ""),
-    ("x-content-type-options", "nosniff"),
+    ("x-forwarded-for", ""),
     ("x-frame-options", "deny"),
     ("x-frame-options", "sameorigin"),
-    ("x-xss-protection", "1; mode=block"),
-    (":status", "502"),
+    ("content-type", "text/plain;charset=utf-8"),
+    ("content-type", "text/plain"),
+    ("content-length", ""),
+    ("te", "trailers"),
 ];
 
 static STATIC_HEADER_NAMES: [Option<HeaderName>; 99] = {
@@ -240,12 +240,17 @@ fn decode_string_literal_bytes(slice: &[u8], prefix_bits: u8) -> Option<(Cow<'_,
     if slice.is_empty() || prefix_bits >= 8 {
         return None;
     }
+    let is_huffman = (slice[0] & (1u8 << prefix_bits)) != 0;
     let (len, consumed) = decode_prefixed_int(slice, prefix_bits)?;
     let len_usize = usize::try_from(len).ok()?;
     let start = consumed;
     let end = start.checked_add(len_usize)?;
     let data = slice.get(start..end)?;
-    Some((Cow::Borrowed(data), end))
+    if is_huffman {
+        velda_http2::proto::huffman::decode_huffman_bytes(data).map(|v| (Cow::Owned(v), end))
+    } else {
+        Some((Cow::Borrowed(data), end))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -658,7 +663,9 @@ fn decode_qpack_internal(
 
         if let Some(auth) = auth_str {
             let auth_bytes = auth.as_bytes();
-            if rem.len() >= 8 + auth_bytes.len() {
+            if !auth_bytes.iter().any(|&b| b == b'"' || b == b'\\')
+                && rem.len() >= 8 + auth_bytes.len()
+            {
                 push(&mut rem, b";host=\"");
                 push(&mut rem, auth_bytes);
                 push(&mut rem, b"\"");
@@ -761,6 +768,12 @@ fn apply_header_pair_bytes(
         return Ok(());
     }
 
+    if name.is_empty() || name.iter().any(|b| b.is_ascii_uppercase()) {
+        return Err(GrpcOutcome::Protocol(
+            "invalid or uppercase header name in gRPC UDP".into(),
+        ));
+    }
+
     let Some(next) = rem_slots.checked_sub(1) else {
         return Err(GrpcOutcome::Protocol("header count exceeds limit".into()));
     };
@@ -782,20 +795,26 @@ fn apply_header_pair_bytes(
             parsed,
         )
     } else {
-        return Ok(());
+        return Err(GrpcOutcome::Protocol("invalid header name bytes".into()));
     };
+
+    if (key_hash == KEY_CONNECTION && hname == http::header::CONNECTION)
+        || (key_hash == KEY_KEEP_ALIVE && hname.as_str() == "keep-alive")
+        || (key_hash == KEY_PROXY_CONNECTION && hname.as_str() == "proxy-connection")
+        || (key_hash == KEY_TRANSFER_ENCODING && hname == http::header::TRANSFER_ENCODING)
+        || (key_hash == KEY_UPGRADE && hname == http::header::UPGRADE)
+    {
+        return Err(GrpcOutcome::Protocol(
+            "forbidden connection-specific header in gRPC UDP".into(),
+        ));
+    }
 
     if is_ingress {
         if key_hash == KEY_X_REQUEST_ID && hname == X_REQUEST_ID {
             return Ok(());
         }
         if has_forwarding
-            && ((key_hash == KEY_CONNECTION && hname == http::header::CONNECTION)
-                || (key_hash == KEY_KEEP_ALIVE && hname.as_str() == "keep-alive")
-                || (key_hash == KEY_PROXY_CONNECTION && hname.as_str() == "proxy-connection")
-                || (key_hash == KEY_TRANSFER_ENCODING && hname == http::header::TRANSFER_ENCODING)
-                || (key_hash == KEY_UPGRADE && hname == http::header::UPGRADE)
-                || (key_hash == KEY_X_FORWARDED_FOR && hname == X_FORWARDED_FOR)
+            && ((key_hash == KEY_X_FORWARDED_FOR && hname == X_FORWARDED_FOR)
                 || (key_hash == KEY_X_REAL_IP && hname == X_REAL_IP)
                 || (key_hash == KEY_X_FORWARDED_PROTO && hname == X_FORWARDED_PROTO)
                 || (key_hash == KEY_X_FORWARDED_PORT && hname == X_FORWARDED_PORT)
@@ -814,7 +833,7 @@ fn apply_header_pair_bytes(
     } else if let Ok(v) = HeaderValue::from_bytes(val) {
         v
     } else {
-        return Ok(());
+        return Err(GrpcOutcome::Protocol("invalid header value bytes".into()));
     };
 
     if is_ingress
@@ -942,22 +961,18 @@ mod tests {
         };
         push_lit(&mut buf, b"x-request-id", b"spoofed-id");
         push_lit(&mut buf, b"x-forwarded-for", b"10.0.0.99");
-        push_lit(&mut buf, b"connection", b"keep-alive");
         push_lit(&mut buf, b"te", b"trailers");
         push_lit(&mut buf, b"content-type", b"application/grpc");
 
-        let dec = decode_qpack_ingress(
-            &buf,
-            GrpcUdpIngressEnrich {
-                request_id: HeaderValue::from_static("auth-grpc-id"),
-                forwarding: Some(GrpcUdpForwardingAddrs {
-                    peer_ip: velda_core::lut::ip::v4_to_u128(0xC0A8_0101),
-                    local_ip: velda_core::lut::ip::v4_to_u128(0x0A00_0001),
-                    local_port_be: 443u16.to_be(),
-                }),
-            },
-        )
-        .unwrap();
+        let enrich = GrpcUdpIngressEnrich {
+            request_id: HeaderValue::from_static("auth-grpc-id"),
+            forwarding: Some(GrpcUdpForwardingAddrs {
+                peer_ip: velda_core::lut::ip::v4_to_u128(0xC0A8_0101),
+                local_ip: velda_core::lut::ip::v4_to_u128(0x0A00_0001),
+                local_port_be: 443u16.to_be(),
+            }),
+        };
+        let dec = decode_qpack_ingress(&buf, enrich.clone()).unwrap();
 
         assert_eq!(dec.headers.get("x-request-id").unwrap(), "auth-grpc-id");
         assert!(
@@ -975,9 +990,11 @@ mod tests {
             dec.headers.get("forwarded").unwrap(),
             "for=192.168.1.1;proto=https;by=10.0.0.1;host=\"udp-grpc.internal\""
         );
-        assert!(dec.headers.get("connection").is_none());
         assert_eq!(dec.headers.get("te").unwrap(), "trailers");
         assert_eq!(dec.headers.get("content-type").unwrap(), "application/grpc");
+
+        push_lit(&mut buf, b"connection", b"keep-alive");
+        assert!(decode_qpack_ingress(&buf, enrich).is_err());
     }
 
     #[test]

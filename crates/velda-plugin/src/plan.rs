@@ -199,6 +199,7 @@ pub async fn run_post_response_plan(
     arena: &PluginArena,
     indices: &[u8],
     req_state: &RequestState,
+    req_uri: &http::Uri,
     req_headers: &HeaderWorkspace,
     resp: &mut L7Response,
 ) {
@@ -207,12 +208,13 @@ pub async fn run_post_response_plan(
             continue;
         };
         match plugin {
-            LoadedPlugin::PostResponse(p) => p.on_response(req_state, req_headers, resp),
+            LoadedPlugin::PostResponse(p) => p.on_response(req_state, req_uri, req_headers, resp),
             LoadedPlugin::Custom(p)
-                if p.try_on_post_response(req_state, req_headers, resp)
+                if p.try_on_post_response(req_state, req_uri, req_headers, resp)
                     .is_none() =>
             {
-                p.on_post_response_async(req_state, req_headers, resp).await;
+                p.on_post_response_async(req_state, req_uri, req_headers, resp)
+                    .await;
             }
             _ => {}
         }

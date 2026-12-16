@@ -13,6 +13,7 @@ import (
 )
 
 func TestQueryMetricsPostAndSettings(t *testing.T) {
+	t.Setenv("VELDA_ALLOW_PRIVATE_UPSTREAMS", "1")
 	var gotMethod, gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
@@ -42,6 +43,7 @@ func TestQueryMetricsPostAndSettings(t *testing.T) {
 }
 
 func TestQueryClickHouseUserSQL(t *testing.T) {
+	t.Setenv("VELDA_ALLOW_PRIVATE_UPSTREAMS", "1")
 	var gotSQL, gotDB, gotReadonly string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotDB = r.URL.Query().Get("database")
@@ -72,6 +74,7 @@ func TestQueryClickHouseUserSQL(t *testing.T) {
 }
 
 func TestQueryElasticsearchStringAndDSL(t *testing.T) {
+	t.Setenv("VELDA_ALLOW_PRIVATE_UPSTREAMS", "1")
 	var lastPath, lastBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lastPath = r.URL.Path
@@ -108,6 +111,7 @@ func TestQueryElasticsearchStringAndDSL(t *testing.T) {
 }
 
 func TestJaegerSearchAndWaterfall(t *testing.T) {
+	t.Setenv("VELDA_ALLOW_PRIVATE_UPSTREAMS", "1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{
 			"data":[{

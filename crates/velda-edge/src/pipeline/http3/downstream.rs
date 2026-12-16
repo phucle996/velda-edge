@@ -252,10 +252,17 @@ pub(crate) async fn handle_http3_udp(
                 }
                 return;
             }
-            let raw_uri_before_norm = if req.uri.path().as_bytes().windows(2).any(|w| w == b"..") {
-                Some(req.uri.clone())
-            } else {
-                None
+            let raw_uri_before_norm = {
+                let p = req.uri.path();
+                let b = p.as_bytes();
+                if b.iter().any(|&c| c == b'%' || c == b'\\' || c == b';')
+                    || b.windows(2).any(|w| w == b".." || w == b"//")
+                    || p.ends_with("/.")
+                {
+                    Some(req.uri.clone())
+                } else {
+                    None
+                }
             };
             if let Err(e) = velda_http3::server::path::normalize_path(&mut req.uri) {
                 tracing::warn!(
@@ -590,6 +597,7 @@ async fn process_http3_request(
                     &plan.arena,
                     post_hooks,
                     &req.state,
+                    &req.uri,
                     &req.headers,
                     &mut resp,
                 )
@@ -682,6 +690,7 @@ async fn process_http3_request(
                 &plan.arena,
                 post_hooks,
                 &req.state,
+                &req.uri,
                 &req.headers,
                 &mut resp,
             )
@@ -893,6 +902,7 @@ async fn process_http3_request(
                         &plan.arena,
                         post_hooks,
                         &req.state,
+                        &req.uri,
                         &req.headers,
                         &mut resp,
                     )
@@ -930,6 +940,7 @@ async fn process_http3_request(
                         &plan.arena,
                         post_hooks,
                         &req.state,
+                        &req.uri,
                         &req.headers,
                         &mut resp,
                     )
@@ -970,6 +981,7 @@ async fn process_http3_request(
                         &plan.arena,
                         post_hooks,
                         &req.state,
+                        &req.uri,
                         &req.headers,
                         &mut resp,
                     )
@@ -1007,6 +1019,7 @@ async fn process_http3_request(
                         &plan.arena,
                         post_hooks,
                         &req.state,
+                        &req.uri,
                         &req.headers,
                         &mut resp,
                     )
@@ -1047,6 +1060,7 @@ async fn process_http3_request(
                         &plan.arena,
                         post_hooks,
                         &req.state,
+                        &req.uri,
                         &req.headers,
                         &mut resp,
                     )
@@ -1084,6 +1098,7 @@ async fn process_http3_request(
                         &plan.arena,
                         post_hooks,
                         &req.state,
+                        &req.uri,
                         &req.headers,
                         &mut resp,
                     )

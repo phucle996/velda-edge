@@ -164,6 +164,20 @@ fn parse_request_head(
     if version == Version::HTTP_11 && parsed.host_count == 0 {
         return Err(cold_parse_error("Missing Host header in HTTP/1.1 request"));
     }
+    if uri.scheme().is_none() && uri.authority().is_some() && method != HttpMethod::Connect {
+        return Err(Http1Outcome::InvalidUri(
+            "Authority-form request target is only valid for CONNECT".into(),
+        ));
+    }
+    if uri.scheme().is_some()
+        && let (Some(auth), Some(host_val)) = (uri.authority(), parsed.host_header.as_ref())
+        && let Ok(host_str) = host_val.to_str()
+        && !auth.as_str().eq_ignore_ascii_case(host_str)
+    {
+        return Err(crate::wire::cold_smuggling_error(
+            "Absolute-form URI authority mismatches Host header",
+        ));
+    }
 
     if enrich.is_some()
         && let Some(hv) = parsed

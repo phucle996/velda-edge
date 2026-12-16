@@ -489,6 +489,9 @@ impl PreUpstreamPlugin for JwtAuthPlugin {
             match self
                 .cache
                 .lookup_and_apply(fp, now, &table_guard, |headers| {
+                    for mapping in &self.claims_to_headers {
+                        req.headers.remove_prehashed(&mapping.1);
+                    }
                     for (key, val) in headers {
                         req.headers.insert_prehashed(key, val.clone());
                     }
@@ -523,6 +526,9 @@ impl PreUpstreamPlugin for JwtAuthPlugin {
 
         match verify_jwt(token_str, &policy, now) {
             Ok(verified) => {
+                for mapping in &self.claims_to_headers {
+                    req.headers.remove_prehashed(&mapping.1);
+                }
                 if let Some(headers) = verified.injected_headers.as_deref() {
                     for (key, val) in headers {
                         req.headers.insert_prehashed(key, val.clone());

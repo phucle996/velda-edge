@@ -428,10 +428,12 @@ pub(crate) fn apply_mutation_log(
                 let k_bytes = &log[cur..cur + klen];
                 let v_bytes = &log[cur + klen..cur + klen + vlen];
                 cur += klen + vlen;
-                if let (Ok(name), Ok(val)) = (
-                    HeaderName::from_bytes(k_bytes),
-                    HeaderValue::from_bytes(v_bytes),
-                ) && !headers.is_bypass(&name)
+                if respond_headers.len() < 128
+                    && let (Ok(name), Ok(val)) = (
+                        HeaderName::from_bytes(k_bytes),
+                        HeaderValue::from_bytes(v_bytes),
+                    )
+                    && !headers.is_bypass(&name)
                 {
                     if name == http::header::CONTENT_TYPE {
                         respond_has_content_type = true;

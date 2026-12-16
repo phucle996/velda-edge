@@ -15,7 +15,7 @@ use crate::outcome::Http3Outcome;
 use crate::proto::frame::{
     Http3Frame, decode_frame, encode_frame, encode_varint, error_code, settings_id, stream_type,
 };
-use crate::proto::qpack::{H3ForwardingAddrs, H3IngressEnrich, decode_qpack_ingress};
+use crate::proto::qpack::{H3ForwardingAddrs, H3IngressEnrich, decode_qpack_ingress_with_limit};
 
 #[derive(Debug, Clone)]
 pub struct OutgoingDatagram {
@@ -37,6 +37,8 @@ pub struct Http3RequestEvent {
 struct StreamSlot {
     wire_buf: BytesMut,
     body_buf: Option<BytesMut>,
+    body_bytes_received: usize,
+    expected_content_length: Option<u64>,
     request: Option<Box<L7Request>>,
 }
 
@@ -156,21 +158,31 @@ impl Http3Engine {
         if let Some(event) = event {
             match event {
                 quinn_proto::DatagramEvent::NewConnection(incoming) => {
-                    let mut accept_resp = Vec::new();
-                    if let Ok((handle, conn)) =
-                        self.endpoint.accept(incoming, now, &mut accept_resp, None)
-                    {
-                        if !accept_resp.is_empty() {
-                            outgoing.push(OutgoingDatagram {
-                                peer_ip: remote_ip,
-                                peer_port_be: remote_port_be,
-                                payload: Bytes::from(accept_resp),
-                                segment_size: None,
-                            });
+                    let pending_hs = self
+                        .connections
+                        .values()
+                        .filter(|c| c.is_handshaking())
+                        .count();
+                    if pending_hs < self.config.max_pending_handshakes as usize {
+                        let mut accept_resp = Vec::new();
+                        if let Ok((handle, conn)) =
+                            self.endpoint.accept(incoming, now, &mut accept_resp, None)
+                        {
+                            if !accept_resp.is_empty() {
+                                outgoing.push(OutgoingDatagram {
+                                    peer_ip: remote_ip,
+                                    peer_port_be: remote_port_be,
+                                    payload: Bytes::from(accept_resp),
+                                    segment_size: None,
+                                });
+                            }
+                            self.connections.insert(handle, conn);
+                            self.accepted_delta = self.accepted_delta.saturating_add(1);
+                            active_handle = Some(handle);
                         }
-                        self.connections.insert(handle, conn);
-                        self.accepted_delta = self.accepted_delta.saturating_add(1);
-                        active_handle = Some(handle);
+                    } else {
+                        let mut refuse_buf = Vec::new();
+                        let _ = self.endpoint.refuse(incoming, &mut refuse_buf);
                     }
                 }
                 quinn_proto::DatagramEvent::ConnectionEvent(handle, ev) => {
@@ -206,10 +218,7 @@ impl Http3Engine {
                     let mut ctrl_buf = BytesMut::new();
                     encode_varint(stream_type::CONTROL, &mut ctrl_buf);
                     let settings = vec![
-                        (
-                            settings_id::QPACK_MAX_TABLE_CAPACITY,
-                            self.config.max_qpack_table_capacity as u64,
-                        ),
+                        (settings_id::QPACK_MAX_TABLE_CAPACITY, 0),
                         (
                             settings_id::MAX_FIELD_SECTION_SIZE,
                             self.config.max_header_size as u64,
@@ -243,6 +252,7 @@ impl Http3Engine {
                                         &mut self.streams,
                                         &mut ready_requests,
                                         self.config.max_body_size,
+                                        self.config.max_header_size,
                                         forwarding,
                                     );
                                 }
@@ -283,6 +293,7 @@ impl Http3Engine {
                                     &mut self.streams,
                                     &mut ready_requests,
                                     self.config.max_body_size,
+                                    self.config.max_header_size,
                                     forwarding,
                                 );
                             }
@@ -400,6 +411,7 @@ impl Http3Engine {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn process_readable_stream(
         handle: ConnectionHandle,
         id: StreamId,
@@ -407,6 +419,7 @@ impl Http3Engine {
         streams: &mut HashMap<(ConnectionHandle, StreamId), StreamSlot>,
         ready_requests: &mut Vec<Http3RequestEvent>,
         max_body_size: usize,
+        max_header_size: usize,
         forwarding: Option<H3ForwardingAddrs>,
     ) {
         let slot = streams.entry((handle, id)).or_default();
@@ -451,19 +464,33 @@ impl Http3Engine {
             match decode_frame(&mut slot.wire_buf) {
                 Ok(Some(frame)) => match frame {
                     Http3Frame::Headers(payload) => {
+                        if slot.request.is_some() {
+                            if payload.len() > max_header_size {
+                                let _ = conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
+                                    error_code::H3_MESSAGE_ERROR as u32,
+                                ));
+                                streams.remove(&(handle, id));
+                                return;
+                            }
+                            continue;
+                        }
                         let ingress_nanos = velda_core::clock::now_unix_nanos();
                         let (_id, req_id) = velda_core::request_id::next_request_id(ingress_nanos);
-                        match decode_qpack_ingress(
+                        match decode_qpack_ingress_with_limit(
                             &payload,
                             H3IngressEnrich {
                                 request_id: req_id,
                                 forwarding,
                             },
+                            max_header_size,
                         ) {
                             Ok(decoded) => {
-                                let Some(method) = decoded.method else {
+                                let is_connect =
+                                    decoded.method == Some(velda_core::HttpMethod::Connect);
+                                let (Some(method), Some(uri)) = (decoded.method, decoded.uri)
+                                else {
                                     tracing::warn!(
-                                        "Rejecting HTTP/3 request missing required :method pseudo-header"
+                                        "Rejecting HTTP/3 request missing required :method or :path pseudo-header"
                                     );
                                     let _ =
                                         conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
@@ -472,9 +499,18 @@ impl Http3Engine {
                                     streams.remove(&(handle, id));
                                     return;
                                 };
+                                if !is_connect && !decoded.has_scheme {
+                                    let _ =
+                                        conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
+                                            error_code::H3_MESSAGE_ERROR as u32,
+                                        ));
+                                    streams.remove(&(handle, id));
+                                    return;
+                                }
+                                slot.expected_content_length = decoded.declared_content_length;
                                 let mut req = L7Request::new(
                                     method,
-                                    decoded.uri.unwrap_or_else(|| http::Uri::from_static("/")),
+                                    uri,
                                     http::Version::HTTP_3,
                                     decoded.headers,
                                     Body::Empty,
@@ -487,7 +523,7 @@ impl Http3Engine {
                             Err(e) => {
                                 tracing::warn!(error = %e, "Failed to decode QPACK headers");
                                 let _ = conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
-                                    error_code::H3_FRAME_ERROR as u32,
+                                    error_code::H3_MESSAGE_ERROR as u32,
                                 ));
                                 streams.remove(&(handle, id));
                                 return;
@@ -495,29 +531,54 @@ impl Http3Engine {
                         }
                     }
                     Http3Frame::Data(payload) => {
-                        if let Some(ref mut req) = slot.request {
-                            match req.body {
-                                Body::Empty => {
-                                    if let Some(ref mut body_buf) = slot.body_buf {
-                                        body_buf.extend_from_slice(&payload);
-                                    } else {
-                                        req.body = Body::Bytes(payload);
-                                    }
-                                }
-                                Body::Bytes(_) | Body::Region(_) => {
-                                    let existing = req.body.as_slice();
-                                    let mut body_buf = BytesMut::with_capacity(
-                                        (existing.len() + payload.len())
-                                            .max(8192)
-                                            .next_power_of_two(),
-                                    );
-                                    body_buf.extend_from_slice(existing);
+                        let Some(ref mut req) = slot.request else {
+                            let _ = conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
+                                error_code::H3_FRAME_UNEXPECTED as u32,
+                            ));
+                            streams.remove(&(handle, id));
+                            return;
+                        };
+                        let new_body_len = slot.body_bytes_received.saturating_add(payload.len());
+                        if new_body_len > max_body_size
+                            || slot
+                                .expected_content_length
+                                .is_some_and(|cl| (new_body_len as u64) > cl)
+                        {
+                            let _ = conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
+                                error_code::H3_MESSAGE_ERROR as u32,
+                            ));
+                            streams.remove(&(handle, id));
+                            return;
+                        }
+                        slot.body_bytes_received = new_body_len;
+                        match req.body {
+                            Body::Empty => {
+                                if let Some(ref mut body_buf) = slot.body_buf {
                                     body_buf.extend_from_slice(&payload);
-                                    req.body = Body::Empty;
-                                    slot.body_buf = Some(body_buf);
+                                } else {
+                                    req.body = Body::Bytes(payload);
                                 }
                             }
+                            Body::Bytes(_) | Body::Region(_) => {
+                                let existing = req.body.as_slice();
+                                let mut body_buf = BytesMut::with_capacity(
+                                    (existing.len() + payload.len())
+                                        .max(8192)
+                                        .next_power_of_two(),
+                                );
+                                body_buf.extend_from_slice(existing);
+                                body_buf.extend_from_slice(&payload);
+                                req.body = Body::Empty;
+                                slot.body_buf = Some(body_buf);
+                            }
                         }
+                    }
+                    Http3Frame::Settings(_) | Http3Frame::GoAway(_) | Http3Frame::CancelPush(_) => {
+                        let _ = conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
+                            error_code::H3_FRAME_UNEXPECTED as u32,
+                        ));
+                        streams.remove(&(handle, id));
+                        return;
                     }
                     _ => {}
                 },
@@ -536,6 +597,14 @@ impl Http3Engine {
         if stream_finished {
             if let Some(mut slot) = streams.remove(&(handle, id)) {
                 if let Some(mut req) = slot.request.take() {
+                    if let Some(expected_cl) = slot.expected_content_length
+                        && (slot.body_bytes_received as u64) != expected_cl
+                    {
+                        let _ = conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
+                            error_code::H3_MESSAGE_ERROR as u32,
+                        ));
+                        return;
+                    }
                     if let Some(buf) = slot.body_buf.take() {
                         req.body = Body::Bytes(buf.freeze());
                     }

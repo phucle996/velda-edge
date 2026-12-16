@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
 use velda_etp::{EtpInstance, EtpRegistry};
@@ -6,6 +6,10 @@ use velda_sync::domain::etp::EtpSyncConfig;
 use velda_sync::domain::route::RouteConfig;
 
 use crate::error::EdgeError;
+
+const VETP_REPLAY_MAX_ENTRIES: usize = 16_384;
+const VETP_REPLAY_WINDOW_SECS: i64 = 125;
+const DUMMY_VETP_SECRET: [u8; 32] = [0xA5; 32];
 
 pub struct EtpRouteTarget {
     pub route_id: u16,
@@ -36,6 +40,7 @@ impl std::fmt::Debug for EtpRouteTarget {
 #[derive(Debug, Default)]
 pub struct EtpRouter {
     routes: FxHashMap<(u32, String), EtpRouteTarget>,
+    replay_seen: Mutex<FxHashMap<[u8; 32], i64>>,
 }
 
 impl EtpRouter {
@@ -101,23 +106,62 @@ impl EtpRouter {
                 },
             );
         }
-        Ok(Self { routes: table })
+        Ok(Self {
+            routes: table,
+            replay_seen: Mutex::new(FxHashMap::default()),
+        })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn authenticate(
         &self,
         listener_hash: u32,
+        version: u8,
+        flags_le: &[u8; 2],
         conn_key: &str,
         ts_le: &[u8; 8],
+        now_secs: i64,
         payload: &[u8],
         sig: &[u8; 32],
     ) -> Option<&EtpRouteTarget> {
-        let target = self.routes.get(&(listener_hash, conn_key.to_string()))?;
-        if velda_seal::verify_vetp_hmac(&target.secret, conn_key.as_bytes(), ts_le, payload, sig) {
-            Some(target)
-        } else {
-            None
+        let Some(target) = self.routes.get(&(listener_hash, conn_key.to_string())) else {
+            let _ = velda_seal::verify_vetp_hmac(
+                &DUMMY_VETP_SECRET,
+                version,
+                flags_le,
+                conn_key.as_bytes(),
+                ts_le,
+                payload,
+                sig,
+            );
+            return None;
+        };
+        if !velda_seal::verify_vetp_hmac(
+            &target.secret,
+            version,
+            flags_le,
+            conn_key.as_bytes(),
+            ts_le,
+            payload,
+            sig,
+        ) {
+            return None;
         }
+        let mut seen = self.replay_seen.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= VETP_REPLAY_MAX_ENTRIES {
+            let cutoff = now_secs - VETP_REPLAY_WINDOW_SECS;
+            seen.retain(|_, &mut t| t >= cutoff);
+            if seen.len() >= VETP_REPLAY_MAX_ENTRIES {
+                seen.clear();
+            }
+        }
+        if let Some(&prev_ts) = seen.get(sig)
+            && now_secs - prev_ts <= VETP_REPLAY_WINDOW_SECS
+        {
+            return None;
+        }
+        seen.insert(*sig, now_secs);
+        Some(target)
     }
 
     #[inline]

@@ -47,6 +47,7 @@ func openTestService(t *testing.T) *Service {
 }
 
 func TestChatAutoRepairAndSettingsRedaction(t *testing.T) {
+	t.Setenv("VELDA_ALLOW_PRIVATE_UPSTREAMS", "1")
 	ctx := context.Background()
 	svc := openTestService(t)
 
@@ -94,6 +95,7 @@ func TestChatAutoRepairAndSettingsRedaction(t *testing.T) {
 }
 
 func TestGeminiAndAnthropicAdapters(t *testing.T) {
+	t.Setenv("VELDA_ALLOW_PRIVATE_UPSTREAMS", "1")
 	ctx := context.Background()
 
 	gemSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -235,6 +237,7 @@ func TestHarnessCompactTOCAndLookupLoop(t *testing.T) {
 
 	var calls atomic.Int32
 	var seenSystems []string
+	t.Setenv("VELDA_ALLOW_PRIVATE_UPSTREAMS", "1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Messages []ChatMessage `json:"messages"`

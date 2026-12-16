@@ -486,6 +486,7 @@ where
             &plan.arena,
             post_hooks,
             req_state,
+            &req.uri,
             &req.headers,
             &mut l7_resp,
         )
@@ -709,6 +710,7 @@ where
                     &plan.arena,
                     post_hooks,
                     req_state,
+                    &req_head.uri,
                     &req_head.headers,
                     &mut l7_resp,
                 )
@@ -942,6 +944,7 @@ where
                     &plan.arena,
                     post_hooks,
                     req_state,
+                    &l7_req.uri,
                     &l7_req.headers,
                     &mut l7_resp,
                 )

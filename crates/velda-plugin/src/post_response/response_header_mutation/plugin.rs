@@ -129,6 +129,7 @@ impl PostResponsePlugin for ResponseHeaderMutationPlugin {
     fn on_response(
         &self,
         _req_state: &velda_core::RequestState,
+        _req_uri: &http::Uri,
         req_headers: &HeaderWorkspace,
         resp: &mut L7Response,
     ) {

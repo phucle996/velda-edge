@@ -356,7 +356,7 @@ impl Http2StreamReceiver {
 
     #[inline]
     pub fn is_end_stream(&self) -> bool {
-        self.eof
+        self.eof && self.prebuffered_body.is_none()
     }
 
     #[inline]

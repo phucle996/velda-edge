@@ -71,10 +71,17 @@ impl HttpCacheStorage {
     pub fn route_key_hash(
         &self,
         req_state: &velda_core::RequestState,
+        uri: &http::Uri,
         headers: &velda_core::HeaderWorkspace,
         key_headers: &[CompiledKeyHeader],
     ) -> u64 {
-        hash_route_request(req_state.route_id, req_state.method, headers, key_headers)
+        hash_route_request(
+            req_state.route_id,
+            req_state.method,
+            uri,
+            headers,
+            key_headers,
+        )
     }
 
     #[inline]

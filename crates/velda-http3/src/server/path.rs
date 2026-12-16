@@ -102,6 +102,12 @@ fn normalize_path_cold(path: &str) -> Result<String, Http3Outcome> {
 
     let mut segments: Vec<&str> = Vec::with_capacity(8);
     for seg in decoded.split('/') {
+        let base = seg.split(';').next().unwrap_or(seg);
+        if seg.contains(';') && matches!(base, "." | "..") {
+            return Err(Http3Outcome::InvalidPath(
+                "Prohibited dot-segment matrix parameter in URI path".into(),
+            ));
+        }
         match seg {
             "" | "." => {}
             ".." => {

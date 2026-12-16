@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -62,8 +63,8 @@ func main() {
 		localKeySrc = "file"
 	}
 	secrets := secretbox.NewWithFallbacks(localKey, cfg.SecretKeyPrev)
-	if !secrets.Enabled() {
-		log.Fatalf("[ControlPlane] VELDA_CP_LOCAL_KEY_FILE or VELDA_CP_SECRET_KEY is required")
+	if !secrets.Enabled() || len(strings.TrimSpace(localKey)) < 16 {
+		log.Fatalf("[ControlPlane] VELDA_CP_LOCAL_KEY_FILE or VELDA_CP_SECRET_KEY (>= 16 chars) is required")
 	}
 	var dpSealer *secretbox.DPSealer
 	if cfg.DPSealPubFile != "" {
@@ -156,6 +157,7 @@ func main() {
 	}
 
 	adminRouter := gin.New()
+	_ = adminRouter.SetTrustedProxies(nil)
 	adminRouter.Use(gin.Recovery(), middleware.AccessLog(middleware.PlaneConsole, recordAudit))
 	adminRouter.GET("/healthz", func(c *gin.Context) {
 		if ctx.Err() != nil {
@@ -181,7 +183,7 @@ func main() {
 	audit.RegisterRoutes(v1, auditRepo, mw)
 	changeops.RegisterResourceRoutes(v1, changeSvc, mw)
 	container.RegisterRoutes(v1, containerSvc, mw)
-	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
+	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw, authSvc.RequireAnyPermission)
 	configops.RegisterRoutes(v1, configSvc, mw)
 	changeops.RegisterRoutes(v1, changeSvc, mw)
 	aigw.RegisterRoutes(v1, aigwRepo, mw, authSvc.RequireAnyPermission, syncSvc.TriggerAIRefresh)
@@ -190,6 +192,7 @@ func main() {
 	console.RegisterRoutes(adminRouter)
 
 	syncRouter := gin.New()
+	_ = syncRouter.SetTrustedProxies(nil)
 	syncRouter.Use(gin.Recovery(), middleware.AccessLog(middleware.PlaneSync, nil))
 	syncbranch.RegisterSyncRoutes(syncRouter, syncSvc, mw.Sync)
 	syncbranch.RegisterSyncArtifactRoute(syncRouter, mw.Sync, container.ServeSyncArtifact(containerSvc))

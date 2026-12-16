@@ -209,12 +209,19 @@ async fn run_server_driver<IO>(
     let mut streams: HashMap<u32, ActiveServerStream> = HashMap::new();
     let mut read_buf = vec![0u8; 32 * 1024];
     let mut write_buf = BytesMut::with_capacity(16 * 1024);
+    let max_write_buf = config
+        .max_send_buffer_size
+        .max(1024 * 1024)
+        .saturating_mul(4);
     let mut stream_ids_meta: HashMap<u32, (u128, u64, HeaderValue)> = HashMap::new();
 
     loop {
         let out = conn.take_outbound();
         if !out.is_empty() {
             write_buf.extend_from_slice(&out);
+            if write_buf.len() > max_write_buf {
+                break;
+            }
         }
 
         if write_buf.is_empty()
@@ -233,7 +240,7 @@ async fn run_server_driver<IO>(
                 }
             }
 
-            read_res = rd.read(&mut read_buf) => {
+            read_res = rd.read(&mut read_buf), if write_buf.len() < max_write_buf => {
                 match read_res {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {

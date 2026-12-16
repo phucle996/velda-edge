@@ -93,7 +93,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store, secrets), authSvc), mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
 	changeops.RegisterResourceRoutes(v1, chgSvc, mw)
-	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
+	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw, authSvc.RequireAnyPermission)
 	configops.RegisterRoutes(v1, cfgSvc, mw)
 	changeops.RegisterRoutes(v1, chgSvc, mw)
 	obs.RegisterRoutes(v1, obsSvc, mw)
