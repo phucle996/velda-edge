@@ -70,15 +70,19 @@ export const ENV_VARS_EDGE: EnvVarDoc[] = [
   { name: 'NO_COLOR', defaultVal: '(unset)', description: 'Disable ANSI color codes in startup banner and stderr logs.' },
 ];
 
-export const DOMAIN_SCHEMAS: Record<'listeners' | 'upstreams' | 'tls' | 'routes', FieldDoc[]> = {
+export const DOMAIN_SCHEMAS: Record<
+  'listeners' | 'upstreams' | 'tls' | 'routes' | 'containers' | 'llmUpstreams' | 'aiKeys',
+  FieldDoc[]
+> = {
   listeners: [
     { field: 'id', type: 'string', required: true, values: '[a-z0-9-_]+', notes: 'Unique listener identifier referenced by routes.' },
     { field: 'address', type: 'string', required: true, values: 'IP:PORT (e.g. 0.0.0.0:443)', notes: 'Must not conflict with another enabled listener on the same socket transport (TCP vs UDP).' },
     { field: 'protocol', type: 'enum', required: true, values: 'tcp | udp | http | http3 | grpc_h2 | grpc_h3 | etp | ai', notes: 'Declares both transport (TCP vs UDP) and isolated pipeline upfront: zero hot-path sniffing.' },
+    { field: 'ingress_engine', type: 'object', values: 'socket | xdp (pass_filter | af_xdp, attach_mode: skb|drv|hw, zero_copy_mode: copy|zero_copy|auto)', notes: 'Socket uses velda-sock (SO_REUSEPORT/TFO/BBR). XDP attaches via velda-xdp; zero_copy fails closed if NIC driver lacks native ZC.' },
     { field: 'streaming', type: 'string[]', required: true, values: '[] | ["client"] | ["server"] | ["client","server"]', notes: 'Declares maximum allowed streaming directions; routes/upstreams must be a subset.' },
     { field: 'tls_enabled', type: 'boolean', required: true, values: 'true | false', notes: 'Required true for QUIC protocols (http3, grpc_h3). Requires at least one enabled TLS profile.' },
-    { field: 'telemetry_sampling.rate', type: 'number', required: true, values: '0.0 .. 1.0', notes: 'Explicitly declared per-listener trace sampling ratio (0.0 = off, 1.0 = 100%).' },
-    { field: 'protocol_config', type: 'object', required: true, values: '{ http1, http2 } | { http3 } | { grpc } | { tcp } | {} | { ai }', notes: 'TCP HTTP listeners require BOTH http1 and http2 blocks declared in full; every numeric field inside the declared protocol block is mandatory and > 0.' },
+    { field: 'telemetry_sampling.rate', type: 'number', required: true, values: '0.0 .. 1.0', notes: 'Explicitly declared per-listener trace sampling ratio (0.0 = off, 1.0 = 100%). Omitted for L4 tcp/udp.' },
+    { field: 'protocol_config', type: 'object', required: true, values: '{ http1, http2 } | { http3 } | { grpc } | { tcp } | {} | { ai }', notes: 'TCP HTTP listeners require BOTH http1 and http2 blocks declared in full; AI listeners require models map + quota_etp_id.' },
   ],
   upstreams: [
     { field: 'id', type: 'string', required: true, values: '[a-z0-9-_]+', notes: 'Unique upstream pool identifier referenced by routes, canary, or request_mirror.' },
@@ -105,13 +109,41 @@ export const DOMAIN_SCHEMAS: Record<'listeners' | 'upstreams' | 'tls' | 'routes'
   ],
   routes: [
     { field: 'id', type: 'string', required: true, values: '[a-z0-9-_]+', notes: 'Unique route identifier.' },
-    { field: 'kind', type: 'enum', required: true, values: 'l7 | l4', notes: 'Use l7 for HTTP/gRPC listeners; l4 for Raw TCP/UDP listeners.' },
+    { field: 'kind', type: 'enum', required: true, values: 'l7 | l4', notes: 'Use l7 for http/http3/grpc_h2/grpc_h3 listeners; l4 for tcp/udp listeners.' },
     { field: 'listener_id', type: 'string', required: true, values: 'Existing listener ID', notes: 'Cross-domain validated at compile & PR time.' },
-    { field: 'upstream_id', type: 'string', required: true, values: 'Existing upstream ID', notes: 'Protocol and streaming capabilities must match listener_id.' },
-    { field: 'match', type: 'object', required: true, values: '{ host?, path?, path_prefix?, protocol? }', notes: 'L7 exact path takes precedence over longest path_prefix; host supports exact and wildcard.' },
+    { field: 'target / upstream_id', type: 'object | string', required: true, values: 'upstream | container | etp', notes: 'Routes dispatch to a backend Upstream pool, a stateless .wasm Container, or an ETP service.' },
+    { field: 'match', type: 'object', required: true, values: '{ host?, path?, path_prefix?, method?, headers?, protocol? }', notes: 'L7 exact path takes precedence over longest path_prefix; host supports exact and wildcard.' },
     { field: 'timeouts', type: 'object', required: true, values: '{ downstream_idle_ms, upstream_response_ms? }', notes: 'Explicit downstream idle timeout (> 0) required for every route.' },
     { field: 'plugins', type: 'object', values: '{ pre_route?: string[], pre_upstream?: string[], post_response?: string[] }', notes: 'Ordered plugin IDs executed in exact declared phase order. Background plugins are global (do not attach to routes).' },
     { field: 'session_affinity', type: 'object', values: 'Optional UDP / sticky session config', notes: 'Used for stateful L4 UDP routing or sticky L7 sessions.' },
+  ],
+  containers: [
+    { field: 'id', type: 'string', required: true, values: '[a-z0-9-_]+', notes: 'Unique stateless edge container identifier referenced by L7 routes.' },
+    { field: 'wasm_bytes / wasm_sha256', type: 'binary', required: true, values: '.wasm module', notes: 'Compiled to native x86-64 JIT code at snapshot load — zero interpretation overhead on hot path.' },
+    { field: 'max_memory_bytes', type: 'number', required: true, values: '65536 .. 134217728', notes: 'Hard linear-memory arena ceiling guarded by OS MMU guard pages (SIGSEGV trap on out-of-bounds).' },
+    { field: 'max_exec_ms', type: 'number', required: true, values: '1 .. 30000', notes: 'Wall-clock execution budget per invocation enforced on the shared core clock.' },
+    { field: 'idle_ttl_secs', type: 'number', values: '0 (always warm) | > 0', notes: 'Shared-clock scale-to-zero TTL; idle instances reclaim memory automatically without dedicated timers.' },
+    { field: 'allowed_etps[]', type: 'string[]', values: 'Existing ETP IDs', notes: 'Explicit deny-by-default ETP allowlist accessible via ctx.etp host calls.' },
+    { field: 'env', type: 'map<string, string>', values: 'Plain or write-only secret', notes: 'Secret values are X25519 vseal:v1 sealed for Data Plane RAM unsealing and NEVER returned to UI.' },
+  ],
+  llmUpstreams: [
+    { field: 'id', type: 'string', required: true, values: '[a-z0-9-_]+', notes: 'Unique LLM inference pool identifier mapped on AI Gateway listeners.' },
+    { field: 'transport_protocol', type: 'enum', required: true, values: 'http1 | http2 | rdma', notes: 'Upstream transport mechanics to GPU cluster (vLLM/SGLang/TensorRT-LLM) or cloud OpenAI API.' },
+    { field: 'models[]', type: 'string[]', required: true, values: 'Exact model names (no aliases)', notes: 'Exact OpenAI model IDs served by this pool. Unknown models fail closed with 503 model_unavailable.' },
+    { field: 'endpoints[]', type: 'Endpoint[]', required: true, values: '[{ address: "host:port", weight: 1..65535 }]', notes: 'Physical GPU inference servers or cloud provider host:port.' },
+    { field: 'kv_cache_affinity', type: 'boolean', values: 'true | false', notes: 'Routes requests with matching prompt prefixes via Maglev consistent hashing to maximize GPU KV-cache hits.' },
+    { field: 'ttft_timeout_ms', type: 'number', required: true, values: '500 .. 600000', notes: 'Time-to-First-Token timeout guard before aborting stalled inference streams.' },
+    { field: 'max_in_flight_per_endpoint', type: 'number', values: '0 (unlimited) | > 0', notes: 'Protects GPU batch queues from OOM overload.' },
+    { field: 'api_key', type: 'string (secret)', values: 'Optional Bearer key', notes: 'Write-only DP-sealed (vseal:v1); unsealed strictly in Data Plane RAM and masked in UI/APIs.' },
+  ],
+  aiKeys: [
+    { field: 'id', type: 'string', required: true, values: '[a-z0-9-_]+', notes: 'Unique AI client key slug (completely separate from Control Plane API tokens).' },
+    { field: 'token (generated)', type: 'string (vda_...)', required: true, values: 'Shown once on creation', notes: 'Only SHA-256 hash is stored and synced to Data Plane RAM for constant-time lookup.' },
+    { field: 'full_access', type: 'boolean', required: true, values: 'true | false', notes: 'When false and allowed_models is empty, key is FAIL-CLOSED (blocks all models with 403).' },
+    { field: 'allowed_models[]', type: 'string[]', values: 'Exact model names', notes: 'Explicit allowlist enforced before upstream dispatch when full_access=false.' },
+    { field: 'limit_5h_tokens', type: 'number', required: true, values: '0 (unlimited) | > 0', notes: '5-hour sliding token ceiling (0 in limit = unlimited; 0 remaining = exhausted 429).' },
+    { field: 'limit_7d_tokens', type: 'number', required: true, values: '0 (unlimited) | > 0', notes: '7-day sliding token ceiling synced asynchronously via mandatory Quota ETP ledger.' },
+    { field: 'max_in_flight', type: 'number', values: '0 (unlimited) | > 0', notes: 'Concurrent active SSE streams permitted for this key.' },
   ],
 };
 

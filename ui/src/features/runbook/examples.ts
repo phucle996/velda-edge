@@ -127,7 +127,10 @@ export const EXAMPLE_E2E_BUNDLE = `{
   ]
 }`;
 
-export const LISTENER_EXAMPLES: Record<'http' | 'http3' | 'grpc' | 'raw', { title: string; summary: string; code: string }> = {
+export const LISTENER_EXAMPLES: Record<
+  'http' | 'http3' | 'grpc' | 'tcp' | 'xdp' | 'ai',
+  { title: string; summary: string; code: string }
+> = {
   http: {
     title: 'TCP HTTP/1.1 + HTTP/2 Listener (Port 443)',
     summary: 'Declares both mandatory http1 and http2 protocol_config blocks for ALPN negotiation over TLS.',
@@ -216,7 +219,7 @@ export const LISTENER_EXAMPLES: Record<'http' | 'http3' | 'grpc' | 'raw', { titl
   "enabled": true
 }`,
   },
-  raw: {
+  tcp: {
     title: 'L4 Direct TCP Pass-Through Listener (Port 5432)',
     summary: 'Direct L4 TCP forwarding without L7 parsing (omit telemetry_sampling for L4 listeners).',
     code: `{
@@ -234,9 +237,55 @@ export const LISTENER_EXAMPLES: Record<'http' | 'http3' | 'grpc' | 'raw', { titl
   "enabled": true
 }`,
   },
+  xdp: {
+    title: 'AF_XDP Kernel-Bypass UDP Listener (Strict Zero-Copy)',
+    summary: 'Attaches directly to NIC RX/TX queues via velda-xdp with explicit 3-way zero_copy_mode (copy | zero_copy | auto).',
+    code: `{
+  "id": "edge-xdp-udp-9000",
+  "address": "0.0.0.0:9000",
+  "protocol": "udp",
+  "streaming": [],
+  "tls_enabled": false,
+  "ingress_engine": {
+    "kind": "xdp",
+    "mode": "af_xdp",
+    "interface": "eth0",
+    "attach_mode": "drv",
+    "zero_copy_mode": "zero_copy",
+    "umem_frames": 4096,
+    "frame_size": 2048
+  },
+  "protocol_config": {},
+  "enabled": true
+}`,
+  },
+  ai: {
+    title: 'Dedicated AI Gateway Listener (OpenAI SSE Streaming)',
+    summary: 'Isolated protocol="ai" pipeline with mandatory streaming, exact model-to-upstream map, and mandatory Quota ETP ledger.',
+    code: `{
+  "id": "ai-gateway-443",
+  "address": "0.0.0.0:443",
+  "protocol": "ai",
+  "streaming": ["server"],
+  "tls_enabled": true,
+  "telemetry_sampling": { "rate": 0.1 },
+  "protocol_config": {
+    "ai": {
+      "quota_etp_id": "valkey-ai-quota",
+      "models": {
+        "llama-3.3-70b-instruct": "vllm-llama70b",
+        "qwen2.5-72b-instruct": "vllm-llama70b"
+      },
+      "require_streaming": true,
+      "overdraft_percent": 5
+    }
+  },
+  "enabled": true
+}`,
+  },
 };
 
-export const UPSTREAM_EXAMPLES: Record<'l7_endpoints' | 'dns_grpc' | 'raw_l4', { title: string; summary: string; code: string }> = {
+export const UPSTREAM_EXAMPLES: Record<'l7_endpoints' | 'dns_grpc' | 'tcp_l4', { title: string; summary: string; code: string }> = {
   l7_endpoints: {
     title: 'L7 HTTP/1.1 Static Endpoints Pool (Full Schema)',
     summary: 'Includes all mandatory timeouts, per-core sharded pool, L7 buffer, and both passive + active health checks.',
@@ -324,7 +373,7 @@ export const UPSTREAM_EXAMPLES: Record<'l7_endpoints' | 'dns_grpc' | 'raw_l4', {
   "enabled": true
 }`,
   },
-  raw_l4: {
+  tcp_l4: {
     title: 'L4 TCP Upstream (Omit L7 Buffer)',
     summary: 'L4 TCP pools omit the L7 buffer block and use TCP active health checks.',
     code: `{
@@ -384,6 +433,86 @@ export const ROUTE_EXAMPLE_L4 = `{
   "upstream_id": "pg-primary-l4",
   "match": { "protocol": "tcp" },
   "timeouts": { "downstream_idle_ms": 300000 },
+  "enabled": true
+}`;
+
+export const ROUTE_EXAMPLE_CONTAINER = `{
+  "id": "edge-auth-wasm-route",
+  "kind": "l7",
+  "listener_id": "edge-https-443",
+  "target": {
+    "type": "container",
+    "container_id": "token-signer-edge"
+  },
+  "match": {
+    "host": "edge.example.com",
+    "path_prefix": "/v1/sign"
+  },
+  "timeouts": { "downstream_idle_ms": 15000 },
+  "enabled": true
+}`;
+
+export const CONTAINER_EXAMPLE = `{
+  "id": "token-signer-edge",
+  "wasm_sha256": "e3b0c44298fc1c149afbf4c8996fb924...",
+  "max_memory_bytes": 16777216,
+  "max_exec_ms": 25,
+  "idle_ttl_secs": 300,
+  "allowed_etps": ["valkey-sessions", "postgres-read"],
+  "env": {
+    "JWT_SIGNING_KEY": "vseal:v1:•••••••• (sealed write-only, unsealed in DP RAM only)",
+    "ENVIRONMENT": "production"
+  },
+  "enabled": true
+}`;
+
+export const LLM_UPSTREAM_EXAMPLE = `{
+  "id": "vllm-llama70b",
+  "transport_protocol": "http1",
+  "models": ["llama-3.3-70b-instruct", "qwen2.5-72b-instruct"],
+  "endpoints": [
+    { "address": "10.20.0.11:8000", "weight": 100 },
+    { "address": "10.20.0.12:8000", "weight": 100 }
+  ],
+  "ttft_timeout_ms": 30000,
+  "max_in_flight_per_endpoint": 64,
+  "kv_cache_affinity": true,
+  "base_path": "/v1",
+  "tls_enabled": false,
+  "api_key": "vseal:v1:•••••••• (optional write-only DP-sealed Bearer key)",
+  "enabled": true
+}`;
+
+export const AI_KEY_EXAMPLE = `{
+  "id": "prod-coding-agent",
+  "display_name": "Production Coding Agent",
+  "full_access": false,
+  "allowed_models": ["llama-3.3-70b-instruct"],
+  "limit_5h_tokens": 5000000,
+  "limit_7d_tokens": 50000000,
+  "max_in_flight": 16,
+  "expires_at": "2027-01-01T00:00:00Z",
+  "enabled": true
+}`;
+
+export const OBS_CONNECTION_EXAMPLE = `{
+  "id": "prom-prod-main",
+  "name": "Production Prometheus",
+  "kind": "prometheus",
+  "url": "https://prometheus.internal:9090",
+  "auth_type": "bearer",
+  "credentials": "•••••••• (AES-256-GCM encrypted at rest)",
+  "timeout_ms": 8000,
+  "is_default": true
+}`;
+
+export const OBS_ALERT_RULE_EXAMPLE = `{
+  "name": "High 5xx Error Ratio",
+  "connection_id": "prom-prod-main",
+  "query": "sum(rate(velda_requests_total{status=~\\"5..\\"}[5m])) / sum(rate(velda_requests_total[5m])) > 0.02",
+  "severity": "critical",
+  "for_duration_secs": 120,
+  "cooldown_secs": 300,
   "enabled": true
 }`;
 
