@@ -220,6 +220,7 @@ fn build_maglev_ring(endpoints: &[LlmEndpointSlot]) -> Box<[u16]> {
 }
 
 pub const NO_MODEL_GUARDRAIL: u16 = u16::MAX;
+pub const NO_MODEL_CACHE: u16 = u16::MAX;
 pub const NO_MODEL_QUOTA: u32 = u32::MAX;
 
 #[derive(Debug, Clone)]
@@ -228,6 +229,7 @@ pub struct ModelMappingSpec {
     pub model_id: u8,
     pub upstream_idx: u16,
     pub guardrail_idx: u16,
+    pub cache_idx: u16,
     pub quota_idx: u32,
 }
 
@@ -237,6 +239,7 @@ pub struct CompiledModelSlot {
     pub quota_idx: u32,
     pub upstream_idx: u16,
     pub guardrail_idx: u16,
+    pub cache_idx: u16,
     pub model_id: u8,
 }
 
@@ -257,6 +260,7 @@ impl AiModelTable {
                         quota_idx: m.quota_idx,
                         upstream_idx: m.upstream_idx,
                         guardrail_idx: m.guardrail_idx,
+                        cache_idx: m.cache_idx,
                         model_id: m.model_id,
                     },
                 )
@@ -311,6 +315,7 @@ mod tests {
                 model_id: 0,
                 upstream_idx: 0,
                 guardrail_idx: NO_MODEL_GUARDRAIL,
+                cache_idx: NO_MODEL_CACHE,
                 quota_idx: NO_MODEL_QUOTA,
             }],
             1,
@@ -322,6 +327,7 @@ mod tests {
                 quota_idx: NO_MODEL_QUOTA,
                 upstream_idx: 0,
                 guardrail_idx: NO_MODEL_GUARDRAIL,
+                cache_idx: NO_MODEL_CACHE,
                 model_id: 0,
             })
         );

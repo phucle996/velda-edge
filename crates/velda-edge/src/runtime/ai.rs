@@ -12,12 +12,12 @@ use velda_ai::etp_store::{AiCacheStore, AiQuotaStore, QuotaSyncOp};
 use velda_ai::guardrail::{AiGuardrailEngine, AiGuardrailSpec, GuardrailAction};
 use velda_ai::quota::{AiQuotaLedger, SyncBatchItem};
 use velda_ai::router::{
-    AiModelTable, LlmEndpointSpec, LlmUpstreamSpec, ModelMappingSpec, NO_MODEL_GUARDRAIL,
-    NO_MODEL_QUOTA,
+    AiModelTable, LlmEndpointSpec, LlmUpstreamSpec, ModelMappingSpec, NO_MODEL_CACHE,
+    NO_MODEL_GUARDRAIL, NO_MODEL_QUOTA,
 };
 use velda_etp::EtpRegistry;
 use velda_rdma::RdmaConfig;
-use velda_sync::domain::ai::{AiGatewaySyncConfig, decode_hex_32};
+use velda_sync::domain::ai::{AiGatewaySyncConfig, AiGuardrailConfig, decode_hex_32};
 use velda_sync::domain::listener::ListenerConfig;
 
 use crate::error::EdgeError;
@@ -31,11 +31,11 @@ const LLM_HEALTH_PROBE_SECS: u64 = 2;
 
 #[derive(Clone, PartialEq, Eq)]
 struct AiCacheReuseKey {
-    l1_max_bytes: usize,
+    exact_max_bytes: usize,
     ttl_secs: u64,
     semantic_enabled: bool,
     similarity_threshold_bits: u32,
-    max_l2_candidates: usize,
+    max_semantic_candidates: usize,
     charge_quota_on_hit: bool,
     embedding_upstream_id: Box<str>,
     embedding_model: Box<str>,
@@ -62,9 +62,7 @@ fn keys_preserve_tenant_indices(prev: &AiKeyTable, next: &AiKeyTable) -> bool {
         .all(|(a, b)| a.key_hash == b.key_hash)
 }
 
-fn build_guardrail_engine(
-    g: &velda_sync::domain::listener::AiGuardrailConfig,
-) -> Option<Arc<AiGuardrailEngine>> {
+fn build_guardrail_engine(g: &AiGuardrailConfig) -> Option<Arc<AiGuardrailEngine>> {
     if !g.enabled {
         return None;
     }
@@ -88,26 +86,11 @@ pub struct AiListenerRuntime {
     pub model_ledger: Arc<AiQuotaLedger>,
     pub max_body_bytes: usize,
     pub idle_timeout: Duration,
-    pub guardrail: Option<Arc<AiGuardrailEngine>>,
-    pub model_guardrails: Box<[Arc<AiGuardrailEngine>]>,
-    pub cache: Option<Arc<AiCacheRuntime>>,
-}
-
-impl AiListenerRuntime {
-    #[inline(always)]
-    pub fn guardrail_for(&self, guardrail_idx: u16) -> Option<&AiGuardrailEngine> {
-        if guardrail_idx != NO_MODEL_GUARDRAIL
-            && let Some(g) = self.model_guardrails.get(guardrail_idx as usize)
-        {
-            return Some(g.as_ref());
-        }
-        self.guardrail.as_deref()
-    }
 }
 
 const _: () = {
     assert!(std::mem::align_of::<AiListenerRuntime>() == 64);
-    assert!(std::mem::size_of::<AiListenerRuntime>() == 128);
+    assert!(std::mem::size_of::<AiListenerRuntime>() <= 128);
 };
 
 impl std::fmt::Debug for AiListenerRuntime {
@@ -122,6 +105,9 @@ impl std::fmt::Debug for AiListenerRuntime {
 pub struct AiGatewayRuntime {
     pub keys: Arc<AiKeyTable>,
     pub listeners: FxHashMap<u32, Arc<AiListenerRuntime>>,
+    pub model_guardrails: Box<[Arc<AiGuardrailEngine>]>,
+    pub model_caches: Box<[Arc<AiCacheRuntime>]>,
+    cache_by_model_id: HashMap<Box<str>, usize>,
     all_upstreams: Box<[Arc<AiUpstream>]>,
     bg_alive: Arc<AtomicBool>,
 }
@@ -131,9 +117,32 @@ impl Default for AiGatewayRuntime {
         Self {
             keys: Arc::new(AiKeyTable::build(&[], &[], 0)),
             listeners: FxHashMap::default(),
+            model_guardrails: Box::new([]),
+            model_caches: Box::new([]),
+            cache_by_model_id: HashMap::new(),
             all_upstreams: Box::new([]),
             bg_alive: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+impl AiGatewayRuntime {
+    #[inline(always)]
+    pub fn guardrail_for(&self, guardrail_idx: u16) -> Option<&AiGuardrailEngine> {
+        if guardrail_idx == NO_MODEL_GUARDRAIL {
+            return None;
+        }
+        self.model_guardrails
+            .get(guardrail_idx as usize)
+            .map(Arc::as_ref)
+    }
+
+    #[inline(always)]
+    pub fn cache_for(&self, cache_idx: u16) -> Option<&Arc<AiCacheRuntime>> {
+        if cache_idx == NO_MODEL_CACHE {
+            return None;
+        }
+        self.model_caches.get(cache_idx as usize)
     }
 }
 
@@ -324,6 +333,132 @@ impl AiGatewayRuntime {
         let mut etp_groups: HashMap<String, EtpQuotaGroup> = HashMap::new();
         let mut cache_writers: Vec<(Arc<AiCacheStore>, Arc<AiCacheWriteQueue>, usize, u64)> =
             Vec::new();
+
+        let mut model_guardrails: Vec<Arc<AiGuardrailEngine>> = Vec::new();
+        let mut model_guardrail_idx_by_model: Vec<u16> =
+            vec![NO_MODEL_GUARDRAIL; ai_cfg.ai_models.len()];
+        let mut model_caches: Vec<Arc<AiCacheRuntime>> = Vec::new();
+        let mut model_cache_idx_by_model: Vec<u16> = vec![NO_MODEL_CACHE; ai_cfg.ai_models.len()];
+        let mut cache_by_model_id: HashMap<Box<str>, usize> = HashMap::new();
+
+        for (m_idx, m) in ai_cfg.ai_models.iter().enumerate() {
+            if let Some(engine) = m.guardrail.as_ref().and_then(build_guardrail_engine) {
+                model_guardrail_idx_by_model[m_idx] = model_guardrails.len() as u16;
+                model_guardrails.push(engine);
+            }
+            if let Some(ref c) = m.cache
+                && c.enabled
+            {
+                let (embedding_upstream, embedding_model, store) = if c.semantic_enabled {
+                    let emb_uid = c.embedding_upstream_id.as_deref().unwrap_or("");
+                    let Some(&global_idx) = upstream_by_id.get(emb_uid) else {
+                        return Err(EdgeError::InvalidConfig {
+                            detail: format!(
+                                "AI model '{}' semantic cache references unknown embedding_upstream_id '{}'",
+                                m.id, emb_uid
+                            ),
+                        });
+                    };
+                    let emb_up = if let Some(existing_arc) = built_upstreams.get(&global_idx) {
+                        Arc::clone(existing_arc)
+                    } else {
+                        let built = build_ai_upstream(
+                            &ai_cfg.llm_upstreams[global_idx],
+                            keyring,
+                            num_lanes,
+                        )?;
+                        built_upstreams.insert(global_idx, Arc::clone(&built));
+                        built
+                    };
+                    let vetp_id = c.vector_etp_id.as_deref().map(str::trim).unwrap_or("");
+                    let Some(etp_inst) = etp_registry.entries.get(vetp_id).cloned() else {
+                        return Err(EdgeError::InvalidConfig {
+                            detail: format!(
+                                "AI model '{}' semantic cache references unknown vector_etp_id '{}'",
+                                m.id, vetp_id
+                            ),
+                        });
+                    };
+                    let cache_store = Arc::new(
+                        AiCacheStore::new(etp_inst)
+                            .map_err(|detail| EdgeError::InvalidConfig { detail })?,
+                    );
+                    (
+                        Some(emb_up),
+                        c.embedding_model
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
+                            .into_boxed_str(),
+                        Some(cache_store),
+                    )
+                } else {
+                    (None, String::new().into_boxed_str(), None)
+                };
+
+                let write_queue = store.as_ref().map(|s| {
+                    let q = Arc::new(AiCacheWriteQueue::new(num_lanes));
+                    cache_writers.push((
+                        Arc::clone(s),
+                        Arc::clone(&q),
+                        c.max_semantic_candidates
+                            .clamp(8, velda_ai::cache::CACHE_MAX_SEMANTIC_CANDIDATES),
+                        c.ttl_secs.clamp(1, velda_ai::cache::CACHE_MAX_TTL_SECS),
+                    ));
+                    q
+                });
+
+                let reuse_key = AiCacheReuseKey {
+                    exact_max_bytes: c.exact_max_bytes,
+                    ttl_secs: c.ttl_secs,
+                    semantic_enabled: c.semantic_enabled,
+                    similarity_threshold_bits: c.similarity_threshold.to_bits(),
+                    max_semantic_candidates: c.max_semantic_candidates,
+                    charge_quota_on_hit: c.charge_quota_on_hit,
+                    embedding_upstream_id: c
+                        .embedding_upstream_id
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                        .into_boxed_str(),
+                    embedding_model: embedding_model.clone(),
+                };
+                let prompt_cache = prev_cache_eligible
+                    .and_then(|p| {
+                        p.cache_by_model_id
+                            .get(m.id.as_str())
+                            .and_then(|&prev_idx| p.model_caches.get(prev_idx))
+                    })
+                    .filter(|pc| pc.reuse_key == reuse_key)
+                    .map(|pc| Arc::clone(&pc.cache))
+                    .unwrap_or_else(|| {
+                        Arc::new(AiPromptCache::new(&AiCacheSpec {
+                            enabled: true,
+                            exact_max_bytes: c.exact_max_bytes,
+                            ttl_secs: c.ttl_secs,
+                            semantic_enabled: c.semantic_enabled,
+                            similarity_threshold: c.similarity_threshold,
+                            max_semantic_candidates: c.max_semantic_candidates,
+                            charge_quota_on_hit: c.charge_quota_on_hit,
+                        }))
+                    });
+
+                let c_idx = model_caches.len();
+                model_cache_idx_by_model[m_idx] = c_idx as u16;
+                cache_by_model_id.insert(m.id.clone().into_boxed_str(), c_idx);
+                model_caches.push(Arc::new(AiCacheRuntime {
+                    cache: prompt_cache,
+                    embedding_upstream,
+                    embedding_model,
+                    store,
+                    write_queue,
+                    reuse_key,
+                }));
+            }
+        }
+
         let mut listeners = FxHashMap::default();
 
         for l in listeners_cfg {
@@ -367,7 +502,6 @@ impl AiGatewayRuntime {
 
             let mut local_upstream_map: HashMap<usize, u16> = HashMap::new();
             let mut listener_upstreams: Vec<Arc<AiUpstream>> = Vec::new();
-            let mut model_guardrails: Vec<Arc<AiGuardrailEngine>> = Vec::new();
             let mut mappings: Vec<ModelMappingSpec> = Vec::with_capacity(l_ai.model_ids.len());
 
             for model_slug in &l_ai.model_ids {
@@ -410,22 +544,12 @@ impl AiGatewayRuntime {
                     idx_u16
                 };
 
-                let guardrail_idx = model_cfg
-                    .guardrail
-                    .as_ref()
-                    .and_then(build_guardrail_engine)
-                    .map(|engine| {
-                        let idx = model_guardrails.len() as u16;
-                        model_guardrails.push(engine);
-                        idx
-                    })
-                    .unwrap_or(NO_MODEL_GUARDRAIL);
-
                 mappings.push(ModelMappingSpec {
                     model: model_cfg.model_name.clone(),
                     model_id: m_global_idx as u8,
                     upstream_idx: local_idx,
-                    guardrail_idx,
+                    guardrail_idx: model_guardrail_idx_by_model[m_global_idx],
+                    cache_idx: model_cache_idx_by_model[m_global_idx],
                     quota_idx: model_quota_idx_by_model[m_global_idx],
                 });
             }
@@ -438,121 +562,6 @@ impl AiGatewayRuntime {
             let idle_timeout =
                 Duration::from_millis(l_ai.idle_timeout_ms.unwrap_or(60_000).max(1_000));
 
-            let guardrail = l_ai.guardrail.as_ref().and_then(build_guardrail_engine);
-
-            let cache = if let Some(ref c) = l_ai.cache
-                && c.enabled
-            {
-                let (embedding_upstream, embedding_model, store) = if c.semantic_enabled {
-                    let emb_uid = c.embedding_upstream_id.as_deref().unwrap_or("");
-                    let Some(&global_idx) = upstream_by_id.get(emb_uid) else {
-                        return Err(EdgeError::InvalidConfig {
-                            detail: format!(
-                                "AI listener '{}' semantic cache references unknown embedding_upstream_id '{}'",
-                                l.id, emb_uid
-                            ),
-                        });
-                    };
-                    let emb_up = if let Some(existing_arc) = built_upstreams.get(&global_idx) {
-                        Arc::clone(existing_arc)
-                    } else {
-                        let built = build_ai_upstream(
-                            &ai_cfg.llm_upstreams[global_idx],
-                            keyring,
-                            num_lanes,
-                        )?;
-                        built_upstreams.insert(global_idx, Arc::clone(&built));
-                        built
-                    };
-                    let vetp_id = c
-                        .vector_etp_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(etp_id_trimmed);
-                    let Some(etp_inst) = etp_registry.entries.get(vetp_id).cloned() else {
-                        return Err(EdgeError::InvalidConfig {
-                            detail: format!(
-                                "AI listener '{}' semantic cache references unknown vector_etp_id '{}'",
-                                l.id, vetp_id
-                            ),
-                        });
-                    };
-                    let cache_store = Arc::new(
-                        AiCacheStore::new(etp_inst)
-                            .map_err(|detail| EdgeError::InvalidConfig { detail })?,
-                    );
-                    (
-                        Some(emb_up),
-                        c.embedding_model
-                            .as_deref()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string()
-                            .into_boxed_str(),
-                        Some(cache_store),
-                    )
-                } else {
-                    (None, String::new().into_boxed_str(), None)
-                };
-
-                let write_queue = store.as_ref().map(|s| {
-                    let q = Arc::new(AiCacheWriteQueue::new(num_lanes));
-                    cache_writers.push((
-                        Arc::clone(s),
-                        Arc::clone(&q),
-                        c.max_l2_candidates
-                            .clamp(8, velda_ai::cache::CACHE_MAX_L2_CANDIDATES),
-                        c.ttl_secs.clamp(1, velda_ai::cache::CACHE_MAX_TTL_SECS),
-                    ));
-                    q
-                });
-
-                let reuse_key = AiCacheReuseKey {
-                    l1_max_bytes: c.l1_max_bytes,
-                    ttl_secs: c.ttl_secs,
-                    semantic_enabled: c.semantic_enabled,
-                    similarity_threshold_bits: c.similarity_threshold.to_bits(),
-                    max_l2_candidates: c.max_l2_candidates,
-                    charge_quota_on_hit: c.charge_quota_on_hit,
-                    embedding_upstream_id: c
-                        .embedding_upstream_id
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .to_string()
-                        .into_boxed_str(),
-                    embedding_model: embedding_model.clone(),
-                };
-                let prompt_cache = prev_cache_eligible
-                    .and_then(|p| p.listeners.get(&l.listener_id()))
-                    .and_then(|pl| pl.cache.as_ref())
-                    .filter(|pc| pc.reuse_key == reuse_key)
-                    .map(|pc| Arc::clone(&pc.cache))
-                    .unwrap_or_else(|| {
-                        Arc::new(AiPromptCache::new(&AiCacheSpec {
-                            enabled: true,
-                            l1_max_bytes: c.l1_max_bytes,
-                            ttl_secs: c.ttl_secs,
-                            semantic_enabled: c.semantic_enabled,
-                            similarity_threshold: c.similarity_threshold,
-                            max_l2_candidates: c.max_l2_candidates,
-                            charge_quota_on_hit: c.charge_quota_on_hit,
-                        }))
-                    });
-
-                Some(Arc::new(AiCacheRuntime {
-                    cache: prompt_cache,
-                    embedding_upstream,
-                    embedding_model,
-                    store,
-                    write_queue,
-                    reuse_key,
-                }))
-            } else {
-                None
-            };
-
             listeners.insert(
                 l.listener_id(),
                 Arc::new(AiListenerRuntime {
@@ -562,9 +571,6 @@ impl AiGatewayRuntime {
                     model_ledger,
                     max_body_bytes,
                     idle_timeout,
-                    guardrail,
-                    model_guardrails: model_guardrails.into_boxed_slice(),
-                    cache,
                 }),
             );
         }
@@ -608,6 +614,9 @@ impl AiGatewayRuntime {
         Ok(Self {
             keys,
             listeners,
+            model_guardrails: model_guardrails.into_boxed_slice(),
+            model_caches: model_caches.into_boxed_slice(),
+            cache_by_model_id,
             all_upstreams,
             bg_alive,
         })

@@ -14,39 +14,39 @@ pub use codec::{
     parse_embedding_vector,
 };
 pub use query::{ExtractedCacheQuery, extract_cache_query};
-use simd::scan_l2_slab;
+use simd::scan_semantic_slab;
 pub use simd::{QuantizedVec, dot_f32, dot_i8, normalize_unit_vec, quantize_unit_vec};
 
 pub const CACHE_NUM_SHARDS: usize = 64;
-pub const CACHE_DEFAULT_L1_BYTES: usize = 64 * 1024 * 1024;
-pub const CACHE_MIN_L1_BYTES: usize = 1024 * 1024;
-pub const CACHE_MAX_L1_BYTES: usize = 1024 * 1024 * 1024;
+pub const CACHE_DEFAULT_EXACT_BYTES: usize = 64 * 1024 * 1024;
+pub const CACHE_MIN_EXACT_BYTES: usize = 1024 * 1024;
+pub const CACHE_MAX_EXACT_BYTES: usize = 1024 * 1024 * 1024;
 pub const CACHE_DEFAULT_TTL_SECS: u64 = 300;
 pub const CACHE_MAX_TTL_SECS: u64 = 86_400;
 pub const CACHE_DEFAULT_THRESHOLD: f32 = 0.92;
 pub const CACHE_MIN_THRESHOLD: f32 = 0.80;
 pub const CACHE_MAX_THRESHOLD: f32 = 0.9999;
-pub const CACHE_DEFAULT_MAX_L2_CANDIDATES: usize = 128;
-pub const CACHE_MAX_L2_CANDIDATES: usize = 1024;
+pub const CACHE_DEFAULT_MAX_SEMANTIC_CANDIDATES: usize = 128;
+pub const CACHE_MAX_SEMANTIC_CANDIDATES: usize = 1024;
 pub const CACHE_MAX_SSE_CAPTURE_BYTES: usize = 512 * 1024;
 pub const CACHE_MAX_QUERY_BYTES: usize = 16 * 1024;
-const L2_HYDRATE_TTL_SECS: u64 = 15;
-const L2_NTA_THRESHOLD_BYTES: usize = 256 * 1024;
-const L2_ENTRY_META_OVERHEAD: usize = 96;
+const SEMANTIC_HYDRATE_TTL_SECS: u64 = 15;
+const SEMANTIC_NTA_THRESHOLD_BYTES: usize = 256 * 1024;
+const SEMANTIC_ENTRY_META_OVERHEAD: usize = 96;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum CacheHitTier {
-    L1Exact = 1,
-    L2Semantic = 2,
+    Exact = 1,
+    Semantic = 2,
 }
 
 impl CacheHitTier {
     #[inline(always)]
     pub const fn header_value(self) -> &'static str {
         match self {
-            Self::L1Exact => "HIT-L1",
-            Self::L2Semantic => "HIT-L2",
+            Self::Exact => "HIT-EXACT",
+            Self::Semantic => "HIT-SEMANTIC",
         }
     }
 }
@@ -54,11 +54,11 @@ impl CacheHitTier {
 #[derive(Debug, Clone)]
 pub struct AiCacheSpec {
     pub enabled: bool,
-    pub l1_max_bytes: usize,
+    pub exact_max_bytes: usize,
     pub ttl_secs: u64,
     pub semantic_enabled: bool,
     pub similarity_threshold: f32,
-    pub max_l2_candidates: usize,
+    pub max_semantic_candidates: usize,
     pub charge_quota_on_hit: bool,
 }
 
@@ -66,11 +66,11 @@ impl Default for AiCacheSpec {
     fn default() -> Self {
         Self {
             enabled: false,
-            l1_max_bytes: CACHE_DEFAULT_L1_BYTES,
+            exact_max_bytes: CACHE_DEFAULT_EXACT_BYTES,
             ttl_secs: CACHE_DEFAULT_TTL_SECS,
             semantic_enabled: false,
             similarity_threshold: CACHE_DEFAULT_THRESHOLD,
-            max_l2_candidates: CACHE_DEFAULT_MAX_L2_CANDIDATES,
+            max_semantic_candidates: CACHE_DEFAULT_MAX_SEMANTIC_CANDIDATES,
             charge_quota_on_hit: false,
         }
     }
@@ -84,52 +84,52 @@ pub struct CacheHit {
     pub similarity: f32,
 }
 
-struct L1Entry {
+struct ExactEntry {
     payload: Arc<[u8]>,
     total_tokens: u64,
     expires_at_sec: u64,
     referenced: AtomicBool,
 }
 
-struct L1ShardInner {
-    map: FxHashMap<u128, L1Entry>,
+struct ExactShardInner {
+    map: FxHashMap<u128, ExactEntry>,
     order: VecDeque<u128>,
     bytes_used: usize,
 }
 
 #[repr(C, align(64))]
-struct L1Shard {
-    inner: RwLock<L1ShardInner>,
+struct ExactShard {
+    inner: RwLock<ExactShardInner>,
 }
 
-pub(super) struct L2HotMeta {
+pub(super) struct SemanticHotMeta {
     pub(super) scale: f32,
     pub(super) expires_at_sec: u64,
     referenced: AtomicBool,
 }
 
-struct L2ColdMeta {
+struct SemanticColdMeta {
     exact_hash: u128,
     total_tokens: u64,
     payload: Arc<[u8]>,
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<L2HotMeta>() <= 24);
+    assert!(std::mem::size_of::<SemanticHotMeta>() <= 24);
 };
 
-struct L2Bucket {
+struct SemanticBucket {
     dim: usize,
     vecs: Vec<i8>,
-    hot: Vec<L2HotMeta>,
-    cold: Vec<L2ColdMeta>,
+    hot: Vec<SemanticHotMeta>,
+    cold: Vec<SemanticColdMeta>,
     clock_hand: usize,
     hydrated_at_sec: u64,
     bytes_used: usize,
     referenced: AtomicBool,
 }
 
-impl L2Bucket {
+impl SemanticBucket {
     fn new(now_sec: u64) -> Self {
         Self {
             dim: 0,
@@ -146,7 +146,7 @@ impl L2Bucket {
     #[inline(always)]
     fn entry_bytes(dim: usize, payload_len: usize) -> usize {
         dim.saturating_add(payload_len)
-            .saturating_add(L2_ENTRY_META_OVERHEAD)
+            .saturating_add(SEMANTIC_ENTRY_META_OVERHEAD)
     }
 
     fn reset(&mut self) -> usize {
@@ -274,12 +274,12 @@ impl L2Bucket {
 
         if self.hot.len() < max_candidates {
             self.vecs.extend_from_slice(&record.qvec);
-            self.hot.push(L2HotMeta {
+            self.hot.push(SemanticHotMeta {
                 scale: record.scale,
                 expires_at_sec: record.expires_at_sec,
                 referenced: AtomicBool::new(initial_ref),
             });
-            self.cold.push(L2ColdMeta {
+            self.cold.push(SemanticColdMeta {
                 exact_hash: record.exact_hash,
                 total_tokens: record.total_tokens,
                 payload: record.payload,
@@ -319,12 +319,12 @@ impl L2Bucket {
             .saturating_add(new_bytes);
         let off = victim * dim;
         self.vecs[off..off + dim].copy_from_slice(&record.qvec);
-        self.hot[victim] = L2HotMeta {
+        self.hot[victim] = SemanticHotMeta {
             scale: record.scale,
             expires_at_sec: record.expires_at_sec,
             referenced: AtomicBool::new(initial_ref),
         };
-        self.cold[victim] = L2ColdMeta {
+        self.cold[victim] = SemanticColdMeta {
             exact_hash: record.exact_hash,
             total_tokens: record.total_tokens,
             payload: record.payload,
@@ -387,13 +387,13 @@ impl AiCacheWriteQueue {
     }
 }
 
-struct L2ShardInner {
-    buckets: FxHashMap<u128, L2Bucket>,
+struct SemanticShardInner {
+    buckets: FxHashMap<u128, SemanticBucket>,
     order: VecDeque<u128>,
     bytes_used: usize,
 }
 
-impl L2ShardInner {
+impl SemanticShardInner {
     fn enforce_budget(&mut self, keep_ns: u128, max_bytes: usize, now_sec: u64) {
         let mut spins = self.order.len().saturating_mul(2).max(1);
         while self.bytes_used > max_bytes && spins > 0 {
@@ -436,8 +436,8 @@ impl L2ShardInner {
 }
 
 #[repr(C, align(64))]
-struct L2Shard {
-    inner: RwLock<L2ShardInner>,
+struct SemanticShard {
+    inner: RwLock<SemanticShardInner>,
 }
 
 #[repr(C, align(64))]
@@ -447,14 +447,14 @@ pub struct AiPromptCache {
     pub semantic_enabled: bool,
     pub charge_quota_on_hit: bool,
     max_bytes_per_shard: usize,
-    pub max_l2_candidates: usize,
-    l1_shards: Box<[L1Shard]>,
-    l2_shards: Box<[L2Shard]>,
+    pub max_semantic_candidates: usize,
+    exact_shards: Box<[ExactShard]>,
+    semantic_shards: Box<[SemanticShard]>,
 }
 
 const _: () = {
-    assert!(std::mem::align_of::<L1Shard>() == 64);
-    assert!(std::mem::align_of::<L2Shard>() == 64);
+    assert!(std::mem::align_of::<ExactShard>() == 64);
+    assert!(std::mem::align_of::<SemanticShard>() == 64);
     assert!(std::mem::align_of::<AiPromptCache>() == 64);
     assert!(std::mem::offset_of!(AiPromptCache, charge_quota_on_hit) < 64);
 };
@@ -465,35 +465,37 @@ impl std::fmt::Debug for AiPromptCache {
             .field("ttl_secs", &self.ttl_secs)
             .field("semantic_enabled", &self.semantic_enabled)
             .field("similarity_threshold", &self.similarity_threshold)
-            .field("max_l2_candidates", &self.max_l2_candidates)
+            .field("max_semantic_candidates", &self.max_semantic_candidates)
             .finish()
     }
 }
 
 impl AiPromptCache {
     pub fn new(spec: &AiCacheSpec) -> Self {
-        let total_l1 = spec
-            .l1_max_bytes
-            .clamp(CACHE_MIN_L1_BYTES, CACHE_MAX_L1_BYTES);
-        let max_bytes_per_shard = (total_l1 / CACHE_NUM_SHARDS).max(16 * 1024);
+        let total_exact = spec
+            .exact_max_bytes
+            .clamp(CACHE_MIN_EXACT_BYTES, CACHE_MAX_EXACT_BYTES);
+        let max_bytes_per_shard = (total_exact / CACHE_NUM_SHARDS).max(16 * 1024);
         let ttl_secs = spec.ttl_secs.clamp(1, CACHE_MAX_TTL_SECS);
         let threshold = spec
             .similarity_threshold
             .clamp(CACHE_MIN_THRESHOLD, CACHE_MAX_THRESHOLD);
-        let max_l2_candidates = spec.max_l2_candidates.clamp(8, CACHE_MAX_L2_CANDIDATES);
+        let max_semantic_candidates = spec
+            .max_semantic_candidates
+            .clamp(8, CACHE_MAX_SEMANTIC_CANDIDATES);
 
-        let mut l1_shards = Vec::with_capacity(CACHE_NUM_SHARDS);
-        let mut l2_shards = Vec::with_capacity(CACHE_NUM_SHARDS);
+        let mut exact_shards = Vec::with_capacity(CACHE_NUM_SHARDS);
+        let mut semantic_shards = Vec::with_capacity(CACHE_NUM_SHARDS);
         for _ in 0..CACHE_NUM_SHARDS {
-            l1_shards.push(L1Shard {
-                inner: RwLock::new(L1ShardInner {
+            exact_shards.push(ExactShard {
+                inner: RwLock::new(ExactShardInner {
                     map: FxHashMap::default(),
                     order: VecDeque::new(),
                     bytes_used: 0,
                 }),
             });
-            l2_shards.push(L2Shard {
-                inner: RwLock::new(L2ShardInner {
+            semantic_shards.push(SemanticShard {
+                inner: RwLock::new(SemanticShardInner {
                     buckets: FxHashMap::default(),
                     order: VecDeque::new(),
                     bytes_used: 0,
@@ -507,9 +509,9 @@ impl AiPromptCache {
             semantic_enabled: spec.semantic_enabled,
             charge_quota_on_hit: spec.charge_quota_on_hit,
             max_bytes_per_shard,
-            max_l2_candidates,
-            l1_shards: l1_shards.into_boxed_slice(),
-            l2_shards: l2_shards.into_boxed_slice(),
+            max_semantic_candidates,
+            exact_shards: exact_shards.into_boxed_slice(),
+            semantic_shards: semantic_shards.into_boxed_slice(),
         }
     }
 
@@ -519,8 +521,8 @@ impl AiPromptCache {
     }
 
     #[inline]
-    pub fn get_l1(&self, exact_hash: u128, now_sec: u64) -> Option<CacheHit> {
-        let shard = &self.l1_shards[Self::shard_idx(exact_hash)];
+    pub fn get_exact(&self, exact_hash: u128, now_sec: u64) -> Option<CacheHit> {
+        let shard = &self.exact_shards[Self::shard_idx(exact_hash)];
         let guard = shard.inner.read();
         let entry = guard.map.get(&exact_hash)?;
         if entry.expires_at_sec <= now_sec {
@@ -528,19 +530,19 @@ impl AiPromptCache {
         }
         entry.referenced.store(true, Ordering::Relaxed);
         Some(CacheHit {
-            tier: CacheHitTier::L1Exact,
+            tier: CacheHitTier::Exact,
             payload: Arc::clone(&entry.payload),
             total_tokens: entry.total_tokens,
             similarity: 1.0,
         })
     }
 
-    pub fn put_l1(&self, exact_hash: u128, payload: Arc<[u8]>, total_tokens: u64, now_sec: u64) {
+    pub fn put_exact(&self, exact_hash: u128, payload: Arc<[u8]>, total_tokens: u64, now_sec: u64) {
         let entry_bytes = payload.len().saturating_add(64);
         if entry_bytes > self.max_bytes_per_shard {
             return;
         }
-        let shard = &self.l1_shards[Self::shard_idx(exact_hash)];
+        let shard = &self.exact_shards[Self::shard_idx(exact_hash)];
         let mut guard = shard.inner.write();
 
         if let Some(prev) = guard.map.remove(&exact_hash) {
@@ -549,7 +551,6 @@ impl AiPromptCache {
                 .saturating_sub(prev.payload.len().saturating_add(64));
         }
 
-        // CLOCK eviction while over shard memory ceiling.
         let mut spins = guard.order.len().saturating_mul(2).max(1);
         while guard.bytes_used.saturating_add(entry_bytes) > self.max_bytes_per_shard && spins > 0 {
             spins -= 1;
@@ -578,7 +579,7 @@ impl AiPromptCache {
         guard.bytes_used = guard.bytes_used.saturating_add(entry_bytes);
         guard.map.insert(
             exact_hash,
-            L1Entry {
+            ExactEntry {
                 payload,
                 total_tokens,
                 expires_at_sec: now_sec.saturating_add(self.ttl_secs),
@@ -589,36 +590,36 @@ impl AiPromptCache {
     }
 
     #[inline]
-    pub fn l2_bytes_used(&self) -> usize {
-        self.l2_shards
+    pub fn semantic_bytes_used(&self) -> usize {
+        self.semantic_shards
             .iter()
             .map(|s| s.inner.read().bytes_used)
             .sum()
     }
 
     #[inline]
-    pub fn l2_needs_hydrate(&self, namespace_hash: u128, now_sec: u64) -> bool {
-        let shard = &self.l2_shards[Self::shard_idx(namespace_hash)];
+    pub fn semantic_needs_hydrate(&self, namespace_hash: u128, now_sec: u64) -> bool {
+        let shard = &self.semantic_shards[Self::shard_idx(namespace_hash)];
         let guard = shard.inner.read();
         match guard.buckets.get(&namespace_hash) {
             None => true,
-            Some(b) => now_sec.saturating_sub(b.hydrated_at_sec) >= L2_HYDRATE_TTL_SECS,
+            Some(b) => now_sec.saturating_sub(b.hydrated_at_sec) >= SEMANTIC_HYDRATE_TTL_SECS,
         }
     }
 
-    pub fn hydrate_l2_namespace(
+    pub fn hydrate_semantic_namespace(
         &self,
         namespace_hash: u128,
         records: Vec<SemanticRecord>,
         now_sec: u64,
     ) {
-        let shard = &self.l2_shards[Self::shard_idx(namespace_hash)];
+        let shard = &self.semantic_shards[Self::shard_idx(namespace_hash)];
         let mut guard = shard.inner.write();
         let is_new = !guard.buckets.contains_key(&namespace_hash);
         let bucket = guard
             .buckets
             .entry(namespace_hash)
-            .or_insert_with(|| L2Bucket::new(now_sec));
+            .or_insert_with(|| SemanticBucket::new(now_sec));
         bucket.hydrated_at_sec = now_sec;
         bucket.referenced.store(true, Ordering::Relaxed);
         let freed = bucket.prune_expired(now_sec);
@@ -627,10 +628,12 @@ impl AiPromptCache {
             if rec.expires_at_sec <= now_sec || rec.qvec.is_empty() {
                 continue;
             }
-            if L2Bucket::entry_bytes(rec.qvec.len(), rec.payload.len()) > self.max_bytes_per_shard {
+            if SemanticBucket::entry_bytes(rec.qvec.len(), rec.payload.len())
+                > self.max_bytes_per_shard
+            {
                 continue;
             }
-            total_delta += bucket.insert_or_evict(rec, self.max_l2_candidates, now_sec, true);
+            total_delta += bucket.insert_or_evict(rec, self.max_semantic_candidates, now_sec, true);
         }
         if is_new {
             guard.order.push_back(namespace_hash);
@@ -639,7 +642,7 @@ impl AiPromptCache {
         guard.enforce_budget(namespace_hash, self.max_bytes_per_shard, now_sec);
     }
 
-    pub fn search_l2(
+    pub fn search_semantic(
         &self,
         namespace_hash: u128,
         query: &QuantizedVec,
@@ -648,17 +651,17 @@ impl AiPromptCache {
         if !self.semantic_enabled || query.data.is_empty() {
             return None;
         }
-        let shard = &self.l2_shards[Self::shard_idx(namespace_hash)];
+        let shard = &self.semantic_shards[Self::shard_idx(namespace_hash)];
         let guard = shard.inner.read();
         let bucket = guard.buckets.get(&namespace_hash)?;
         let dim = bucket.dim;
         if dim == 0 || dim != query.data.len() {
             return None;
         }
-        let best = if bucket.vecs.len() > L2_NTA_THRESHOLD_BYTES {
+        let best = if bucket.vecs.len() > SEMANTIC_NTA_THRESHOLD_BYTES {
             #[cfg(target_arch = "x86_64")]
             {
-                scan_l2_slab::<{ std::arch::x86_64::_MM_HINT_NTA }>(
+                scan_semantic_slab::<{ std::arch::x86_64::_MM_HINT_NTA }>(
                     &bucket.vecs,
                     &bucket.hot,
                     dim,
@@ -669,7 +672,7 @@ impl AiPromptCache {
             }
             #[cfg(not(target_arch = "x86_64"))]
             {
-                scan_l2_slab::<0>(
+                scan_semantic_slab::<0>(
                     &bucket.vecs,
                     &bucket.hot,
                     dim,
@@ -681,7 +684,7 @@ impl AiPromptCache {
         } else {
             #[cfg(target_arch = "x86_64")]
             {
-                scan_l2_slab::<{ std::arch::x86_64::_MM_HINT_T1 }>(
+                scan_semantic_slab::<{ std::arch::x86_64::_MM_HINT_T1 }>(
                     &bucket.vecs,
                     &bucket.hot,
                     dim,
@@ -692,7 +695,7 @@ impl AiPromptCache {
             }
             #[cfg(not(target_arch = "x86_64"))]
             {
-                scan_l2_slab::<0>(
+                scan_semantic_slab::<0>(
                     &bucket.vecs,
                     &bucket.hot,
                     dim,
@@ -708,29 +711,29 @@ impl AiPromptCache {
         bucket.referenced.store(true, Ordering::Relaxed);
         let cold = &bucket.cold[idx];
         Some(CacheHit {
-            tier: CacheHitTier::L2Semantic,
+            tier: CacheHitTier::Semantic,
             payload: Arc::clone(&cold.payload),
             total_tokens: cold.total_tokens,
             similarity: best_sim,
         })
     }
 
-    pub fn put_l2(&self, namespace_hash: u128, record: SemanticRecord, now_sec: u64) {
+    pub fn put_semantic(&self, namespace_hash: u128, record: SemanticRecord, now_sec: u64) {
         if !self.semantic_enabled || record.qvec.is_empty() {
             return;
         }
-        let entry_bytes = L2Bucket::entry_bytes(record.qvec.len(), record.payload.len());
+        let entry_bytes = SemanticBucket::entry_bytes(record.qvec.len(), record.payload.len());
         if entry_bytes > self.max_bytes_per_shard {
             return;
         }
-        let shard = &self.l2_shards[Self::shard_idx(namespace_hash)];
+        let shard = &self.semantic_shards[Self::shard_idx(namespace_hash)];
         let mut guard = shard.inner.write();
         let is_new = !guard.buckets.contains_key(&namespace_hash);
         let bucket = guard
             .buckets
             .entry(namespace_hash)
-            .or_insert_with(|| L2Bucket::new(now_sec));
-        let delta = bucket.insert_or_evict(record, self.max_l2_candidates, now_sec, false);
+            .or_insert_with(|| SemanticBucket::new(now_sec));
+        let delta = bucket.insert_or_evict(record, self.max_semantic_candidates, now_sec, false);
         if is_new {
             guard.order.push_back(namespace_hash);
         }
@@ -742,11 +745,11 @@ impl AiPromptCache {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn cache_l1_l2_isolation_and_codec() {
+    fn cache_exact_semantic_isolation_and_codec() {
         use std::sync::Arc;
 
         use super::{
-            AiCacheSpec, AiCacheWriteQueue, AiPromptCache, CACHE_MIN_L1_BYTES, CacheHitTier,
+            AiCacheSpec, AiCacheWriteQueue, AiPromptCache, CACHE_MIN_EXACT_BYTES, CacheHitTier,
             SemanticRecord, decode_semantic_record, dot_i8, encode_semantic_record,
             extract_cache_query, normalize_unit_vec, parse_embedding_vector, quantize_unit_vec,
         };
@@ -779,10 +782,10 @@ mod tests {
             ..AiCacheSpec::default()
         });
         let payload: Arc<[u8]> = Arc::from(&b"data: {\"id\":\"1\"}\n\ndata: [DONE]\n\n"[..]);
-        cache.put_l1(q1.exact_hash, Arc::clone(&payload), 42, 1000);
-        let hit_l1 = cache.get_l1(q1_norm.exact_hash, 1005).unwrap();
-        assert_eq!(hit_l1.tier, CacheHitTier::L1Exact);
-        assert_eq!(hit_l1.total_tokens, 42);
+        cache.put_exact(q1.exact_hash, Arc::clone(&payload), 42, 1000);
+        let hit_exact = cache.get_exact(q1_norm.exact_hash, 1005).unwrap();
+        assert_eq!(hit_exact.tier, CacheHitTier::Exact);
+        assert_eq!(hit_exact.total_tokens, 42);
 
         let rec = SemanticRecord {
             exact_hash: q1.exact_hash,
@@ -799,17 +802,18 @@ mod tests {
         assert_eq!(decoded.total_tokens, 42);
         assert_eq!(decoded.qvec.len(), 3);
 
-        cache.put_l2(q1.namespace_hash, decoded, 1000);
-        let hit_l2 = cache.search_l2(q1.namespace_hash, &qv2, 1005).unwrap();
-        assert_eq!(hit_l2.tier, CacheHitTier::L2Semantic);
-        assert!(hit_l2.similarity > 0.99);
+        cache.put_semantic(q1.namespace_hash, decoded, 1000);
+        let hit_semantic = cache
+            .search_semantic(q1.namespace_hash, &qv2, 1005)
+            .unwrap();
+        assert_eq!(hit_semantic.tier, CacheHitTier::Semantic);
+        assert!(hit_semantic.similarity > 0.99);
         assert!(
             cache
-                .search_l2(q_tenant2.namespace_hash, &qv2, 1005)
+                .search_semantic(q_tenant2.namespace_hash, &qv2, 1005)
                 .is_none()
         );
 
-        // SQ8 AVX2 i8 dot product accuracy across 1536-dim dense unit vectors (< 0.002 error)
         let mut a1536 = vec![0.0f32; 1536];
         let mut b1536 = vec![0.0f32; 1536];
         for i in 0..1536 {
@@ -828,18 +832,17 @@ mod tests {
             "sq8={sq8_cos} exact={exact_cos}"
         );
 
-        // L2 CLOCK scan-pollution protection + strict cross-namespace RAM cap proof
         let clock_cache = AiPromptCache::new(&AiCacheSpec {
             enabled: true,
-            l1_max_bytes: CACHE_MIN_L1_BYTES,
+            exact_max_bytes: CACHE_MIN_EXACT_BYTES,
             semantic_enabled: true,
-            max_l2_candidates: 8,
+            max_semantic_candidates: 8,
             similarity_threshold: 0.95,
             ..AiCacheSpec::default()
         });
         let hot_qv = quantize_unit_vec(&[1.0, 0.0, 0.0]).unwrap();
         let cold_qv = quantize_unit_vec(&[0.0, 1.0, 0.0]).unwrap();
-        clock_cache.put_l2(
+        clock_cache.put_semantic(
             77,
             SemanticRecord {
                 exact_hash: 1,
@@ -852,8 +855,8 @@ mod tests {
             1000,
         );
         for cold_id in 2u128..30 {
-            assert!(clock_cache.search_l2(77, &hot_qv, 1005).is_some());
-            clock_cache.put_l2(
+            assert!(clock_cache.search_semantic(77, &hot_qv, 1005).is_some());
+            clock_cache.put_semantic(
                 77,
                 SemanticRecord {
                     exact_hash: cold_id,
@@ -866,12 +869,11 @@ mod tests {
                 1005,
             );
         }
-        assert!(clock_cache.search_l2(77, &hot_qv, 1010).is_some());
+        assert!(clock_cache.search_semantic(77, &hot_qv, 1010).is_some());
 
-        // Flood 2,000 distinct namespaces with 4 KiB payloads (~8 MiB raw) into 1 MiB L2 ceiling
         let big_payload: Arc<[u8]> = Arc::from(vec![b'x'; 4096]);
         for ns in 1_000u128..3_000u128 {
-            clock_cache.put_l2(
+            clock_cache.put_semantic(
                 ns,
                 SemanticRecord {
                     exact_hash: ns,
@@ -885,10 +887,10 @@ mod tests {
             );
         }
         assert!(
-            clock_cache.l2_bytes_used() <= CACHE_MIN_L1_BYTES,
-            "L2 bytes {} exceeded cap {}",
-            clock_cache.l2_bytes_used(),
-            CACHE_MIN_L1_BYTES
+            clock_cache.semantic_bytes_used() <= CACHE_MIN_EXACT_BYTES,
+            "semantic cache bytes {} exceeded cap {}",
+            clock_cache.semantic_bytes_used(),
+            CACHE_MIN_EXACT_BYTES
         );
 
         let wq = AiCacheWriteQueue::new(4);

@@ -180,6 +180,20 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		if _, exists := llmUpstreamMap[strings.TrimSpace(m.LlmUpstreamID)]; !exists {
 			return errx.Validation("unknown_llm_upstream", fmt.Sprintf("AI model %q references unknown or disabled llm_upstream %q", m.ID, m.LlmUpstreamID))
 		}
+		if m.Cache != nil && m.Cache.Enabled && m.Cache.SemanticEnabled {
+			embUp := strings.TrimSpace(m.Cache.EmbeddingUpstreamID)
+			if _, exists := llmUpstreamMap[embUp]; !exists {
+				return errx.Validation("unknown_embedding_upstream", fmt.Sprintf("AI model %q semantic cache references unknown or disabled embedding_upstream_id %q", m.ID, embUp))
+			}
+			vecEtpID := strings.TrimSpace(m.Cache.VectorETPID)
+			vecEtp, ok := etpMap[vecEtpID]
+			if !ok {
+				return errx.Validation("unknown_vector_etp", fmt.Sprintf("AI model %q semantic cache references unknown or disabled vector_etp_id %q", m.ID, vecEtpID))
+			}
+			if !aigw.AllowedQuotaETPKinds[strings.ToLower(strings.TrimSpace(vecEtp.Kind))] {
+				return errx.Validation("unsupported_vector_etp_kind", fmt.Sprintf("AI model %q vector_etp_id %q has unsupported kind %q (must be KV or SQL storage ETP)", m.ID, vecEtp.ID, vecEtp.Kind))
+			}
+		}
 		aiModelMap[m.ID] = m
 	}
 	if len(aiModelMap) > 64 {
@@ -999,6 +1013,9 @@ func buildAIDomain(models []aigw.AiModel, upstreams []aigw.LlmUpstream, keys []a
 		}
 		if m.Guardrail != nil {
 			entry["guardrail"] = m.Guardrail
+		}
+		if m.Cache != nil {
+			entry["cache"] = m.Cache
 		}
 		outModels = append(outModels, entry)
 	}

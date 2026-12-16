@@ -296,7 +296,7 @@ pub(super) async fn lookup_ai_cache(
         return (None, None);
     };
 
-    if let Some(hit) = cache_rt.cache.get_l1(query.exact_hash, now_sec) {
+    if let Some(hit) = cache_rt.cache.get_exact(query.exact_hash, now_sec) {
         return (Some(hit), None);
     }
 
@@ -337,26 +337,26 @@ pub(super) async fn lookup_ai_cache(
 
     if cache_rt
         .cache
-        .l2_needs_hydrate(query.namespace_hash, now_sec)
+        .semantic_needs_hydrate(query.namespace_hash, now_sec)
         && let Some(ref store) = cache_rt.store
         && let Ok(records) = store
             .fetch_namespace(
                 query.namespace_hash,
-                cache_rt.cache.max_l2_candidates,
+                cache_rt.cache.max_semantic_candidates,
                 now_sec,
             )
             .await
     {
         cache_rt
             .cache
-            .hydrate_l2_namespace(query.namespace_hash, records, now_sec);
+            .hydrate_semantic_namespace(query.namespace_hash, records, now_sec);
     }
 
     if let Some(hit) = cache_rt
         .cache
-        .search_l2(query.namespace_hash, &qvec, now_sec)
+        .search_semantic(query.namespace_hash, &qvec, now_sec)
     {
-        cache_rt.cache.put_l1(
+        cache_rt.cache.put_exact(
             query.exact_hash,
             Arc::clone(&hit.payload),
             hit.total_tokens,
@@ -384,7 +384,7 @@ pub(super) fn store_ai_cache_miss(
     now_sec: u64,
 ) {
     let payload_arc: Arc<[u8]> = Arc::from(payload);
-    cache_rt.cache.put_l1(
+    cache_rt.cache.put_exact(
         state.exact_hash,
         Arc::clone(&payload_arc),
         total_tokens,
@@ -402,7 +402,7 @@ pub(super) fn store_ai_cache_miss(
         };
         cache_rt
             .cache
-            .put_l2(state.namespace_hash, rec.clone(), now_sec);
+            .put_semantic(state.namespace_hash, rec.clone(), now_sec);
         if let Some(ref wq) = cache_rt.write_queue {
             wq.enqueue(core_lane, state.namespace_hash, rec);
         }

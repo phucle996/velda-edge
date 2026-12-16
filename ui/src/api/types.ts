@@ -214,11 +214,25 @@ export interface AiGuardrailConfig {
   blocked_terms?: string[];
 }
 
+export interface AiCacheConfig {
+  enabled: boolean;
+  exact_max_bytes?: number;
+  ttl_secs?: number;
+  semantic_enabled: boolean;
+  embedding_upstream_id?: string;
+  embedding_model?: string;
+  vector_etp_id?: string;
+  similarity_threshold?: number;
+  max_semantic_candidates?: number;
+  charge_quota_on_hit: boolean;
+}
+
 export interface AiModel {
   id: string;
   model_name: string;
   llm_upstream_id: string;
   guardrail?: AiGuardrailConfig | null;
+  cache?: AiCacheConfig | null;
   tokens_5h_limit: number;
   tokens_7d_limit: number;
   max_inflight: number;

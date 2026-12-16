@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use super::{DomainHeader, compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 use crate::domain::etp::EtpSyncConfig;
-use crate::domain::listener::{AiGuardrailConfig, ListenerConfig, validate_ai_guardrail};
+use crate::domain::listener::ListenerConfig;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 5;
+pub const CURRENT_COMPILER_VERSION: u32 = 6;
 const TAG_AI: [u8; 8] = *b"AIGATEWY";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,13 +54,94 @@ pub struct LlmUpstreamSyncConfig {
     pub ttft_timeout_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+fn default_guardrail_action() -> String {
+    "block".into()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AiGuardrailConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_guardrail_action")]
+    pub action: String,
+    #[serde(default)]
+    pub scan_output: bool,
+    #[serde(default)]
+    pub detect_secrets: bool,
+    #[serde(default)]
+    pub detect_pii: bool,
+    #[serde(default)]
+    pub detect_prompt_injection: bool,
+    #[serde(default)]
+    pub blocked_terms: Vec<String>,
+}
+
+const fn default_cache_exact_bytes() -> usize {
+    velda_ai::cache::CACHE_DEFAULT_EXACT_BYTES
+}
+
+const fn default_cache_ttl_secs() -> u64 {
+    velda_ai::cache::CACHE_DEFAULT_TTL_SECS
+}
+
+const fn default_cache_threshold() -> f32 {
+    velda_ai::cache::CACHE_DEFAULT_THRESHOLD
+}
+
+const fn default_cache_max_semantic_candidates() -> usize {
+    velda_ai::cache::CACHE_DEFAULT_MAX_SEMANTIC_CANDIDATES
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiCacheConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_cache_exact_bytes")]
+    pub exact_max_bytes: usize,
+    #[serde(default = "default_cache_ttl_secs")]
+    pub ttl_secs: u64,
+    #[serde(default)]
+    pub semantic_enabled: bool,
+    #[serde(default)]
+    pub embedding_upstream_id: Option<String>,
+    #[serde(default)]
+    pub embedding_model: Option<String>,
+    #[serde(default)]
+    pub vector_etp_id: Option<String>,
+    #[serde(default = "default_cache_threshold")]
+    pub similarity_threshold: f32,
+    #[serde(default = "default_cache_max_semantic_candidates")]
+    pub max_semantic_candidates: usize,
+    #[serde(default)]
+    pub charge_quota_on_hit: bool,
+}
+
+impl Default for AiCacheConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            exact_max_bytes: default_cache_exact_bytes(),
+            ttl_secs: default_cache_ttl_secs(),
+            semantic_enabled: false,
+            embedding_upstream_id: None,
+            embedding_model: None,
+            vector_etp_id: None,
+            similarity_threshold: default_cache_threshold(),
+            max_semantic_candidates: default_cache_max_semantic_candidates(),
+            charge_quota_on_hit: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AiModelSyncConfig {
     pub id: String,
     pub model_name: String,
     pub llm_upstream_id: String,
     #[serde(default)]
     pub guardrail: Option<AiGuardrailConfig>,
+    #[serde(default)]
+    pub cache: Option<AiCacheConfig>,
     #[serde(default)]
     pub tokens_5h_limit: u64,
     #[serde(default)]
@@ -83,7 +164,7 @@ pub struct AiKeySyncConfig {
     pub max_inflight: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AiGatewaySyncConfig {
     #[serde(default)]
     pub ai_models: Vec<AiModelSyncConfig>,
@@ -93,7 +174,7 @@ pub struct AiGatewaySyncConfig {
     pub ai_keys: Vec<AiKeySyncConfig>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AiGatewaySyncFile {
     pub schema_version: u32,
     #[serde(default)]
@@ -297,7 +378,134 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
             });
         }
         if let Some(ref mut g) = m.guardrail {
-            validate_ai_guardrail("ai", &format!("AI model '{}'", m.id), g)?;
+            g.action = g.action.trim().to_ascii_lowercase();
+            if g.action.is_empty() {
+                g.action = "block".into();
+            }
+            if velda_ai::guardrail::GuardrailAction::from_str_opt(&g.action).is_none() {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' guardrail.action '{}' must be 'block' or 'redact'",
+                        m.id, g.action
+                    ),
+                });
+            }
+            let mut clean_terms = Vec::with_capacity(g.blocked_terms.len());
+            let mut seen_terms = HashSet::with_capacity(g.blocked_terms.len());
+            for raw in &g.blocked_terms {
+                let t = raw.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                if t.len() > velda_ai::guardrail::GUARDRAIL_MAX_TERM_LEN {
+                    return Err(SyncError::Validation {
+                        domain: "ai".into(),
+                        reason: format!(
+                            "AI model '{}' guardrail blocked term exceeds {} bytes",
+                            m.id,
+                            velda_ai::guardrail::GUARDRAIL_MAX_TERM_LEN
+                        ),
+                    });
+                }
+                if seen_terms.insert(t.to_ascii_lowercase()) {
+                    clean_terms.push(t.to_string());
+                }
+            }
+            if clean_terms.len() > velda_ai::guardrail::GUARDRAIL_MAX_BLOCKED_TERMS {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' guardrail exceeds max {} blocked terms",
+                        m.id,
+                        velda_ai::guardrail::GUARDRAIL_MAX_BLOCKED_TERMS
+                    ),
+                });
+            }
+            g.blocked_terms = clean_terms;
+        }
+        if let Some(ref mut c) = m.cache
+            && c.enabled
+        {
+            if c.exact_max_bytes < velda_ai::cache::CACHE_MIN_EXACT_BYTES
+                || c.exact_max_bytes > velda_ai::cache::CACHE_MAX_EXACT_BYTES
+            {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' cache.exact_max_bytes must be between {} and {}",
+                        m.id,
+                        velda_ai::cache::CACHE_MIN_EXACT_BYTES,
+                        velda_ai::cache::CACHE_MAX_EXACT_BYTES
+                    ),
+                });
+            }
+            if c.ttl_secs == 0 || c.ttl_secs > velda_ai::cache::CACHE_MAX_TTL_SECS {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' cache.ttl_secs must be between 1 and {}",
+                        m.id,
+                        velda_ai::cache::CACHE_MAX_TTL_SECS
+                    ),
+                });
+            }
+            if !c.similarity_threshold.is_finite()
+                || c.similarity_threshold < velda_ai::cache::CACHE_MIN_THRESHOLD
+                || c.similarity_threshold > velda_ai::cache::CACHE_MAX_THRESHOLD
+            {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' cache.similarity_threshold must be between {:.2} and {:.4}",
+                        m.id,
+                        velda_ai::cache::CACHE_MIN_THRESHOLD,
+                        velda_ai::cache::CACHE_MAX_THRESHOLD
+                    ),
+                });
+            }
+            if c.max_semantic_candidates < 8
+                || c.max_semantic_candidates > velda_ai::cache::CACHE_MAX_SEMANTIC_CANDIDATES
+            {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' cache.max_semantic_candidates must be between 8 and {}",
+                        m.id,
+                        velda_ai::cache::CACHE_MAX_SEMANTIC_CANDIDATES
+                    ),
+                });
+            }
+            if c.semantic_enabled {
+                let emb_uid = c
+                    .embedding_upstream_id
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("");
+                let emb_model = c.embedding_model.as_deref().map(str::trim).unwrap_or("");
+                let vetp_id = c.vector_etp_id.as_deref().map(str::trim).unwrap_or("");
+                if emb_uid.is_empty() || emb_model.is_empty() || vetp_id.is_empty() {
+                    return Err(SyncError::Validation {
+                        domain: "ai".into(),
+                        reason: format!(
+                            "AI model '{}' semantic cache requires non-empty 'embedding_upstream_id', 'embedding_model', and 'vector_etp_id'",
+                            m.id
+                        ),
+                    });
+                }
+                if !seen_upstreams.contains(emb_uid) {
+                    return Err(SyncError::Validation {
+                        domain: "ai".into(),
+                        reason: format!(
+                            "AI model '{}' semantic cache references unknown embedding_upstream_id '{}'",
+                            m.id, emb_uid
+                        ),
+                    });
+                }
+                c.embedding_upstream_id = Some(emb_uid.to_string());
+                c.embedding_model = Some(emb_model.to_string());
+                c.vector_etp_id = Some(vetp_id.to_string());
+            }
         }
     }
 
@@ -423,39 +631,40 @@ pub fn validate_ai_listeners(
                 });
             }
         }
-        if let Some(ref cache) = ai_cfg.cache
+    }
+    for m in &ai.ai_models {
+        if let Some(ref cache) = m.cache
             && cache.enabled
             && cache.semantic_enabled
         {
             let emb_uid = cache.embedding_upstream_id.as_deref().unwrap_or("");
             if !upstreams.contains_key(emb_uid) {
                 return Err(SyncError::Validation {
-                    domain: "listeners".into(),
+                    domain: "ai".into(),
                     reason: format!(
-                        "AI listener '{}' semantic cache references unknown embedding_upstream_id '{}'",
-                        l.id, emb_uid
+                        "AI model '{}' semantic cache references unknown embedding_upstream_id '{}'",
+                        m.id, emb_uid
                     ),
                 });
             }
-            if let Some(ref vetp) = cache.vector_etp_id {
-                let Some(&vkind) = etp_kinds.get(vetp.as_str()) else {
-                    return Err(SyncError::Validation {
-                        domain: "listeners".into(),
-                        reason: format!(
-                            "AI listener '{}' semantic cache references unknown vector_etp_id '{}'",
-                            l.id, vetp
-                        ),
-                    });
-                };
-                if !velda_ai::is_allowed_quota_etp_kind_str(vkind) {
-                    return Err(SyncError::Validation {
-                        domain: "listeners".into(),
-                        reason: format!(
-                            "AI listener '{}' semantic cache vector_etp_id '{}' has unsupported kind '{}'",
-                            l.id, vetp, vkind
-                        ),
-                    });
-                }
+            let vetp = cache.vector_etp_id.as_deref().unwrap_or("");
+            let Some(&vkind) = etp_kinds.get(vetp) else {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' semantic cache references unknown vector_etp_id '{}'",
+                        m.id, vetp
+                    ),
+                });
+            };
+            if !velda_ai::is_allowed_quota_etp_kind_str(vkind) {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' semantic cache vector_etp_id '{}' has unsupported kind '{}'",
+                        m.id, vetp, vkind
+                    ),
+                });
             }
         }
     }

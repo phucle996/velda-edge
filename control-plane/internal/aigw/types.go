@@ -61,11 +61,25 @@ type AiGuardrailConfig struct {
 	BlockedTerms          []string `json:"blocked_terms,omitempty"`
 }
 
+type AiCacheConfig struct {
+	Enabled               bool    `json:"enabled"`
+	ExactMaxBytes         uint64  `json:"exact_max_bytes,omitempty"`
+	TTLSecs               uint64  `json:"ttl_secs,omitempty"`
+	SemanticEnabled       bool    `json:"semantic_enabled"`
+	EmbeddingUpstreamID   string  `json:"embedding_upstream_id,omitempty"`
+	EmbeddingModel        string  `json:"embedding_model,omitempty"`
+	VectorETPID           string  `json:"vector_etp_id,omitempty"`
+	SimilarityThreshold   float64 `json:"similarity_threshold,omitempty"`
+	MaxSemanticCandidates uint32  `json:"max_semantic_candidates,omitempty"`
+	ChargeQuotaOnHit      bool    `json:"charge_quota_on_hit"`
+}
+
 type AiModel struct {
 	ID            string             `json:"id"`
 	ModelName     string             `json:"model_name"`
 	LlmUpstreamID string             `json:"llm_upstream_id"`
 	Guardrail     *AiGuardrailConfig `json:"guardrail,omitempty"`
+	Cache         *AiCacheConfig     `json:"cache,omitempty"`
 	Tokens5hLimit uint64             `json:"tokens_5h_limit"`
 	Tokens7dLimit uint64             `json:"tokens_7d_limit"`
 	MaxInflight   uint32             `json:"max_inflight"`
@@ -82,6 +96,7 @@ type AiModelUpsert struct {
 	ModelName     string             `json:"model_name"`
 	LlmUpstreamID string             `json:"llm_upstream_id"`
 	Guardrail     *AiGuardrailConfig `json:"guardrail,omitempty"`
+	Cache         *AiCacheConfig     `json:"cache,omitempty"`
 	Tokens5hLimit uint64             `json:"tokens_5h_limit"`
 	Tokens7dLimit uint64             `json:"tokens_7d_limit"`
 	MaxInflight   uint32             `json:"max_inflight"`

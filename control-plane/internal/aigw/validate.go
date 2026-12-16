@@ -2,6 +2,7 @@ package aigw
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"strings"
 	"time"
@@ -163,6 +164,43 @@ func ValidateAiModel(id string, req *AiModelUpsert) error {
 			return errx.Validation("too_many_guardrail_terms", "guardrail blocked_terms must contain <= 256 entries")
 		}
 		req.Guardrail.BlockedTerms = clean
+	}
+	if req.Cache != nil && req.Cache.Enabled {
+		if req.Cache.ExactMaxBytes == 0 {
+			req.Cache.ExactMaxBytes = 64 * 1024 * 1024
+		}
+		if req.Cache.ExactMaxBytes < 1024*1024 || req.Cache.ExactMaxBytes > 1024*1024*1024 {
+			return errx.Validation("invalid_cache_size", "cache.exact_max_bytes must be between 1 MiB and 1 GiB")
+		}
+		if req.Cache.TTLSecs == 0 {
+			req.Cache.TTLSecs = 300
+		}
+		if req.Cache.TTLSecs > 86400 {
+			return errx.Validation("invalid_cache_ttl", "cache.ttl_secs must be <= 86400")
+		}
+		if req.Cache.SimilarityThreshold == 0 {
+			req.Cache.SimilarityThreshold = 0.92
+		}
+		if math.IsNaN(req.Cache.SimilarityThreshold) || req.Cache.SimilarityThreshold < 0.80 || req.Cache.SimilarityThreshold > 0.9999 {
+			return errx.Validation("invalid_cache_threshold", "cache.similarity_threshold must be between 0.80 and 0.9999")
+		}
+		if req.Cache.MaxSemanticCandidates == 0 {
+			req.Cache.MaxSemanticCandidates = 128
+		}
+		if req.Cache.MaxSemanticCandidates < 8 || req.Cache.MaxSemanticCandidates > 1024 {
+			return errx.Validation("invalid_cache_candidates", "cache.max_semantic_candidates must be between 8 and 1024")
+		}
+		req.Cache.EmbeddingUpstreamID = strings.TrimSpace(req.Cache.EmbeddingUpstreamID)
+		req.Cache.EmbeddingModel = strings.TrimSpace(req.Cache.EmbeddingModel)
+		req.Cache.VectorETPID = strings.TrimSpace(req.Cache.VectorETPID)
+		if req.Cache.SemanticEnabled {
+			if req.Cache.EmbeddingUpstreamID == "" || req.Cache.EmbeddingModel == "" {
+				return errx.Validation("missing_embedding_config", "semantic cache requires non-empty embedding_upstream_id and embedding_model")
+			}
+			if req.Cache.VectorETPID == "" {
+				return errx.Validation("missing_vector_etp", "semantic cache requires non-empty vector_etp_id")
+			}
+		}
 	}
 	return nil
 }

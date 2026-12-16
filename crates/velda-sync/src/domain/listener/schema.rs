@@ -138,86 +138,7 @@ pub struct TcpListenerConfig {
     pub idle_timeout_ms: Option<u64>,
 }
 
-fn default_guardrail_action() -> String {
-    "block".into()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct AiGuardrailConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_guardrail_action")]
-    pub action: String,
-    #[serde(default)]
-    pub scan_output: bool,
-    #[serde(default)]
-    pub detect_secrets: bool,
-    #[serde(default)]
-    pub detect_pii: bool,
-    #[serde(default)]
-    pub detect_prompt_injection: bool,
-    #[serde(default)]
-    pub blocked_terms: Vec<String>,
-}
-
-fn default_cache_l1_bytes() -> usize {
-    velda_ai::cache::CACHE_DEFAULT_L1_BYTES
-}
-
-const fn default_cache_ttl_secs() -> u64 {
-    velda_ai::cache::CACHE_DEFAULT_TTL_SECS
-}
-
-const fn default_cache_threshold() -> f32 {
-    velda_ai::cache::CACHE_DEFAULT_THRESHOLD
-}
-
-const fn default_cache_max_l2_candidates() -> usize {
-    velda_ai::cache::CACHE_DEFAULT_MAX_L2_CANDIDATES
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AiCacheConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_cache_l1_bytes")]
-    pub l1_max_bytes: usize,
-    #[serde(default = "default_cache_ttl_secs")]
-    pub ttl_secs: u64,
-    #[serde(default)]
-    pub semantic_enabled: bool,
-    #[serde(default)]
-    pub embedding_upstream_id: Option<String>,
-    #[serde(default)]
-    pub embedding_model: Option<String>,
-    #[serde(default)]
-    pub vector_etp_id: Option<String>,
-    #[serde(default = "default_cache_threshold")]
-    pub similarity_threshold: f32,
-    #[serde(default = "default_cache_max_l2_candidates")]
-    pub max_l2_candidates: usize,
-    #[serde(default)]
-    pub charge_quota_on_hit: bool,
-}
-
-impl Default for AiCacheConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            l1_max_bytes: default_cache_l1_bytes(),
-            ttl_secs: default_cache_ttl_secs(),
-            semantic_enabled: false,
-            embedding_upstream_id: None,
-            embedding_model: None,
-            vector_etp_id: None,
-            similarity_threshold: default_cache_threshold(),
-            max_l2_candidates: default_cache_max_l2_candidates(),
-            charge_quota_on_hit: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AiListenerConfig {
     pub quota_etp_id: String,
     #[serde(default)]
@@ -226,10 +147,6 @@ pub struct AiListenerConfig {
     pub max_body_bytes: Option<usize>,
     #[serde(default)]
     pub idle_timeout_ms: Option<u64>,
-    #[serde(default)]
-    pub guardrail: Option<AiGuardrailConfig>,
-    #[serde(default)]
-    pub cache: Option<AiCacheConfig>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

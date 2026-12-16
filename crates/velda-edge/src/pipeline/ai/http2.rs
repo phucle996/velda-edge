@@ -229,7 +229,7 @@ async fn handle_ai_h2_stream(
         return;
     }
 
-    let guardrail_ref = listener.guardrail_for(model_slot.guardrail_idx);
+    let guardrail_ref = ai_rt.guardrail_for(model_slot.guardrail_idx);
     let mut guard_buf = Vec::new();
     if let Some(guardrail) = guardrail_ref {
         match guardrail.evaluate_json_input(&body_buf, &mut guard_buf) {
@@ -322,10 +322,11 @@ async fn handle_ai_h2_stream(
         .headers
         .get(&CACHE_CONTROL)
         .is_some_and(|v| header_disables_cache(v.as_bytes()));
+    let cache_rt_ref = ai_rt.cache_for(model_slot.cache_idx);
     let mut cache_state: Option<CacheLookupState> = None;
     let mut cache_hdr: Option<&'static str> = None;
     if endpoint_kind.requires_streaming()
-        && let Some(ref cache_rt) = listener.cache
+        && let Some(cache_rt) = cache_rt_ref
     {
         let cache_start = fast_now();
         let (hit, state) = lookup_ai_cache(
@@ -341,7 +342,7 @@ async fn handle_ai_h2_stream(
             global_ai_metrics().record_request(200);
             global_ai_metrics().observe_ttft_ms(fast_elapsed_ns(cache_start) / 1_000_000);
             global_ai_metrics()
-                .record_cache_hit(hit.tier == CacheHitTier::L2Semantic, hit.total_tokens);
+                .record_cache_hit(hit.tier == CacheHitTier::Semantic, hit.total_tokens);
             if cache_rt.cache.charge_quota_on_hit && hit.total_tokens > 0 {
                 quota_ctx.charge(core_lane, hit.total_tokens, now_unix);
             }
@@ -367,7 +368,6 @@ async fn handle_ai_h2_stream(
         &body_buf
     };
 
-    let cache_rt_ref = listener.cache.as_ref();
     let res = if upstream.transport == AiTransportKind::Http2 {
         forward_h2_to_h2(
             &mut responder,

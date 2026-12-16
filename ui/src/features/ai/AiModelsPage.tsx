@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
+  Database,
   Layers,
   Pencil,
   Plus,
@@ -72,7 +73,7 @@ export function AiModelsPage() {
     <div className="space-y-5">
       <PageHeader
         title="AI Models"
-        subtitle="First-class model identities binding an exact OpenAI wire model_name 1:1 to an LLM Upstream with per-model Guardrail and global quota caps."
+        subtitle="First-class model identities binding an exact OpenAI wire model_name 1:1 to an LLM Upstream with per-model Guardrail, Prompt Cache, and global quota caps."
         actions={
           <div className="flex items-center gap-2">
             <Button size="sm" variant="secondary" onClick={() => void load()} disabled={loading}>
@@ -101,7 +102,7 @@ export function AiModelsPage() {
           }
         />
       ) : (
-        <Panel title="Configured AI Models" subtitle={`${items.length} visible under your hierarchy (max 256 active)`}>
+        <Panel title="Configured AI Models" subtitle={`${items.length} visible under your hierarchy (max 64 active)`}>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
@@ -109,6 +110,7 @@ export function AiModelsPage() {
                   <th className="py-2 pr-3 font-medium">Model ID / Wire Name</th>
                   <th className="py-2 px-3 font-medium">LLM Upstream</th>
                   <th className="py-2 px-3 font-medium">Guardrail</th>
+                  <th className="py-2 px-3 font-medium">Prompt Cache</th>
                   <th className="py-2 px-3 font-medium">Global Cap (5h / 7d / In-Flight)</th>
                   <th className="py-2 px-3 font-medium">Status</th>
                   <th className="py-2 pl-3 text-right font-medium">Actions</th>
@@ -136,7 +138,17 @@ export function AiModelsPage() {
                           <ShieldCheck className="w-3 h-3" /> {m.guardrail.action ?? 'block'}
                         </Badge>
                       ) : (
-                        <span className="text-slate-400">Inherit Listener</span>
+                        <span className="text-slate-400">Off</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      {m.cache?.enabled ? (
+                        <Badge tone="blue">
+                          <Database className="w-3 h-3" />{' '}
+                          {m.cache.semantic_enabled ? 'Exact + Semantic' : 'Exact'}
+                        </Badge>
+                      ) : (
+                        <span className="text-slate-400">Off</span>
                       )}
                     </td>
                     <td className="py-2.5 px-3 mono text-[11px] text-slate-600 dark:text-[#CCCCDC]">

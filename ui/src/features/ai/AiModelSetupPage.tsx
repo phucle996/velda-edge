@@ -5,13 +5,14 @@ import {
   AlertTriangle,
   ArrowLeft,
   Code2,
+  Database,
   Save,
   ShieldCheck,
   Sliders,
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { AiModel, ListResponse, LlmUpstream } from '../../api/types';
+import type { AiModel, ETP, ListResponse, LlmUpstream } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
@@ -24,8 +25,20 @@ import {
   Switch,
   TabBar,
 } from '../../components/ui';
+import { formatBytes, formatDurationSecs } from '../listeners/schema';
 
 type SetupTab = 'form' | 'preview';
+
+const ALLOWED_STORAGE_ETP_KINDS = new Set([
+  'valkey',
+  'redis',
+  'dragonfly',
+  'aws_elasticache',
+  'gcp_memorystore',
+  'upstash',
+  'postgres',
+  'mysql',
+]);
 
 interface ModelForm {
   id: string;
@@ -42,6 +55,16 @@ interface ModelForm {
   guardrail_detect_pii: boolean;
   guardrail_detect_prompt_injection: boolean;
   guardrail_blocked_terms_text: string;
+  cache_enabled: boolean;
+  cache_exact_max_bytes: number;
+  cache_ttl_secs: number;
+  cache_charge_quota_on_hit: boolean;
+  cache_semantic_enabled: boolean;
+  cache_embedding_upstream_id: string;
+  cache_embedding_model: string;
+  cache_vector_etp_id: string;
+  cache_similarity_threshold: number;
+  cache_max_semantic_candidates: number;
 }
 
 function emptyForm(): ModelForm {
@@ -60,11 +83,22 @@ function emptyForm(): ModelForm {
     guardrail_detect_pii: false,
     guardrail_detect_prompt_injection: false,
     guardrail_blocked_terms_text: '',
+    cache_enabled: false,
+    cache_exact_max_bytes: 64 * 1024 * 1024,
+    cache_ttl_secs: 300,
+    cache_charge_quota_on_hit: false,
+    cache_semantic_enabled: false,
+    cache_embedding_upstream_id: '',
+    cache_embedding_model: '',
+    cache_vector_etp_id: '',
+    cache_similarity_threshold: 0.92,
+    cache_max_semantic_candidates: 128,
   };
 }
 
 function fromModel(m: AiModel): ModelForm {
   const g = m.guardrail;
+  const c = m.cache;
   return {
     id: m.id,
     model_name: m.model_name,
@@ -80,6 +114,16 @@ function fromModel(m: AiModel): ModelForm {
     guardrail_detect_pii: Boolean(g?.detect_pii),
     guardrail_detect_prompt_injection: Boolean(g?.detect_prompt_injection),
     guardrail_blocked_terms_text: (g?.blocked_terms ?? []).join('\n'),
+    cache_enabled: Boolean(c?.enabled),
+    cache_exact_max_bytes: c?.exact_max_bytes || 64 * 1024 * 1024,
+    cache_ttl_secs: c?.ttl_secs || 300,
+    cache_charge_quota_on_hit: Boolean(c?.charge_quota_on_hit),
+    cache_semantic_enabled: Boolean(c?.semantic_enabled),
+    cache_embedding_upstream_id: c?.embedding_upstream_id ?? '',
+    cache_embedding_model: c?.embedding_model ?? '',
+    cache_vector_etp_id: c?.vector_etp_id ?? '',
+    cache_similarity_threshold: c?.similarity_threshold || 0.92,
+    cache_max_semantic_candidates: c?.max_semantic_candidates || 128,
   };
 }
 
@@ -93,21 +137,33 @@ export function AiModelSetupPage() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [upstreams, setUpstreams] = useState<LlmUpstream[]>([]);
+  const [etps, setEtps] = useState<ETP[]>([]);
   const [form, setForm] = useState<ModelForm>(emptyForm);
   const [tab, setTab] = useState<SetupTab>('form');
   const [saving, setSaving] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+
+  const storageEtps = useMemo(
+    () => etps.filter((e) => e.enabled && ALLOWED_STORAGE_ETP_KINDS.has(e.kind)),
+    [etps],
+  );
 
   useEffect(() => {
     let active = true;
     const load = async () => {
       setLoading(true);
       try {
-        const [uRes, mRes] = await Promise.all([
+        const [uRes, eRes, mRes] = await Promise.all([
           apiRequest<ListResponse<LlmUpstream>>('/api/v1/ai/upstreams').catch(() => ({
             items: [] as LlmUpstream[],
             total: 0,
           })),
+          can('etp:read')
+            ? apiRequest<ListResponse<ETP>>('/api/v1/etps?limit=500').catch(() => ({
+                items: [] as ETP[],
+                total: 0,
+              }))
+            : Promise.resolve({ items: [] as ETP[], total: 0 }),
           routeId
             ? apiRequest<AiModel>(`/api/v1/ai/models/${encodeURIComponent(routeId)}`).catch(() => null)
             : Promise.resolve(null),
@@ -115,6 +171,7 @@ export function AiModelSetupPage() {
         if (!active) return;
         const ups = uRes.items ?? [];
         setUpstreams(ups);
+        setEtps(eRes.items ?? []);
         if (routeId) {
           if (!mRes) {
             setNotFound(true);
@@ -132,7 +189,7 @@ export function AiModelSetupPage() {
     return () => {
       active = false;
     };
-  }, [routeId]);
+  }, [routeId, can]);
 
   const payload = useMemo(() => {
     const blocked_terms = form.guardrail_blocked_terms_text
@@ -158,6 +215,24 @@ export function AiModelSetupPage() {
             blocked_terms,
           }
         : null,
+      cache: form.cache_enabled
+        ? {
+            enabled: true,
+            exact_max_bytes: Number(form.cache_exact_max_bytes) || 64 * 1024 * 1024,
+            ttl_secs: Number(form.cache_ttl_secs) || 300,
+            charge_quota_on_hit: form.cache_charge_quota_on_hit,
+            semantic_enabled: form.cache_semantic_enabled,
+            ...(form.cache_semantic_enabled
+              ? {
+                  embedding_upstream_id: form.cache_embedding_upstream_id.trim(),
+                  embedding_model: form.cache_embedding_model.trim(),
+                  vector_etp_id: form.cache_vector_etp_id.trim(),
+                  similarity_threshold: Number(form.cache_similarity_threshold) || 0.92,
+                  max_semantic_candidates: Number(form.cache_max_semantic_candidates) || 128,
+                }
+              : {}),
+          }
+        : null,
     };
   }, [form, isEdit]);
 
@@ -173,6 +248,16 @@ export function AiModelSetupPage() {
     if (!form.llm_upstream_id.trim()) {
       toast.error('Select a target LLM Upstream');
       return;
+    }
+    if (form.cache_enabled && form.cache_semantic_enabled) {
+      if (!form.cache_embedding_upstream_id.trim() || !form.cache_embedding_model.trim()) {
+        toast.error('Semantic cache requires an Embedding LLM Upstream and Embedding Model');
+        return;
+      }
+      if (!form.cache_vector_etp_id.trim()) {
+        toast.error('Semantic cache requires a Vector Storage ETP');
+        return;
+      }
     }
     setSaving(true);
     try {
@@ -238,7 +323,7 @@ export function AiModelSetupPage() {
               {isEdit ? `Configure Model: ${routeId}` : 'New AI Model'}
             </h1>
             <p className="text-xs text-slate-500 dark:text-[#8E95A5]">
-              Bind an exact OpenAI wire model name 1:1 to an LLM Upstream with isolated Guardrail and global quota caps.
+              Bind an exact OpenAI wire model name 1:1 to an LLM Upstream with per-model Guardrail, Prompt Cache, and global quota caps.
             </p>
           </div>
         </div>
@@ -357,11 +442,11 @@ export function AiModelSetupPage() {
           </Panel>
 
           <Panel
-            title="Per-Model Guardrail Override"
-            subtitle="When disabled, inherits the AI Listener guardrail. When enabled, runs dedicated zero-DOM DFA scanning for this model."
+            title="Prompt Guardrail (Wire-Speed SIMD / DFA)"
+            subtitle="Zero-IO in-memory protection against secret leaks, PII, prompt injection, and forbidden phrases on input prompts and SSE output streams."
             actions={
               <Badge tone={form.guardrail_enabled ? 'purple' : 'neutral'}>
-                <ShieldCheck className="w-3 h-3" /> {form.guardrail_enabled ? 'Custom Override' : 'Inherit Listener'}
+                <ShieldCheck className="w-3 h-3" /> {form.guardrail_enabled ? form.guardrail_action : 'Disabled'}
               </Badge>
             }
           >
@@ -370,7 +455,7 @@ export function AiModelSetupPage() {
                 checked={form.guardrail_enabled}
                 disabled={!canWrite}
                 onChange={(guardrail_enabled) => setForm({ ...form, guardrail_enabled })}
-                label="Enable Per-Model Guardrail"
+                label="Enable Prompt Guardrail"
               />
 
               {form.guardrail_enabled && (
@@ -429,6 +514,174 @@ export function AiModelSetupPage() {
                       className="w-full rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] px-3 py-2 text-xs mono text-[#24292E] dark:text-[#F0F2F5]"
                     />
                   </Field>
+                </div>
+              )}
+            </div>
+          </Panel>
+
+          <Panel
+            title="Prompt Cache (Exact + Semantic)"
+            subtitle="Tenant-, model-, temperature-, and context-isolated SSE cache. Exact cache serves normalized prompt hits from RAM (<1 µs); Semantic cache matches meaning via Embedding LLM Upstream + Vector Storage ETP."
+            actions={
+              <Badge tone={form.cache_enabled ? 'blue' : 'neutral'}>
+                <Database className="w-3 h-3" />{' '}
+                {!form.cache_enabled
+                  ? 'Disabled'
+                  : form.cache_semantic_enabled
+                    ? 'Exact + Semantic'
+                    : 'Exact RAM'}
+              </Badge>
+            }
+          >
+            <div className="space-y-4">
+              <Switch
+                checked={form.cache_enabled}
+                disabled={!canWrite}
+                onChange={(cache_enabled) => setForm({ ...form, cache_enabled })}
+                label="Enable Prompt Cache"
+              />
+
+              {form.cache_enabled && (
+                <div className="space-y-4 pt-2 border-t border-[#DCE1E7] dark:border-[#2C3235]">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <Field
+                      label="Exact RAM Budget"
+                      hint={`${formatBytes(form.cache_exact_max_bytes)} (1 MiB – 1 GiB)`}
+                    >
+                      <Input
+                        type="number"
+                        min={1024 * 1024}
+                        max={1024 * 1024 * 1024}
+                        className="mono"
+                        disabled={!canWrite}
+                        value={form.cache_exact_max_bytes}
+                        onChange={(e) =>
+                          setForm({ ...form, cache_exact_max_bytes: Number(e.target.value) || 0 })
+                        }
+                      />
+                    </Field>
+                    <Field label="Cache TTL (secs)" hint={`${formatDurationSecs(form.cache_ttl_secs)} (≤ 86400)`}>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={86400}
+                        className="mono"
+                        disabled={!canWrite}
+                        value={form.cache_ttl_secs}
+                        onChange={(e) =>
+                          setForm({ ...form, cache_ttl_secs: Number(e.target.value) || 0 })
+                        }
+                      />
+                    </Field>
+                    <div className="flex items-end pb-1">
+                      <Switch
+                        checked={form.cache_charge_quota_on_hit}
+                        disabled={!canWrite}
+                        onChange={(cache_charge_quota_on_hit) =>
+                          setForm({ ...form, cache_charge_quota_on_hit })
+                        }
+                        label="Charge Token Quota on Cache Hit"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-[#DCE1E7] dark:border-[#2C3235] space-y-3">
+                    <Switch
+                      checked={form.cache_semantic_enabled}
+                      disabled={!canWrite}
+                      onChange={(cache_semantic_enabled) =>
+                        setForm({ ...form, cache_semantic_enabled })
+                      }
+                      label="Enable Semantic Vector Cache (SQ8 AVX2 + Storage ETP)"
+                    />
+
+                    {form.cache_semantic_enabled && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 pt-1">
+                        <Field label="Embedding LLM Upstream" required>
+                          <Select
+                            disabled={!canWrite}
+                            value={form.cache_embedding_upstream_id}
+                            onChange={(e) =>
+                              setForm({ ...form, cache_embedding_upstream_id: e.target.value })
+                            }
+                          >
+                            <option value="">Select LLM Upstream...</option>
+                            {upstreams.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.id} ({u.transport.toUpperCase()})
+                              </option>
+                            ))}
+                          </Select>
+                        </Field>
+                        <Field label="Embedding Model" hint="wire name sent to /v1/embeddings" required>
+                          <Input
+                            className="mono"
+                            disabled={!canWrite}
+                            placeholder="bge-m3"
+                            value={form.cache_embedding_model}
+                            onChange={(e) =>
+                              setForm({ ...form, cache_embedding_model: e.target.value })
+                            }
+                          />
+                        </Field>
+                        <Field label="Vector Storage ETP" hint="mandatory KV / SQL ETP" required>
+                          <Select
+                            disabled={!canWrite}
+                            value={form.cache_vector_etp_id}
+                            onChange={(e) =>
+                              setForm({ ...form, cache_vector_etp_id: e.target.value })
+                            }
+                          >
+                            <option value="">Select storage ETP...</option>
+                            {storageEtps.map((e) => (
+                              <option key={e.id} value={e.id}>
+                                {e.id} ({e.kind})
+                              </option>
+                            ))}
+                            {form.cache_vector_etp_id &&
+                              !storageEtps.some((e) => e.id === form.cache_vector_etp_id) && (
+                                <option value={form.cache_vector_etp_id}>
+                                  {form.cache_vector_etp_id} (saved)
+                                </option>
+                              )}
+                          </Select>
+                        </Field>
+                        <Field label="Cosine Similarity Threshold" hint="0.80 – 0.9999">
+                          <Input
+                            type="number"
+                            step="0.01"
+                            min={0.8}
+                            max={0.9999}
+                            className="mono"
+                            disabled={!canWrite}
+                            value={form.cache_similarity_threshold}
+                            onChange={(e) =>
+                              setForm({
+                                ...form,
+                                cache_similarity_threshold: Number(e.target.value) || 0.92,
+                              })
+                            }
+                          />
+                        </Field>
+                        <Field label="Max Semantic Candidates" hint="8 – 1024">
+                          <Input
+                            type="number"
+                            min={8}
+                            max={1024}
+                            className="mono"
+                            disabled={!canWrite}
+                            value={form.cache_max_semantic_candidates}
+                            onChange={(e) =>
+                              setForm({
+                                ...form,
+                                cache_max_semantic_candidates: Number(e.target.value) || 128,
+                              })
+                            }
+                          />
+                        </Field>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

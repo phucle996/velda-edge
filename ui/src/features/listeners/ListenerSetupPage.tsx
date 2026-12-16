@@ -17,7 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { AiModel, ETP, Listener, ListResponse, LlmUpstream, Route } from '../../api/types';
+import type { AiModel, ETP, Listener, ListResponse, Route } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
@@ -77,7 +77,6 @@ export function ListenerSetupPage() {
   const [routes, setRoutes] = useState<Route[]>([]);
   const [etps, setEtps] = useState<ETP[]>([]);
   const [aiModels, setAiModels] = useState<AiModel[]>([]);
-  const [llmUpstreams, setLlmUpstreams] = useState<LlmUpstream[]>([]);
   const [form, setForm] = useState<ListenerFormState>(createDefaultListenerForm);
 
   useEffect(() => {
@@ -85,7 +84,7 @@ export function ListenerSetupPage() {
     const init = async () => {
       setLoading(true);
       try {
-        const [lRes, rRes, eRes, mRes, llmRes] = await Promise.all([
+        const [lRes, rRes, eRes, mRes] = await Promise.all([
           apiRequest<ListResponse<Listener>>('/api/v1/listeners?limit=500'),
           can('routes:read')
             ? apiRequest<ListResponse<Route>>('/api/v1/routes?limit=500').catch(() => ({
@@ -102,11 +101,6 @@ export function ListenerSetupPage() {
                 items: [] as AiModel[],
               }))
             : Promise.resolve({ items: [] as AiModel[] }),
-          can('upstreams:read')
-            ? apiRequest<ListResponse<LlmUpstream>>('/api/v1/ai/upstreams').catch(() => ({
-                items: [] as LlmUpstream[],
-              }))
-            : Promise.resolve({ items: [] as LlmUpstream[] }),
         ]);
         if (!active) return;
 
@@ -114,7 +108,6 @@ export function ListenerSetupPage() {
         setRoutes(rRes.items ?? []);
         setEtps(eRes.items ?? []);
         setAiModels(mRes.items ?? []);
-        setLlmUpstreams(llmRes.items ?? []);
 
         if (editId) {
           const found = lList.find((l) => l.id === editId);
@@ -645,7 +638,6 @@ export function ListenerSetupPage() {
                 form={form}
                 etps={etps}
                 aiModels={aiModels}
-                llmUpstreams={llmUpstreams}
                 disabled={!canWrite}
                 onChange={updateForm}
               />

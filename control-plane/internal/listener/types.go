@@ -65,36 +65,11 @@ type TcpConfig struct {
 	IdleTimeoutMs  uint64 `json:"idle_timeout_ms"`
 }
 
-type AiGuardrailConfig struct {
-	Enabled               bool     `json:"enabled"`
-	Action                string   `json:"action,omitempty"`
-	ScanOutput            bool     `json:"scan_output"`
-	DetectSecrets         bool     `json:"detect_secrets"`
-	DetectPII             bool     `json:"detect_pii"`
-	DetectPromptInjection bool     `json:"detect_prompt_injection"`
-	BlockedTerms          []string `json:"blocked_terms,omitempty"`
-}
-
-type AiCacheConfig struct {
-	Enabled             bool    `json:"enabled"`
-	L1MaxBytes          uint64  `json:"l1_max_bytes,omitempty"`
-	TTLSecs             uint64  `json:"ttl_secs,omitempty"`
-	SemanticEnabled     bool    `json:"semantic_enabled"`
-	EmbeddingUpstreamID string  `json:"embedding_upstream_id,omitempty"`
-	EmbeddingModel      string  `json:"embedding_model,omitempty"`
-	VectorETPID         string  `json:"vector_etp_id,omitempty"`
-	SimilarityThreshold float64 `json:"similarity_threshold,omitempty"`
-	MaxL2Candidates     uint32  `json:"max_l2_candidates,omitempty"`
-	ChargeQuotaOnHit    bool    `json:"charge_quota_on_hit"`
-}
-
 type AiConfig struct {
-	QuotaETPID    string             `json:"quota_etp_id"`
-	ModelIDs      []string           `json:"model_ids"`
-	MaxBodyBytes  uint64             `json:"max_body_bytes,omitempty"`
-	IdleTimeoutMs uint64             `json:"idle_timeout_ms,omitempty"`
-	Guardrail     *AiGuardrailConfig `json:"guardrail,omitempty"`
-	Cache         *AiCacheConfig     `json:"cache,omitempty"`
+	QuotaETPID    string   `json:"quota_etp_id"`
+	ModelIDs      []string `json:"model_ids"`
+	MaxBodyBytes  uint64   `json:"max_body_bytes,omitempty"`
+	IdleTimeoutMs uint64   `json:"idle_timeout_ms,omitempty"`
 }
 
 type ProtocolConfig struct {

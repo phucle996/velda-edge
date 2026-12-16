@@ -283,8 +283,8 @@ const PREFIX_AI_GUARDRAIL_OUTPUT_BLOCKED: &[u8] =
 const HELP_TYPE_AI_CACHE: &[u8] = b"\n\
 # HELP velda_ai_cache_hits_total Cumulative AI Gateway prompt/semantic cache hits by tier.\n\
 # TYPE velda_ai_cache_hits_total counter\n";
-const PREFIX_AI_CACHE_L1: &[u8] = b"velda_ai_cache_hits_total{tier=\"l1\"} ";
-const PREFIX_AI_CACHE_L2: &[u8] = b"velda_ai_cache_hits_total{tier=\"l2\"} ";
+const PREFIX_AI_CACHE_EXACT: &[u8] = b"velda_ai_cache_hits_total{tier=\"exact\"} ";
+const PREFIX_AI_CACHE_SEMANTIC: &[u8] = b"velda_ai_cache_hits_total{tier=\"semantic\"} ";
 
 const SKELETON_AI_CACHE_TOKENS_SAVED: &[u8] = b"\n\
 # HELP velda_ai_cache_tokens_saved_total Cumulative LLM tokens saved by AI prompt/semantic cache hits.\n\
@@ -801,11 +801,11 @@ impl PrometheusTemplate {
         buf.push(b'\n');
 
         buf.extend_from_slice(HELP_TYPE_AI_CACHE);
-        buf.extend_from_slice(PREFIX_AI_CACHE_L1);
-        fast_write_u64(buf, ai.cache_hit_l1_total);
+        buf.extend_from_slice(PREFIX_AI_CACHE_EXACT);
+        fast_write_u64(buf, ai.cache_hit_exact_total);
         buf.push(b'\n');
-        buf.extend_from_slice(PREFIX_AI_CACHE_L2);
-        fast_write_u64(buf, ai.cache_hit_l2_total);
+        buf.extend_from_slice(PREFIX_AI_CACHE_SEMANTIC);
+        fast_write_u64(buf, ai.cache_hit_semantic_total);
         buf.push(b'\n');
 
         buf.extend_from_slice(SKELETON_AI_CACHE_TOKENS_SAVED);

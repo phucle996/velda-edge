@@ -222,7 +222,7 @@ func (r *Repository) DeleteLlmUpstream(ctx context.Context, actor user.Actor, id
 
 func (r *Repository) ListAllAiModelsForSync(ctx context.Context) ([]AiModel, error) {
 	rows, err := r.store.Query(ctx, `
-		SELECT id, model_name, llm_upstream_id, guardrail_json,
+		SELECT id, model_name, llm_upstream_id, guardrail_json, cache_json,
 		       tokens_5h_limit, tokens_7d_limit, max_inflight,
 		       owner_id, owner_level, enabled, version, created_at, updated_at
 		FROM ai_models
@@ -238,7 +238,7 @@ func (r *Repository) ListAllAiModelsForSync(ctx context.Context) ([]AiModel, err
 func (r *Repository) ListAiModels(ctx context.Context, actor user.Actor) ([]AiModel, error) {
 	eff := actor.EffectiveLevel()
 	rows, err := r.store.Query(ctx, `
-		SELECT id, model_name, llm_upstream_id, guardrail_json,
+		SELECT id, model_name, llm_upstream_id, guardrail_json, cache_json,
 		       tokens_5h_limit, tokens_7d_limit, max_inflight,
 		       owner_id, owner_level, enabled, version, created_at, updated_at
 		FROM ai_models
@@ -255,7 +255,7 @@ func (r *Repository) ListAiModels(ctx context.Context, actor user.Actor) ([]AiMo
 func (r *Repository) GetAiModel(ctx context.Context, actor user.Actor, id string) (*AiModel, error) {
 	eff := actor.EffectiveLevel()
 	row := r.store.QueryRow(ctx, `
-		SELECT id, model_name, llm_upstream_id, guardrail_json,
+		SELECT id, model_name, llm_upstream_id, guardrail_json, cache_json,
 		       tokens_5h_limit, tokens_7d_limit, max_inflight,
 		       owner_id, owner_level, enabled, version, created_at, updated_at
 		FROM ai_models
@@ -285,14 +285,19 @@ func (r *Repository) CreateAiModel(ctx context.Context, actor user.Actor, id str
 		raw, _ := json.Marshal(req.Guardrail)
 		guardArg = string(raw)
 	}
+	var cacheArg any
+	if req.Cache != nil {
+		raw, _ := json.Marshal(req.Cache)
+		cacheArg = string(raw)
+	}
 	now := r.store.NowArg()
 	_, err := r.store.Exec(ctx, `
 		INSERT INTO ai_models (
-			id, model_name, llm_upstream_id, guardrail_json,
+			id, model_name, llm_upstream_id, guardrail_json, cache_json,
 			tokens_5h_limit, tokens_7d_limit, max_inflight,
 			owner_id, owner_level, enabled, version, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-	`, id, req.ModelName, req.LlmUpstreamID, guardArg,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+	`, id, req.ModelName, req.LlmUpstreamID, guardArg, cacheArg,
 		req.Tokens5hLimit, req.Tokens7dLimit, req.MaxInflight,
 		actor.ID, actor.EffectiveLevel(), enabled, now, now)
 	if err != nil {
@@ -321,6 +326,11 @@ func (r *Repository) UpdateAiModel(ctx context.Context, actor user.Actor, id str
 		raw, _ := json.Marshal(req.Guardrail)
 		guardArg = string(raw)
 	}
+	var cacheArg any
+	if req.Cache != nil {
+		raw, _ := json.Marshal(req.Cache)
+		cacheArg = string(raw)
+	}
 	eff := actor.EffectiveLevel()
 	res, err := r.store.Exec(ctx, `
 		WITH authorized AS (
@@ -329,12 +339,12 @@ func (r *Repository) UpdateAiModel(ctx context.Context, actor user.Actor, id str
 			  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
 		)
 		UPDATE ai_models
-		SET model_name = ?, llm_upstream_id = ?, guardrail_json = ?,
+		SET model_name = ?, llm_upstream_id = ?, guardrail_json = ?, cache_json = ?,
 		    tokens_5h_limit = ?, tokens_7d_limit = ?, max_inflight = ?,
 		    enabled = ?, version = version + 1, updated_at = ?
 		WHERE id IN (SELECT id FROM authorized)
 	`, id, eff, eff, actor.ID, eff,
-		req.ModelName, req.LlmUpstreamID, guardArg,
+		req.ModelName, req.LlmUpstreamID, guardArg, cacheArg,
 		req.Tokens5hLimit, req.Tokens7dLimit, req.MaxInflight,
 		enabled, r.store.NowArg())
 	if err != nil {
@@ -507,8 +517,9 @@ func scanLlmUpstreams(rows *sql.Rows) ([]LlmUpstream, error) {
 func scanOneAiModel(row rowScanner) (*AiModel, error) {
 	var m AiModel
 	var guardRaw sql.NullString
+	var cacheRaw sql.NullString
 	if err := row.Scan(
-		&m.ID, &m.ModelName, &m.LlmUpstreamID, &guardRaw,
+		&m.ID, &m.ModelName, &m.LlmUpstreamID, &guardRaw, &cacheRaw,
 		&m.Tokens5hLimit, &m.Tokens7dLimit, &m.MaxInflight,
 		&m.OwnerID, &m.OwnerLevel, &m.Enabled, &m.Version,
 		db.ScanTime(&m.CreatedAt), db.ScanTime(&m.UpdatedAt),
@@ -519,6 +530,12 @@ func scanOneAiModel(row rowScanner) (*AiModel, error) {
 		var g AiGuardrailConfig
 		if err := json.Unmarshal([]byte(guardRaw.String), &g); err == nil {
 			m.Guardrail = &g
+		}
+	}
+	if cacheRaw.Valid && strings.TrimSpace(cacheRaw.String) != "" && strings.TrimSpace(cacheRaw.String) != "null" {
+		var c AiCacheConfig
+		if err := json.Unmarshal([]byte(cacheRaw.String), &c); err == nil {
+			m.Cache = &c
 		}
 	}
 	return &m, nil

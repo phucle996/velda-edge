@@ -72,9 +72,23 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 			Action:        "block",
 			DetectSecrets: true,
 		},
+		Cache: &aigw.AiCacheConfig{
+			Enabled:               true,
+			ExactMaxBytes:         32 * 1024 * 1024,
+			TTLSecs:               600,
+			SemanticEnabled:       true,
+			EmbeddingUpstreamID:   "vllm-cluster",
+			EmbeddingModel:        "bge-m3",
+			VectorETPID:           "valkey-q",
+			SimilarityThreshold:   0.92,
+			MaxSemanticCandidates: 64,
+		},
 	})
 	if err != nil {
 		t.Fatalf("create ai model: %v", err)
+	}
+	if m.Cache == nil || !m.Cache.Enabled || !m.Cache.SemanticEnabled || m.Cache.ExactMaxBytes != 32*1024*1024 || m.Cache.VectorETPID != "valkey-q" {
+		t.Fatalf("expected persisted model cache config, got %+v", m.Cache)
 	}
 	if _, err := repo.GetAiModel(ctx, devB, "llama70b-prod"); err == nil {
 		t.Fatalf("expected peer devB to be denied access to ai model")

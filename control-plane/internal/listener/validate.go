@@ -116,68 +116,6 @@ func validateAi(c *AiConfig) error {
 		clean = append(clean, mid)
 	}
 	c.ModelIDs = clean
-	if c.Guardrail != nil {
-		action := strings.ToLower(strings.TrimSpace(c.Guardrail.Action))
-		if action == "" {
-			action = "block"
-		}
-		if action != "block" && action != "redact" {
-			return errx.Validation("invalid_guardrail_action", "protocol_config.ai.guardrail.action must be 'block' or 'redact'")
-		}
-		c.Guardrail.Action = action
-		seenTerms := make(map[string]bool, len(c.Guardrail.BlockedTerms))
-		cleanTerms := make([]string, 0, len(c.Guardrail.BlockedTerms))
-		for _, raw := range c.Guardrail.BlockedTerms {
-			t := strings.TrimSpace(raw)
-			if t == "" {
-				continue
-			}
-			if len(t) > 256 {
-				return errx.Validation("invalid_guardrail_term", "each guardrail blocked_term must be <= 256 bytes")
-			}
-			low := strings.ToLower(t)
-			if !seenTerms[low] {
-				seenTerms[low] = true
-				cleanTerms = append(cleanTerms, t)
-			}
-		}
-		if len(cleanTerms) > 256 {
-			return errx.Validation("too_many_guardrail_terms", "guardrail blocked_terms must contain <= 256 entries")
-		}
-		c.Guardrail.BlockedTerms = cleanTerms
-	}
-	if c.Cache != nil && c.Cache.Enabled {
-		if c.Cache.L1MaxBytes == 0 {
-			c.Cache.L1MaxBytes = 64 * 1024 * 1024
-		}
-		if c.Cache.L1MaxBytes < 1024*1024 || c.Cache.L1MaxBytes > 1024*1024*1024 {
-			return errx.Validation("invalid_cache_size", "protocol_config.ai.cache.l1_max_bytes must be between 1 MiB and 1 GiB")
-		}
-		if c.Cache.TTLSecs == 0 {
-			c.Cache.TTLSecs = 300
-		}
-		if c.Cache.TTLSecs > 86400 {
-			return errx.Validation("invalid_cache_ttl", "protocol_config.ai.cache.ttl_secs must be <= 86400")
-		}
-		if c.Cache.SimilarityThreshold == 0 {
-			c.Cache.SimilarityThreshold = 0.92
-		}
-		if math.IsNaN(c.Cache.SimilarityThreshold) || c.Cache.SimilarityThreshold < 0.80 || c.Cache.SimilarityThreshold > 0.9999 {
-			return errx.Validation("invalid_cache_threshold", "protocol_config.ai.cache.similarity_threshold must be between 0.80 and 0.9999")
-		}
-		if c.Cache.MaxL2Candidates == 0 {
-			c.Cache.MaxL2Candidates = 128
-		}
-		if c.Cache.MaxL2Candidates < 8 || c.Cache.MaxL2Candidates > 1024 {
-			return errx.Validation("invalid_cache_candidates", "protocol_config.ai.cache.max_l2_candidates must be between 8 and 1024")
-		}
-		c.Cache.EmbeddingUpstreamID = strings.TrimSpace(c.Cache.EmbeddingUpstreamID)
-		c.Cache.EmbeddingModel = strings.TrimSpace(c.Cache.EmbeddingModel)
-		c.Cache.VectorETPID = strings.TrimSpace(c.Cache.VectorETPID)
-		if c.Cache.SemanticEnabled && (c.Cache.EmbeddingUpstreamID == "" || c.Cache.EmbeddingModel == "") {
-			return errx.Validation("missing_embedding_config", "semantic cache requires non-empty embedding_upstream_id and embedding_model")
-		}
-	}
 	return nil
 }
 

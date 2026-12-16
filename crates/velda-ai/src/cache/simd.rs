@@ -1,4 +1,4 @@
-use super::L2HotMeta;
+use super::SemanticHotMeta;
 
 #[derive(Debug, Clone)]
 pub struct QuantizedVec {
@@ -7,9 +7,9 @@ pub struct QuantizedVec {
 }
 
 #[inline]
-pub(super) fn scan_l2_slab<const PREFETCH_HINT: i32>(
+pub(super) fn scan_semantic_slab<const PREFETCH_HINT: i32>(
     vecs: &[i8],
-    hot: &[L2HotMeta],
+    hot: &[SemanticHotMeta],
     dim: usize,
     query: &QuantizedVec,
     threshold: f32,
