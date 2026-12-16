@@ -23,6 +23,12 @@ import {
 
 type SetupTab = 'form' | 'preview';
 
+function defaultExpiryLocal(days: number): string {
+  const d = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function AiKeySetupPage() {
   const navigate = useNavigate();
   const { can } = useAuth();
@@ -36,7 +42,7 @@ export function AiKeySetupPage() {
   const [tokens5h, setTokens5h] = useState(0);
   const [tokens7d, setTokens7d] = useState(0);
   const [maxInflight, setMaxInflight] = useState(0);
-  const [expiresAt, setExpiresAt] = useState('');
+  const [expiresAt, setExpiresAt] = useState(() => defaultExpiryLocal(30));
   const [tab, setTab] = useState<SetupTab>('form');
   const [saving, setSaving] = useState(false);
 
@@ -88,6 +94,10 @@ export function AiKeySetupPage() {
   }, [expiresAt, fullAccess, maxInflight, name, selectedModels, tokens5h, tokens7d]);
 
   const handleCreate = async () => {
+    if (!payload.expires_at || new Date(payload.expires_at).getTime() <= Date.now()) {
+      toast.error('Expiration date is required and must be in the future');
+      return;
+    }
     setSaving(true);
     try {
       const res = await apiRequest<AiKeySecretResponse>('/api/v1/ai/keys', {
@@ -162,13 +172,33 @@ export function AiKeySetupPage() {
                   onChange={(e) => setName(e.target.value)}
                 />
               </Field>
-              <Field label="Expires At (Optional)" hint="UTC local datetime; empty = never expires">
-                <Input
-                  type="datetime-local"
-                  disabled={!canCreate}
-                  value={expiresAt}
-                  onChange={(e) => setExpiresAt(e.target.value)}
-                />
+              <Field label="Expires At *" hint="required — permanent keys are disabled">
+                <div className="space-y-1.5">
+                  <Input
+                    type="datetime-local"
+                    disabled={!canCreate}
+                    value={expiresAt}
+                    onChange={(e) => setExpiresAt(e.target.value)}
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: '7d', days: 7 },
+                      { label: '30d', days: 30 },
+                      { label: '90d', days: 90 },
+                      { label: '1y', days: 365 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        disabled={!canCreate}
+                        onClick={() => setExpiresAt(defaultExpiryLocal(preset.days))}
+                        className="px-2 py-0.5 rounded border border-[#DCE1E7] dark:border-[#2C3235] text-[11px] mono text-slate-600 dark:text-[#A7B0C0] hover:border-[var(--velda-accent)] hover:text-[var(--velda-accent)] cursor-pointer"
+                      >
+                        +{preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </Field>
             </div>
           </Panel>

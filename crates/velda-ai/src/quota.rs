@@ -8,6 +8,7 @@ use crate::{WINDOW_5H_SECS, WINDOW_7D_SECS};
 
 const UNINITIALIZED_BUCKET: u32 = u32::MAX;
 const UNLIMITED_BUCKET: u32 = u32::MAX - 1;
+const MAX_SAFE_BUCKET: u64 = (u32::MAX - 2) as u64;
 const MAX_DELTA_STEP: u64 = (i64::MAX / 4) as u64;
 
 const SMALL_FULL_BATCH: i64 = 4_096;
@@ -71,7 +72,11 @@ pub const fn bucket_for(now_unix: u64, kind: WindowKind) -> u32 {
         WindowKind::FiveHour => now_unix / WINDOW_5H_SECS,
         WindowKind::SevenDay => now_unix / WINDOW_7D_SECS,
     };
-    b as u32
+    if b > MAX_SAFE_BUCKET {
+        MAX_SAFE_BUCKET as u32
+    } else {
+        b as u32
+    }
 }
 
 #[repr(C, align(32))]
@@ -329,7 +334,6 @@ impl AiQuotaLedger {
             return Err(OpenAiErrorKind::Unauthorized);
         };
         if k.max_inflight == 0 {
-            k.inflight.fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
         let mut cur = k.inflight.load(Ordering::Acquire);
@@ -351,8 +355,14 @@ impl AiQuotaLedger {
 
     #[inline(always)]
     pub fn release_inflight(&self, key_idx: u32) {
-        if let Some(k) = self.keys.get(key_idx as usize) {
-            k.inflight.fetch_sub(1, Ordering::Relaxed);
+        if let Some(k) = self.keys.get(key_idx as usize)
+            && k.max_inflight > 0
+        {
+            let _ = k
+                .inflight
+                .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_sub(1))
+                });
         }
     }
 
@@ -361,15 +371,14 @@ impl AiQuotaLedger {
         &self,
         core_lane: usize,
         key_idx: u32,
-        now_unix: u64,
+        b5: u32,
+        b7: u32,
     ) -> Result<(), OpenAiErrorKind> {
         let idx = key_idx as usize;
         if idx >= self.keys.len() {
             return Err(OpenAiErrorKind::Unauthorized);
         }
         let core_slot = self.core_slot_at(self.lane_idx(core_lane), idx);
-        let b5 = bucket_for(now_unix, WindowKind::FiveHour);
-        let b7 = bucket_for(now_unix, WindowKind::SevenDay);
 
         if !fast_core_admit(&core_slot.rem_5h, &core_slot.bucket_5h, b5) {
             let k = &self.keys[idx];
@@ -459,15 +468,20 @@ impl AiQuotaLedger {
     }
 
     #[inline]
-    pub fn charge_tokens(&self, core_lane: usize, key_idx: u32, total_tokens: u64, now_unix: u64) {
+    pub fn charge_tokens(
+        &self,
+        core_lane: usize,
+        key_idx: u32,
+        total_tokens: u64,
+        b5: u32,
+        b7: u32,
+    ) {
         let idx = key_idx as usize;
         if total_tokens == 0 || idx >= self.keys.len() {
             return;
         }
         let core_slot = self.core_slot_at(self.lane_idx(core_lane), idx);
         let delta = total_tokens.min(MAX_DELTA_STEP) as i64;
-        let b5 = bucket_for(now_unix, WindowKind::FiveHour);
-        let b7 = bucket_for(now_unix, WindowKind::SevenDay);
 
         let wake5 = charge_core_window(
             &core_slot.rem_5h,
@@ -567,7 +581,7 @@ impl AiQuotaLedger {
             let s = spent.load(Ordering::Acquire) as i64;
             inflight_spent = inflight_spent.saturating_add(s);
         }
-        let true_used = etp_total_used.saturating_add(inflight_spent);
+        let true_used = etp_total_used.max(0).saturating_add(inflight_spent);
         let global_rem = limit_i64.saturating_sub(true_used);
 
         if global_rem <= 0 {
@@ -644,9 +658,11 @@ impl AiQuotaLedger {
             let batch = k.batch(item.kind);
             let flags = k.flags(item.kind);
             if item.delta > 0 {
-                batch
-                    .unflushed_delta
-                    .fetch_add(item.delta, Ordering::AcqRel);
+                let _ = batch.unflushed_delta.fetch_update(
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                    |cur| Some(cur.saturating_add(item.delta)),
+                );
             }
             batch.batch_rem.store(0, Ordering::Release);
             flags.fetch_and(
@@ -725,7 +741,11 @@ fn charge_core_window(
     if b != current_bucket {
         return true;
     }
-    let prev = rem.fetch_sub(delta, Ordering::AcqRel);
+    let prev = rem
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            Some(cur.saturating_sub(delta))
+        })
+        .unwrap_or(0);
     let next = prev.saturating_sub(delta);
     next <= (prev >> 2) || next <= 0
 }
@@ -751,30 +771,31 @@ const fn compute_node_batch(limit_i64: i64, global_rem: i64) -> (i64, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{AiKeySpec, AiKeyTable, TTL_NEVER, sha256_token};
+    use crate::auth::{AiKeySpec, AiKeyTable, sha256_token};
     use crate::error::OpenAiErrorKind;
 
     #[test]
     fn quota_micro_slicing_and_fail_closed() {
         let tok = b"vda_000000000000000000000000000000000000000000000001";
+        let now = 36_000u64;
         let table = AiKeyTable::build(
             &[AiKeySpec {
                 key_hash: sha256_token(tok),
-                ttl_secs: TTL_NEVER,
+                expires_at_unix: now + 86_400,
                 allowed_models: vec!["*".into()],
                 tokens_5h_limit: 1_000,
                 tokens_7d_limit: 0,
                 max_inflight: 1,
             }],
             &[],
-            0,
+            now,
         );
         let ledger = AiQuotaLedger::from_entries(&table.entries, 4);
-        let now = 36_000u64;
-        let b5 = bucket_for(now, WindowKind::FiveHour) as u64;
+        let b5 = bucket_for(now, WindowKind::FiveHour);
+        let b7 = bucket_for(now, WindowKind::SevenDay);
 
         assert_eq!(
-            ledger.check_quota(0, 0, now),
+            ledger.check_quota(0, 0, b5, b7),
             Err(OpenAiErrorKind::QuotaStoreUnavailable)
         );
 
@@ -792,8 +813,8 @@ mod tests {
             1_000
         );
 
-        assert_eq!(ledger.check_quota(0, 0, now), Ok(()));
-        ledger.charge_tokens(0, 0, 990, now);
+        assert_eq!(ledger.check_quota(0, 0, b5, b7), Ok(()));
+        ledger.charge_tokens(0, 0, 990, b5, b7);
         assert!(ledger.core_slot_at(0, 0).rem_5h.load(Ordering::Acquire) < 0);
 
         ledger.collect_sync_batch(now, false, &mut batch);
@@ -801,10 +822,10 @@ mod tests {
         assert_eq!(batch[0].delta, 990);
         ledger.apply_sync_result(batch[0], 990);
 
-        assert_eq!(ledger.check_quota(2, 0, now), Ok(()));
-        ledger.charge_tokens(2, 0, 20, now);
+        assert_eq!(ledger.check_quota(2, 0, b5, b7), Ok(()));
+        ledger.charge_tokens(2, 0, 20, b5, b7);
         assert_eq!(
-            ledger.check_quota(2, 0, now),
+            ledger.check_quota(2, 0, b5, b7),
             Err(OpenAiErrorKind::QuotaExceeded5h)
         );
 
@@ -812,7 +833,7 @@ mod tests {
         assert_eq!(batch[0].delta, 20);
         ledger.mark_sync_failure(&batch);
         assert_eq!(
-            ledger.check_quota(2, 0, now),
+            ledger.check_quota(2, 0, b5, b7),
             Err(OpenAiErrorKind::QuotaStoreUnavailable)
         );
 
@@ -822,10 +843,17 @@ mod tests {
             SyncBatchItem {
                 key_idx: 0,
                 kind: WindowKind::FiveHour,
-                bucket_id: b5,
+                bucket_id: b5 as u64,
                 delta: 20,
                 set_expire: false,
             }
         );
+        assert!(bucket_for(u64::MAX, WindowKind::FiveHour) <= u32::MAX - 2);
+        ledger.apply_sync_result(batch[0], -500);
+        let rem_after_neg = ledger.keys[0].win_5h.batch_rem.load(Ordering::Acquire)
+            + (0..4)
+                .map(|c| ledger.core_slot_at(c, 0).rem_5h.load(Ordering::Acquire))
+                .sum::<i64>();
+        assert!(rem_after_neg <= 1_000);
     }
 }

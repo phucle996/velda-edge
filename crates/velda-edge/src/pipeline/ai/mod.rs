@@ -66,16 +66,14 @@ pub(super) struct QuotaChargeCtx<'a> {
 
 impl QuotaChargeCtx<'_> {
     #[inline(always)]
-    pub(super) fn charge(&self, core_lane: usize, total_tokens: u64, now_unix: u64) {
+    pub(super) fn charge(&self, core_lane: usize, total_tokens: u64, _now_unix: u64) {
+        let b5 = velda_core::clock::bucket_5h();
+        let b7 = velda_core::clock::bucket_7d();
         self.key_ledger
-            .charge_tokens(core_lane, self.key_idx, total_tokens, now_unix);
+            .charge_tokens(core_lane, self.key_idx, total_tokens, b5, b7);
         if self.model_quota_idx != velda_ai::router::NO_MODEL_QUOTA {
-            self.model_ledger.charge_tokens(
-                core_lane,
-                self.model_quota_idx,
-                total_tokens,
-                now_unix,
-            );
+            self.model_ledger
+                .charge_tokens(core_lane, self.model_quota_idx, total_tokens, b5, b7);
         }
     }
 }

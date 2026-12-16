@@ -1,9 +1,15 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const BUCKET_5H_SECS: u64 = 18_000;
+const BUCKET_7D_SECS: u64 = 604_800;
+const MAX_SAFE_BUCKET: u64 = (u32::MAX - 2) as u64;
+
 static COARSE_SECS: AtomicU64 = AtomicU64::new(0);
 static COARSE_MILLIS: AtomicU64 = AtomicU64::new(0);
+static BUCKET_5H: AtomicU32 = AtomicU32::new(0);
+static BUCKET_7D: AtomicU32 = AtomicU32::new(0);
 static CLOCK_INIT: Once = Once::new();
 
 const TSC_UNINIT: u64 = 0;
@@ -59,8 +65,17 @@ pub fn init_clock() {
             base_instant,
         });
 
-        COARSE_SECS.store(base_unix_nanos / 1_000_000_000, Ordering::Relaxed);
+        let init_secs = base_unix_nanos / 1_000_000_000;
+        COARSE_SECS.store(init_secs, Ordering::Relaxed);
         COARSE_MILLIS.store(base_unix_nanos / 1_000_000, Ordering::Relaxed);
+        BUCKET_5H.store(
+            (init_secs / BUCKET_5H_SECS).min(MAX_SAFE_BUCKET) as u32,
+            Ordering::Relaxed,
+        );
+        BUCKET_7D.store(
+            (init_secs / BUCKET_7D_SECS).min(MAX_SAFE_BUCKET) as u32,
+            Ordering::Relaxed,
+        );
 
         let calibrated: Option<(u64, u64)> = {
             #[cfg(target_arch = "aarch64")]
@@ -122,8 +137,17 @@ pub fn init_clock() {
                     let dur = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default();
-                    COARSE_SECS.store(dur.as_secs(), Ordering::Relaxed);
+                    let secs = dur.as_secs();
+                    COARSE_SECS.store(secs, Ordering::Relaxed);
                     COARSE_MILLIS.store(dur.as_millis() as u64, Ordering::Relaxed);
+                    BUCKET_5H.store(
+                        (secs / BUCKET_5H_SECS).min(MAX_SAFE_BUCKET) as u32,
+                        Ordering::Relaxed,
+                    );
+                    BUCKET_7D.store(
+                        (secs / BUCKET_7D_SECS).min(MAX_SAFE_BUCKET) as u32,
+                        Ordering::Relaxed,
+                    );
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });
@@ -148,6 +172,26 @@ pub fn coarse_millis() -> u64 {
     }
     init_clock();
     COARSE_MILLIS.load(Ordering::Relaxed)
+}
+
+#[inline(always)]
+pub fn bucket_5h() -> u32 {
+    let b = BUCKET_5H.load(Ordering::Relaxed);
+    if b != 0 {
+        return b;
+    }
+    init_clock();
+    BUCKET_5H.load(Ordering::Relaxed)
+}
+
+#[inline(always)]
+pub fn bucket_7d() -> u32 {
+    let b = BUCKET_7D.load(Ordering::Relaxed);
+    if b != 0 {
+        return b;
+    }
+    init_clock();
+    BUCKET_7D.load(Ordering::Relaxed)
 }
 
 #[inline(always)]

@@ -9,11 +9,8 @@ const MAX_BOUNDED_LIMIT: u64 = (i64::MAX / 4) as u64;
 
 pub const AI_TOKEN_PREFIX: &[u8; 4] = b"vda_";
 pub const AI_TOKEN_LEN: usize = 52;
-pub const TTL_NEVER: u32 = u32::MAX;
-pub const ACL_DENY_ALL: u8 = 0;
-pub const ACL_ALLOW_ALL: u8 = u8::MAX;
-pub const MAX_AI_MODELS: usize = 256;
-pub const MAX_ACL_SETS: usize = 254;
+pub const MAX_AI_MODELS: usize = 64;
+pub const MAX_AI_KEYS: usize = 1_048_576;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TokenLimit(Option<NonZeroU64>);
@@ -46,7 +43,7 @@ impl TokenLimit {
 #[derive(Debug, Clone)]
 pub struct AiKeySpec {
     pub key_hash: [u8; 32],
-    pub ttl_secs: u32,
+    pub expires_at_unix: u64,
     pub allowed_models: Vec<String>,
     pub tokens_5h_limit: u64,
     pub tokens_7d_limit: u64,
@@ -59,10 +56,9 @@ pub struct AiKeyEntry {
     pub key_hash: [u8; 32],
     pub tokens_5h_limit: u64,
     pub tokens_7d_limit: u64,
+    pub allowed_mask: u64,
     pub ttl_secs: u32,
     pub max_inflight: u32,
-    pub model_scope: u8,
-    _pad: [u8; 7],
 }
 
 #[derive(Debug)]
@@ -70,7 +66,6 @@ pub struct AiKeyEntry {
 pub struct AiKeyTable {
     slots: Box<[u32]>,
     pub entries: Box<[AiKeyEntry]>,
-    acl_sets: Box<[[u64; 4]]>,
     mask: usize,
     pub base_sec: u64,
 }
@@ -81,12 +76,12 @@ const _: () = {
     assert!(std::mem::offset_of!(AiKeyEntry, key_hash) == 0);
     assert!(std::mem::offset_of!(AiKeyEntry, tokens_5h_limit) == 32);
     assert!(std::mem::offset_of!(AiKeyEntry, tokens_7d_limit) == 40);
-    assert!(std::mem::offset_of!(AiKeyEntry, ttl_secs) == 48);
-    assert!(std::mem::offset_of!(AiKeyEntry, max_inflight) == 52);
-    assert!(std::mem::offset_of!(AiKeyEntry, model_scope) == 56);
+    assert!(std::mem::offset_of!(AiKeyEntry, allowed_mask) == 48);
+    assert!(std::mem::offset_of!(AiKeyEntry, ttl_secs) == 56);
+    assert!(std::mem::offset_of!(AiKeyEntry, max_inflight) == 60);
     assert!(std::mem::align_of::<AiKeyTable>() == 64);
     assert!(std::mem::size_of::<AiKeyTable>() == 64);
-    assert!(std::mem::offset_of!(AiKeyTable, base_sec) == 56);
+    assert!(MAX_AI_KEYS < (EMPTY_SLOT as usize));
 };
 
 #[inline(always)]
@@ -169,18 +164,14 @@ pub fn extract_bearer(auth_header: &[u8]) -> Option<&[u8]> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-fn resolve_model_scope(
-    allowed_models: &[String],
-    model_ids: &[&str],
-    acl_sets: &mut Vec<[u64; 4]>,
-) -> u8 {
+fn resolve_allowed_mask(allowed_models: &[String], model_ids: &[&str]) -> u64 {
     if allowed_models.is_empty() {
-        return ACL_DENY_ALL;
+        return 0;
     }
     if allowed_models.iter().any(|m| m.trim() == "*") {
-        return ACL_ALLOW_ALL;
+        return u64::MAX;
     }
-    let mut bits = [0u64; 4];
+    let mut mask = 0u64;
     for raw in allowed_models {
         let name = raw.trim();
         if name.is_empty() {
@@ -189,62 +180,57 @@ fn resolve_model_scope(
         if let Some(pos) = model_ids.iter().position(|&id| id == name)
             && pos < MAX_AI_MODELS
         {
-            bits[pos >> 6] |= 1u64 << (pos & 63);
+            mask |= 1u64 << pos;
         }
     }
-    if bits == [0u64; 4] {
-        return ACL_DENY_ALL;
-    }
-    if let Some(existing) = acl_sets.iter().position(|&b| b == bits) {
-        return (existing + 1) as u8;
-    }
-    if acl_sets.len() >= MAX_ACL_SETS {
-        return ACL_DENY_ALL;
-    }
-    acl_sets.push(bits);
-    acl_sets.len() as u8
+    mask
 }
 
 impl AiKeyTable {
     pub fn build(specs: &[AiKeySpec], model_ids: &[&str], base_sec: u64) -> Self {
-        let count = specs.len();
-        if count == 0 {
-            return Self {
-                entries: Box::new([]),
-                slots: Box::new([EMPTY_SLOT]),
-                acl_sets: Box::new([]),
-                mask: 0,
-                base_sec,
-            };
-        }
-        let cap = (count * 2).next_power_of_two().max(8);
-        let mask = cap - 1;
-        let mut slots = vec![EMPTY_SLOT; cap];
-        let mut entries = Vec::with_capacity(count);
-        let mut acl_sets: Vec<[u64; 4]> = Vec::new();
-
-        for (idx, spec) in specs.iter().enumerate() {
-            let model_scope = resolve_model_scope(&spec.allowed_models, model_ids, &mut acl_sets);
-
+        let mut entries = Vec::with_capacity(specs.len().min(MAX_AI_KEYS));
+        for spec in specs.iter().take(MAX_AI_KEYS) {
+            let ttl_secs = spec
+                .expires_at_unix
+                .saturating_sub(base_sec)
+                .min(u32::MAX as u64) as u32;
+            if ttl_secs == 0 {
+                continue;
+            }
             entries.push(AiKeyEntry {
                 key_hash: spec.key_hash,
                 tokens_5h_limit: spec.tokens_5h_limit,
                 tokens_7d_limit: spec.tokens_7d_limit,
-                ttl_secs: spec.ttl_secs,
+                allowed_mask: resolve_allowed_mask(&spec.allowed_models, model_ids),
+                ttl_secs,
                 max_inflight: spec.max_inflight,
-                model_scope,
-                _pad: [0u8; 7],
             });
+        }
 
+        let count = entries.len();
+        if count == 0 {
+            return Self {
+                entries: Box::new([]),
+                slots: Box::new([EMPTY_SLOT]),
+                mask: 0,
+                base_sec,
+            };
+        }
+
+        let cap = (count * 2).next_power_of_two().max(8);
+        let mask = cap - 1;
+        let mut slots = vec![EMPTY_SLOT; cap];
+
+        for (idx, entry) in entries.iter().enumerate() {
             let h0 = u64::from_le_bytes([
-                spec.key_hash[0],
-                spec.key_hash[1],
-                spec.key_hash[2],
-                spec.key_hash[3],
-                spec.key_hash[4],
-                spec.key_hash[5],
-                spec.key_hash[6],
-                spec.key_hash[7],
+                entry.key_hash[0],
+                entry.key_hash[1],
+                entry.key_hash[2],
+                entry.key_hash[3],
+                entry.key_hash[4],
+                entry.key_hash[5],
+                entry.key_hash[6],
+                entry.key_hash[7],
             ]);
             let mut pos = (h0 as usize) & mask;
             while slots[pos] != EMPTY_SLOT {
@@ -256,7 +242,6 @@ impl AiKeyTable {
         Self {
             entries: entries.into_boxed_slice(),
             slots: slots.into_boxed_slice(),
-            acl_sets: acl_sets.into_boxed_slice(),
             mask,
             base_sec,
         }
@@ -289,9 +274,8 @@ impl AiKeyTable {
             }
             let entry = &self.entries[slot as usize];
             if ct_eq_32(&entry.key_hash, key_hash) {
-                if entry.ttl_secs != TTL_NEVER
-                    && now_sec.saturating_sub(self.base_sec) >= (entry.ttl_secs as u64)
-                {
+                let elapsed = now_sec.saturating_sub(self.base_sec);
+                if elapsed >= (entry.ttl_secs as u64) {
                     return Err(OpenAiErrorKind::KeyExpired);
                 }
                 return Ok(slot);
@@ -313,21 +297,13 @@ impl AiKeyTable {
 
     #[inline(always)]
     pub fn is_model_id_allowed(&self, key_idx: u32, model_id: u8) -> bool {
+        if model_id >= MAX_AI_MODELS as u8 {
+            return false;
+        }
         let Some(entry) = self.entries.get(key_idx as usize) else {
             return false;
         };
-        match entry.model_scope {
-            ACL_DENY_ALL => false,
-            ACL_ALLOW_ALL => true,
-            acl_id => {
-                let Some(bits) = self.acl_sets.get((acl_id - 1) as usize) else {
-                    return false;
-                };
-                let word = (model_id >> 6) as usize;
-                let bit = model_id & 63;
-                ((bits[word] >> bit) & 1) != 0
-            }
-        }
+        ((entry.allowed_mask >> model_id) & 1) != 0
     }
 }
 
@@ -348,7 +324,7 @@ mod tests {
             &[
                 AiKeySpec {
                     key_hash: sha256_token(raw_a),
-                    ttl_secs: TTL_NEVER,
+                    expires_at_unix: base_sec + 86_400,
                     allowed_models: vec![],
                     tokens_5h_limit: 0,
                     tokens_7d_limit: 1000,
@@ -356,7 +332,7 @@ mod tests {
                 },
                 AiKeySpec {
                     key_hash: sha256_token(raw_b),
-                    ttl_secs: 4_000,
+                    expires_at_unix: base_sec + 4_000,
                     allowed_models: vec!["*".into()],
                     tokens_5h_limit: 100_000,
                     tokens_7d_limit: 0,
@@ -364,7 +340,7 @@ mod tests {
                 },
                 AiKeySpec {
                     key_hash: sha256_token(raw_c),
-                    ttl_secs: TTL_NEVER,
+                    expires_at_unix: base_sec + 86_400,
                     allowed_models: vec!["qwen-72b".into()],
                     tokens_5h_limit: 50_000,
                     tokens_7d_limit: 0,
@@ -372,7 +348,7 @@ mod tests {
                 },
                 AiKeySpec {
                     key_hash: sha256_token(raw_d),
-                    ttl_secs: 0,
+                    expires_at_unix: base_sec,
                     allowed_models: vec!["*".into()],
                     tokens_5h_limit: 0,
                     tokens_7d_limit: 0,
@@ -383,6 +359,7 @@ mod tests {
             base_sec,
         );
 
+        assert_eq!(table.entries.len(), 3);
         assert_eq!(
             extract_bearer(b"Bearer vda_00000000000000000000000000000000000000000000000a"),
             Some(&raw_a[..])
@@ -393,17 +370,19 @@ mod tests {
         );
         assert_eq!(
             table.authenticate(raw_d, base_sec),
-            Err(OpenAiErrorKind::KeyExpired)
+            Err(OpenAiErrorKind::Unauthorized)
         );
 
-        let idx_a = table.authenticate(raw_a, base_sec + 9_999_999_999).unwrap();
+        let idx_a = table.authenticate(raw_a, base_sec).unwrap();
         assert!(!table.is_model_id_allowed(idx_a, 0));
         assert!(!table.is_model_id_allowed(idx_a, 1));
+        assert!(!table.is_model_id_allowed(idx_a, 64));
         assert_eq!(table.entries[idx_a as usize].tokens_5h_limit, 0);
 
         let idx_b = table.authenticate(raw_b, base_sec + 3_999).unwrap();
         assert!(table.is_model_id_allowed(idx_b, 0));
         assert!(table.is_model_id_allowed(idx_b, 1));
+        assert!(!table.is_model_id_allowed(idx_b, 64));
         assert_eq!(
             table.authenticate(raw_b, base_sec + 4_000),
             Err(OpenAiErrorKind::KeyExpired)

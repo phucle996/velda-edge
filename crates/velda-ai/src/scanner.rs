@@ -2,6 +2,7 @@ use crate::error::OpenAiErrorKind;
 
 const PREFIX_HASH_LIMIT: usize = 1024;
 const SSE_LINE_CAP: usize = 16 * 1024;
+pub const MAX_TOKENS_PER_REQ: u64 = 67_108_864;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiEndpointKind {
@@ -508,19 +509,19 @@ pub fn scan_usage(bytes: &[u8]) -> Option<TokenUsage> {
             }
             let parsed = match key {
                 b"prompt_tokens" | b"input_tokens" => parse_u64_ascii(bytes, i).map(|(v, next)| {
-                    input_tokens = v;
+                    input_tokens = v.min(MAX_TOKENS_PER_REQ);
                     saw_any = true;
                     next
                 }),
                 b"completion_tokens" | b"output_tokens" => {
                     parse_u64_ascii(bytes, i).map(|(v, next)| {
-                        output_tokens = v;
+                        output_tokens = v.min(MAX_TOKENS_PER_REQ);
                         saw_any = true;
                         next
                     })
                 }
                 b"total_tokens" => parse_u64_ascii(bytes, i).map(|(v, next)| {
-                    total_tokens = v;
+                    total_tokens = v.min(MAX_TOKENS_PER_REQ);
                     saw_any = true;
                     next
                 }),
@@ -544,7 +545,9 @@ pub fn scan_usage(bytes: &[u8]) -> Option<TokenUsage> {
             let total = if total_tokens > 0 {
                 total_tokens
             } else {
-                input_tokens.saturating_add(output_tokens)
+                input_tokens
+                    .saturating_add(output_tokens)
+                    .min(MAX_TOKENS_PER_REQ)
             };
             last_usage = Some(TokenUsage {
                 input_tokens,
@@ -706,6 +709,14 @@ mod tests {
                 input_tokens: 30,
                 output_tokens: 12,
                 total_tokens: 42,
+            })
+        );
+        assert_eq!(
+            scan_usage(br#"{"usage":{"input_tokens":18446744073709551615,"output_tokens":18446744073709551615}}"#),
+            Some(TokenUsage {
+                input_tokens: MAX_TOKENS_PER_REQ,
+                output_tokens: MAX_TOKENS_PER_REQ,
+                total_tokens: MAX_TOKENS_PER_REQ,
             })
         );
         assert_eq!(scan_usage(br#"{"choices":[{"text":"hi"}]}"#), None);

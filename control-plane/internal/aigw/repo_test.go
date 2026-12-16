@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/aigw"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
@@ -79,11 +80,20 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 		t.Fatalf("expected superior lead to access ai model: %v", err)
 	}
 
+	if _, err := repo.CreateAiKey(ctx, devA, aigw.AiKeyCreate{
+		Name:          "Permanent Rejected",
+		AllowedModels: []string{"llama70b-prod"},
+	}); err == nil {
+		t.Fatalf("expected AI key without expires_at to be rejected")
+	}
+
+	exp := time.Now().UTC().Add(24 * time.Hour)
 	created, err := repo.CreateAiKey(ctx, devA, aigw.AiKeyCreate{
 		Name:          "Team Key",
 		AllowedModels: []string{"llama70b-prod"},
 		Tokens5hLimit: 100_000,
 		Tokens7dLimit: 0,
+		ExpiresAt:     &exp,
 	})
 	if err != nil {
 		t.Fatalf("create ai key: %v", err)

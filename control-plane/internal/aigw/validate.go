@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
@@ -114,6 +115,12 @@ func ValidateAiKey(req *AiKeyCreate) error {
 	req.Name = strings.TrimSpace(req.Name)
 	if len(req.Name) > 128 {
 		return errx.Validation("invalid_name", "name must be <= 128 characters")
+	}
+	if req.ExpiresAt == nil || req.ExpiresAt.IsZero() {
+		return errx.Validation("missing_expires_at", "expires_at is required (permanent AI keys are forbidden)")
+	}
+	if !req.ExpiresAt.After(time.Now().UTC()) {
+		return errx.Validation("invalid_expires_at", "expires_at must be in the future")
 	}
 	seen := make(map[string]bool, len(req.AllowedModels))
 	clean := make([]string, 0, len(req.AllowedModels))

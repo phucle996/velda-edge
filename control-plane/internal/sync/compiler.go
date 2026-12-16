@@ -7,11 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/phucle/velda-edge/control-plane/internal/aigw"
@@ -184,8 +182,11 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		}
 		aiModelMap[m.ID] = m
 	}
-	if len(aiModelMap) > 256 {
-		return errx.Validation("ai_model_limit_exceeded", "gateway declares more than 256 enabled AI models")
+	if len(aiModelMap) > 64 {
+		return errx.Validation("ai_model_limit_exceeded", "gateway declares more than 64 enabled AI models")
+	}
+	if len(draft.AiKeys) > 1048576 {
+		return errx.Validation("ai_key_limit_exceeded", "gateway declares more than 1048576 AI keys")
 	}
 
 	for _, l := range enabledListeners {
@@ -1027,29 +1028,10 @@ func buildAIDomain(models []aigw.AiModel, upstreams []aigw.LlmUpstream, keys []a
 		outUpstreams = append(outUpstreams, entry)
 	}
 
-	var baseSec uint64
-	for _, k := range keys {
-		if k.ExpiresAt != nil && !k.ExpiresAt.IsZero() {
-			baseSec = uint64(time.Now().UTC().Unix())
-			break
-		}
-	}
-
 	outKeys := make([]map[string]any, 0, len(keys))
 	for _, k := range keys {
-		var ttlSecs uint32 = math.MaxUint32
-		if k.ExpiresAt != nil && !k.ExpiresAt.IsZero() {
-			exp := k.ExpiresAt.Unix()
-			if exp <= int64(baseSec) {
-				ttlSecs = 0
-			} else {
-				diff := uint64(exp) - baseSec
-				if diff >= uint64(math.MaxUint32) {
-					ttlSecs = math.MaxUint32 - 1
-				} else {
-					ttlSecs = uint32(diff)
-				}
-			}
+		if k.ExpiresAt == nil || k.ExpiresAt.IsZero() || k.ExpiresAt.Unix() <= 0 {
+			continue
 		}
 		allowed := k.AllowedModels
 		if allowed == nil {
@@ -1057,7 +1039,7 @@ func buildAIDomain(models []aigw.AiModel, upstreams []aigw.LlmUpstream, keys []a
 		}
 		outKeys = append(outKeys, map[string]any{
 			"key_hash_hex":    k.KeyHash,
-			"ttl_secs":        ttlSecs,
+			"expires_at_unix": uint64(k.ExpiresAt.Unix()),
 			"allowed_models":  allowed,
 			"tokens_5h_limit": k.Tokens5hLimit,
 			"tokens_7d_limit": k.Tokens7dLimit,
@@ -1067,7 +1049,6 @@ func buildAIDomain(models []aigw.AiModel, upstreams []aigw.LlmUpstream, keys []a
 
 	return json.Marshal(map[string]any{
 		"schema_version": 1,
-		"base_sec":       baseSec,
 		"ai_models":      outModels,
 		"llm_upstreams":  outUpstreams,
 		"ai_keys":        outKeys,

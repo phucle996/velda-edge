@@ -645,7 +645,9 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             quota_idx: model_slot.quota_idx,
         };
 
-        if let Err(err) = listener.ledger.check_quota(core_lane, key_idx, now_unix) {
+        let b5 = velda_core::clock::bucket_5h();
+        let b7 = velda_core::clock::bucket_7d();
+        if let Err(err) = listener.ledger.check_quota(core_lane, key_idx, b5, b7) {
             if matches!(err, OpenAiErrorKind::QuotaStoreUnavailable) {
                 global_ai_metrics().inc_quota_store_fail_closed();
             } else {
@@ -666,7 +668,7 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             && let Err(err) =
                 listener
                     .model_ledger
-                    .check_quota(core_lane, model_slot.quota_idx, now_unix)
+                    .check_quota(core_lane, model_slot.quota_idx, b5, b7)
         {
             if matches!(err, OpenAiErrorKind::QuotaStoreUnavailable) {
                 global_ai_metrics().inc_quota_store_fail_closed();
