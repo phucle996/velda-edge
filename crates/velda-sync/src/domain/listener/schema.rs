@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub use super::super::DomainHeader;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 7;
+pub const CURRENT_COMPILER_VERSION: u32 = 8;
 pub(super) const TAG_LISTENERS: [u8; 8] = *b"LISTENER";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,15 +138,13 @@ pub struct TcpListenerConfig {
     pub idle_timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AiListenerConfig {
     pub quota_etp_id: String,
-    #[serde(default)]
     pub model_ids: Vec<String>,
-    #[serde(default)]
-    pub max_body_bytes: Option<usize>,
-    #[serde(default)]
-    pub idle_timeout_ms: Option<u64>,
+    pub max_body_bytes: usize,
+    pub idle_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

@@ -170,8 +170,6 @@ pub(crate) fn build_tcp_pipeline_runner(
         }
         Some(TcpPipeline::Ai {
             tls_enabled,
-            max_body_bytes,
-            idle_timeout,
             http2_config,
         }) => {
             let lid = Arc::clone(&lid);
@@ -181,16 +179,7 @@ pub(crate) fn build_tcp_pipeline_runner(
                 let lid = Arc::clone(&lid);
                 let h2_cfg = Arc::clone(&h2_cfg);
                 Box::pin(async move {
-                    ai::handle_ai_tcp(
-                        connection,
-                        lid,
-                        tls_enabled,
-                        max_body_bytes,
-                        idle_timeout,
-                        h2_cfg,
-                        rt,
-                    )
-                    .await;
+                    ai::handle_ai_tcp(connection, lid, tls_enabled, h2_cfg, rt).await;
                 })
             })
         }

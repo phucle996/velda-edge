@@ -51,13 +51,10 @@ func ValidateLlmUpstream(id string, req *LlmUpstreamUpsert) error {
 		return err
 	}
 	req.Transport = strings.ToLower(strings.TrimSpace(req.Transport))
-	if req.Transport == "" {
-		req.Transport = "http1"
-	}
 	switch req.Transport {
 	case "http1", "http2", "rdma":
 	default:
-		return errx.Validation("invalid_transport", "transport must be 'http1', 'http2', or 'rdma'")
+		return errx.Validation("invalid_transport", "transport is required and must be 'http1', 'http2', or 'rdma'")
 	}
 	req.BasePath = strings.TrimRight(strings.TrimSpace(req.BasePath), "/")
 	if req.BasePath != "" && !strings.HasPrefix(req.BasePath, "/") {
@@ -75,7 +72,7 @@ func ValidateLlmUpstream(id string, req *LlmUpstreamUpsert) error {
 		}
 		req.Endpoints[i].Address = addr
 		if req.Endpoints[i].Weight == 0 {
-			req.Endpoints[i].Weight = 1
+			return errx.Validation("invalid_endpoint_weight", fmt.Sprintf("endpoint %q weight must be >= 1", addr))
 		}
 	}
 
@@ -111,11 +108,11 @@ func ValidateLlmUpstream(id string, req *LlmUpstreamUpsert) error {
 	}
 	req.Headers = cleanHeaders
 
-	if req.TTFTTimeoutMs == 0 {
-		req.TTFTTimeoutMs = 30000
+	if req.KVCacheAffinity == nil {
+		return errx.Validation("missing_kv_cache_affinity", "kv_cache_affinity must be explicitly declared (true or false)")
 	}
 	if req.TTFTTimeoutMs < 500 || req.TTFTTimeoutMs > 600000 {
-		return errx.Validation("invalid_ttft_timeout", "ttft_timeout_ms must be between 500 and 600000")
+		return errx.Validation("invalid_ttft_timeout", "ttft_timeout_ms is required and must be between 500 and 600000")
 	}
 	return nil
 }
@@ -137,11 +134,8 @@ func ValidateAiModel(id string, req *AiModelUpsert) error {
 	}
 	if req.Guardrail != nil {
 		action := strings.ToLower(strings.TrimSpace(req.Guardrail.Action))
-		if action == "" {
-			action = "block"
-		}
 		if action != "block" && action != "redact" {
-			return errx.Validation("invalid_guardrail_action", "guardrail.action must be 'block' or 'redact'")
+			return errx.Validation("invalid_guardrail_action", "guardrail.action is required and must be 'block' or 'redact'")
 		}
 		req.Guardrail.Action = action
 		seen := make(map[string]bool, len(req.Guardrail.BlockedTerms))
@@ -166,29 +160,11 @@ func ValidateAiModel(id string, req *AiModelUpsert) error {
 		req.Guardrail.BlockedTerms = clean
 	}
 	if req.Cache != nil && req.Cache.Enabled {
-		if req.Cache.ExactMaxBytes == 0 {
-			req.Cache.ExactMaxBytes = 64 * 1024 * 1024
-		}
 		if req.Cache.ExactMaxBytes < 1024*1024 || req.Cache.ExactMaxBytes > 1024*1024*1024 {
-			return errx.Validation("invalid_cache_size", "cache.exact_max_bytes must be between 1 MiB and 1 GiB")
+			return errx.Validation("invalid_cache_size", "cache.exact_max_bytes is required and must be between 1 MiB and 1 GiB")
 		}
-		if req.Cache.TTLSecs == 0 {
-			req.Cache.TTLSecs = 300
-		}
-		if req.Cache.TTLSecs > 86400 {
-			return errx.Validation("invalid_cache_ttl", "cache.ttl_secs must be <= 86400")
-		}
-		if req.Cache.SimilarityThreshold == 0 {
-			req.Cache.SimilarityThreshold = 0.92
-		}
-		if math.IsNaN(req.Cache.SimilarityThreshold) || req.Cache.SimilarityThreshold < 0.80 || req.Cache.SimilarityThreshold > 0.9999 {
-			return errx.Validation("invalid_cache_threshold", "cache.similarity_threshold must be between 0.80 and 0.9999")
-		}
-		if req.Cache.MaxSemanticCandidates == 0 {
-			req.Cache.MaxSemanticCandidates = 128
-		}
-		if req.Cache.MaxSemanticCandidates < 8 || req.Cache.MaxSemanticCandidates > 1024 {
-			return errx.Validation("invalid_cache_candidates", "cache.max_semantic_candidates must be between 8 and 1024")
+		if req.Cache.TTLSecs == 0 || req.Cache.TTLSecs > 86400 {
+			return errx.Validation("invalid_cache_ttl", "cache.ttl_secs is required and must be between 1 and 86400")
 		}
 		req.Cache.EmbeddingUpstreamID = strings.TrimSpace(req.Cache.EmbeddingUpstreamID)
 		req.Cache.EmbeddingModel = strings.TrimSpace(req.Cache.EmbeddingModel)
@@ -200,6 +176,18 @@ func ValidateAiModel(id string, req *AiModelUpsert) error {
 			if req.Cache.VectorETPID == "" {
 				return errx.Validation("missing_vector_etp", "semantic cache requires non-empty vector_etp_id")
 			}
+			if req.Cache.SimilarityThreshold == nil || math.IsNaN(*req.Cache.SimilarityThreshold) || *req.Cache.SimilarityThreshold < 0.80 || *req.Cache.SimilarityThreshold > 0.9999 {
+				return errx.Validation("invalid_cache_threshold", "semantic cache requires explicit similarity_threshold between 0.80 and 0.9999")
+			}
+			if req.Cache.MaxSemanticCandidates == nil || *req.Cache.MaxSemanticCandidates < 8 || *req.Cache.MaxSemanticCandidates > 1024 {
+				return errx.Validation("invalid_cache_candidates", "semantic cache requires explicit max_semantic_candidates between 8 and 1024")
+			}
+		} else {
+			req.Cache.EmbeddingUpstreamID = ""
+			req.Cache.EmbeddingModel = ""
+			req.Cache.VectorETPID = ""
+			req.Cache.SimilarityThreshold = nil
+			req.Cache.MaxSemanticCandidates = nil
 		}
 	}
 	return nil

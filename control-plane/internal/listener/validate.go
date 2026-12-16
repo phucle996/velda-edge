@@ -90,14 +90,11 @@ func validateAi(c *AiConfig) error {
 	if c.QuotaETPID == "" {
 		return errx.Validation("missing_quota_etp", "protocol_config.ai.quota_etp_id is mandatory (local-only mode is forbidden)")
 	}
-	if c.MaxBodyBytes == 0 {
-		c.MaxBodyBytes = 4 * 1024 * 1024
+	if c.MaxBodyBytes < 1024 || c.MaxBodyBytes > 16*1024*1024 {
+		return errx.Validation("invalid_ai_body_limit", "protocol_config.ai.max_body_bytes is required and must be between 1024 and 16777216 (16 MiB)")
 	}
-	if c.MaxBodyBytes > 16*1024*1024 {
-		return errx.Validation("invalid_ai_body_limit", "protocol_config.ai.max_body_bytes must be <= 16777216 (16 MiB)")
-	}
-	if c.IdleTimeoutMs == 0 {
-		c.IdleTimeoutMs = 60000
+	if c.IdleTimeoutMs < 1000 {
+		return errx.Validation("invalid_ai_idle_timeout", "protocol_config.ai.idle_timeout_ms is required and must be >= 1000")
 	}
 	if c.ModelIDs == nil {
 		c.ModelIDs = []string{}

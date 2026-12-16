@@ -18,15 +18,12 @@ use simd::scan_semantic_slab;
 pub use simd::{QuantizedVec, dot_f32, dot_i8, normalize_unit_vec, quantize_unit_vec};
 
 pub const CACHE_NUM_SHARDS: usize = 64;
-pub const CACHE_DEFAULT_EXACT_BYTES: usize = 64 * 1024 * 1024;
 pub const CACHE_MIN_EXACT_BYTES: usize = 1024 * 1024;
 pub const CACHE_MAX_EXACT_BYTES: usize = 1024 * 1024 * 1024;
-pub const CACHE_DEFAULT_TTL_SECS: u64 = 300;
 pub const CACHE_MAX_TTL_SECS: u64 = 86_400;
-pub const CACHE_DEFAULT_THRESHOLD: f32 = 0.92;
 pub const CACHE_MIN_THRESHOLD: f32 = 0.80;
 pub const CACHE_MAX_THRESHOLD: f32 = 0.9999;
-pub const CACHE_DEFAULT_MAX_SEMANTIC_CANDIDATES: usize = 128;
+pub const CACHE_MIN_SEMANTIC_CANDIDATES: usize = 8;
 pub const CACHE_MAX_SEMANTIC_CANDIDATES: usize = 1024;
 pub const CACHE_MAX_SSE_CAPTURE_BYTES: usize = 512 * 1024;
 pub const CACHE_MAX_QUERY_BYTES: usize = 16 * 1024;
@@ -60,20 +57,6 @@ pub struct AiCacheSpec {
     pub similarity_threshold: f32,
     pub max_semantic_candidates: usize,
     pub charge_quota_on_hit: bool,
-}
-
-impl Default for AiCacheSpec {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            exact_max_bytes: CACHE_DEFAULT_EXACT_BYTES,
-            ttl_secs: CACHE_DEFAULT_TTL_SECS,
-            semantic_enabled: false,
-            similarity_threshold: CACHE_DEFAULT_THRESHOLD,
-            max_semantic_candidates: CACHE_DEFAULT_MAX_SEMANTIC_CANDIDATES,
-            charge_quota_on_hit: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -777,9 +760,12 @@ mod tests {
 
         let cache = AiPromptCache::new(&AiCacheSpec {
             enabled: true,
+            exact_max_bytes: 64 * 1024 * 1024,
+            ttl_secs: 300,
             semantic_enabled: true,
             similarity_threshold: 0.95,
-            ..AiCacheSpec::default()
+            max_semantic_candidates: 128,
+            charge_quota_on_hit: false,
         });
         let payload: Arc<[u8]> = Arc::from(&b"data: {\"id\":\"1\"}\n\ndata: [DONE]\n\n"[..]);
         cache.put_exact(q1.exact_hash, Arc::clone(&payload), 42, 1000);
@@ -835,10 +821,11 @@ mod tests {
         let clock_cache = AiPromptCache::new(&AiCacheSpec {
             enabled: true,
             exact_max_bytes: CACHE_MIN_EXACT_BYTES,
+            ttl_secs: 300,
             semantic_enabled: true,
             max_semantic_candidates: 8,
             similarity_threshold: 0.95,
-            ..AiCacheSpec::default()
+            charge_quota_on_hit: false,
         });
         let hot_qv = quantize_unit_vec(&[1.0, 0.0, 0.0]).unwrap();
         let cold_qv = quantize_unit_vec(&[0.0, 1.0, 0.0]).unwrap();

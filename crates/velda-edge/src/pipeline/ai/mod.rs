@@ -3,7 +3,6 @@ pub mod http2;
 
 use std::io::IoSlice;
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, HeaderName};
@@ -685,13 +684,10 @@ impl StreamChunkDecoder {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn handle_ai_tcp(
     connection: Connection,
     listener_id: Arc<str>,
     tls_enabled: bool,
-    max_body_bytes: usize,
-    idle_timeout: Duration,
     http2_config: Arc<Http2Config>,
     shared_runtime: SharedRuntime,
 ) {
@@ -722,8 +718,6 @@ pub async fn handle_ai_tcp(
             http2::serve_ai_http2(
                 accepted.stream,
                 listener_hash,
-                max_body_bytes,
-                idle_timeout,
                 http2_config,
                 peer_ip,
                 local_ip,
@@ -733,23 +727,9 @@ pub async fn handle_ai_tcp(
             )
             .await;
         } else {
-            http1::serve_ai_http1(
-                accepted.stream,
-                listener_hash,
-                max_body_bytes,
-                idle_timeout,
-                shared_runtime,
-            )
-            .await;
+            http1::serve_ai_http1(accepted.stream, listener_hash, shared_runtime).await;
         }
     } else {
-        http1::serve_ai_http1(
-            connection.stream,
-            listener_hash,
-            max_body_bytes,
-            idle_timeout,
-            shared_runtime,
-        )
-        .await;
+        http1::serve_ai_http1(connection.stream, listener_hash, shared_runtime).await;
     }
 }

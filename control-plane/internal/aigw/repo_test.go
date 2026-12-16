@@ -36,9 +36,12 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 	devB := user.Actor{ID: "u-devb", RoleLevel: &lvl2}
 
 	secretVal := "Bearer sk-upstream-secret"
+	kvAff := true
 	u, err := repo.CreateLlmUpstream(ctx, devA, "vllm-cluster", aigw.LlmUpstreamUpsert{
-		Transport: "http1",
-		Endpoints: []aigw.LlmEndpoint{{Address: "10.0.0.10:8000", Weight: 1}},
+		Transport:       "http1",
+		Endpoints:       []aigw.LlmEndpoint{{Address: "10.0.0.10:8000", Weight: 1}},
+		KVCacheAffinity: &kvAff,
+		TTFTTimeoutMs:   30_000,
 		Headers: []aigw.LlmHeaderInput{
 			{Name: "Authorization", Value: secretVal},
 			{Name: "X-Org", Value: "org-123"},
@@ -62,6 +65,8 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 		t.Fatalf("expected superior lead to access subordinate resource: %v", err)
 	}
 
+	sim := 0.92
+	maxCands := uint32(64)
 	m, err := repo.CreateAiModel(ctx, devA, "llama70b-prod", aigw.AiModelUpsert{
 		ModelName:     "llama-3.3-70b",
 		LlmUpstreamID: "vllm-cluster",
@@ -80,8 +85,8 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 			EmbeddingUpstreamID:   "vllm-cluster",
 			EmbeddingModel:        "bge-m3",
 			VectorETPID:           "valkey-q",
-			SimilarityThreshold:   0.92,
-			MaxSemanticCandidates: 64,
+			SimilarityThreshold:   &sim,
+			MaxSemanticCandidates: &maxCands,
 		},
 	})
 	if err != nil {

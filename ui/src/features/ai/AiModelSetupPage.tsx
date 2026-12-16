@@ -218,8 +218,8 @@ export function AiModelSetupPage() {
       cache: form.cache_enabled
         ? {
             enabled: true,
-            exact_max_bytes: Number(form.cache_exact_max_bytes) || 64 * 1024 * 1024,
-            ttl_secs: Number(form.cache_ttl_secs) || 300,
+            exact_max_bytes: Number(form.cache_exact_max_bytes),
+            ttl_secs: Number(form.cache_ttl_secs),
             charge_quota_on_hit: form.cache_charge_quota_on_hit,
             semantic_enabled: form.cache_semantic_enabled,
             ...(form.cache_semantic_enabled
@@ -227,8 +227,8 @@ export function AiModelSetupPage() {
                   embedding_upstream_id: form.cache_embedding_upstream_id.trim(),
                   embedding_model: form.cache_embedding_model.trim(),
                   vector_etp_id: form.cache_vector_etp_id.trim(),
-                  similarity_threshold: Number(form.cache_similarity_threshold) || 0.92,
-                  max_semantic_candidates: Number(form.cache_max_semantic_candidates) || 128,
+                  similarity_threshold: Number(form.cache_similarity_threshold),
+                  max_semantic_candidates: Number(form.cache_max_semantic_candidates),
                 }
               : {}),
           }
@@ -249,14 +249,44 @@ export function AiModelSetupPage() {
       toast.error('Select a target LLM Upstream');
       return;
     }
-    if (form.cache_enabled && form.cache_semantic_enabled) {
-      if (!form.cache_embedding_upstream_id.trim() || !form.cache_embedding_model.trim()) {
-        toast.error('Semantic cache requires an Embedding LLM Upstream and Embedding Model');
+    if (form.cache_enabled) {
+      if (
+        !Number.isFinite(form.cache_exact_max_bytes) ||
+        form.cache_exact_max_bytes < 1024 * 1024 ||
+        form.cache_exact_max_bytes > 1024 * 1024 * 1024
+      ) {
+        toast.error('Exact RAM Budget must be between 1 MiB and 1 GiB');
         return;
       }
-      if (!form.cache_vector_etp_id.trim()) {
-        toast.error('Semantic cache requires a Vector Storage ETP');
+      if (!Number.isFinite(form.cache_ttl_secs) || form.cache_ttl_secs < 1 || form.cache_ttl_secs > 86400) {
+        toast.error('Cache TTL must be between 1 and 86400 seconds');
         return;
+      }
+      if (form.cache_semantic_enabled) {
+        if (!form.cache_embedding_upstream_id.trim() || !form.cache_embedding_model.trim()) {
+          toast.error('Semantic cache requires an Embedding LLM Upstream and Embedding Model');
+          return;
+        }
+        if (!form.cache_vector_etp_id.trim()) {
+          toast.error('Semantic cache requires a Vector Storage ETP');
+          return;
+        }
+        if (
+          !Number.isFinite(form.cache_similarity_threshold) ||
+          form.cache_similarity_threshold < 0.8 ||
+          form.cache_similarity_threshold > 0.9999
+        ) {
+          toast.error('Cosine Similarity Threshold must be between 0.80 and 0.9999');
+          return;
+        }
+        if (
+          !Number.isFinite(form.cache_max_semantic_candidates) ||
+          form.cache_max_semantic_candidates < 8 ||
+          form.cache_max_semantic_candidates > 1024
+        ) {
+          toast.error('Max Semantic Candidates must be between 8 and 1024');
+          return;
+        }
       }
     }
     setSaving(true);

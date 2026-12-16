@@ -1,6 +1,5 @@
 use std::io::IoSlice;
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, CACHE_CONTROL};
@@ -56,8 +55,6 @@ fn send_h2_openai_error(responder: &mut Http2Responder, err: OpenAiErrorKind) {
 pub(super) async fn serve_ai_http2<IO>(
     stream: IO,
     listener_hash: u32,
-    fallback_max_body: usize,
-    fallback_idle_timeout: Duration,
     config: Arc<Http2Config>,
     peer_ip: u128,
     local_ip: u128,
@@ -88,16 +85,8 @@ pub(super) async fn serve_ai_http2<IO>(
         };
         drop(rt);
 
-        let idle_timeout = if listener.idle_timeout.is_zero() {
-            fallback_idle_timeout
-        } else {
-            listener.idle_timeout
-        };
-        let max_body = if listener.max_body_bytes == 0 {
-            fallback_max_body
-        } else {
-            listener.max_body_bytes
-        };
+        let idle_timeout = listener.idle_timeout;
+        let max_body = listener.max_body_bytes;
 
         let accepted = if let Some(res) = conn.try_accept_streaming_request() {
             Ok(res)

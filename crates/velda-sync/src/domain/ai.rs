@@ -8,180 +8,100 @@ use crate::SyncError;
 use crate::domain::etp::EtpSyncConfig;
 use crate::domain::listener::ListenerConfig;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 6;
+pub const CURRENT_COMPILER_VERSION: u32 = 7;
 const TAG_AI: [u8; 8] = *b"AIGATEWY";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LlmEndpointSyncConfig {
     pub address: String,
-    #[serde(default = "default_weight")]
     pub weight: u32,
 }
 
-const fn default_weight() -> u32 {
-    1
-}
-
-const fn default_ttft_timeout_ms() -> u64 {
-    30_000
-}
-
-fn default_transport() -> String {
-    "http1".into()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LlmHeaderSyncConfig {
     pub name: String,
     pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LlmUpstreamSyncConfig {
     pub id: String,
-    #[serde(default = "default_transport")]
     pub transport: String,
-    #[serde(default)]
     pub base_path: String,
     pub endpoints: Vec<LlmEndpointSyncConfig>,
-    #[serde(default)]
     pub headers: Vec<LlmHeaderSyncConfig>,
-    #[serde(default)]
     pub kv_cache_affinity: bool,
-    #[serde(default)]
     pub max_inflight_per_endpoint: u32,
-    #[serde(default = "default_ttft_timeout_ms")]
     pub ttft_timeout_ms: u64,
 }
 
-fn default_guardrail_action() -> String {
-    "block".into()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AiGuardrailConfig {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "default_guardrail_action")]
     pub action: String,
-    #[serde(default)]
     pub scan_output: bool,
-    #[serde(default)]
     pub detect_secrets: bool,
-    #[serde(default)]
     pub detect_pii: bool,
-    #[serde(default)]
     pub detect_prompt_injection: bool,
-    #[serde(default)]
     pub blocked_terms: Vec<String>,
 }
 
-const fn default_cache_exact_bytes() -> usize {
-    velda_ai::cache::CACHE_DEFAULT_EXACT_BYTES
-}
-
-const fn default_cache_ttl_secs() -> u64 {
-    velda_ai::cache::CACHE_DEFAULT_TTL_SECS
-}
-
-const fn default_cache_threshold() -> f32 {
-    velda_ai::cache::CACHE_DEFAULT_THRESHOLD
-}
-
-const fn default_cache_max_semantic_candidates() -> usize {
-    velda_ai::cache::CACHE_DEFAULT_MAX_SEMANTIC_CANDIDATES
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AiCacheConfig {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "default_cache_exact_bytes")]
     pub exact_max_bytes: usize,
-    #[serde(default = "default_cache_ttl_secs")]
     pub ttl_secs: u64,
-    #[serde(default)]
     pub semantic_enabled: bool,
-    #[serde(default)]
     pub embedding_upstream_id: Option<String>,
-    #[serde(default)]
     pub embedding_model: Option<String>,
-    #[serde(default)]
     pub vector_etp_id: Option<String>,
-    #[serde(default = "default_cache_threshold")]
-    pub similarity_threshold: f32,
-    #[serde(default = "default_cache_max_semantic_candidates")]
-    pub max_semantic_candidates: usize,
-    #[serde(default)]
+    pub similarity_threshold: Option<f32>,
+    pub max_semantic_candidates: Option<usize>,
     pub charge_quota_on_hit: bool,
 }
 
-impl Default for AiCacheConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            exact_max_bytes: default_cache_exact_bytes(),
-            ttl_secs: default_cache_ttl_secs(),
-            semantic_enabled: false,
-            embedding_upstream_id: None,
-            embedding_model: None,
-            vector_etp_id: None,
-            similarity_threshold: default_cache_threshold(),
-            max_semantic_candidates: default_cache_max_semantic_candidates(),
-            charge_quota_on_hit: false,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AiModelSyncConfig {
     pub id: String,
     pub model_name: String,
     pub llm_upstream_id: String,
-    #[serde(default)]
     pub guardrail: Option<AiGuardrailConfig>,
-    #[serde(default)]
     pub cache: Option<AiCacheConfig>,
-    #[serde(default)]
     pub tokens_5h_limit: u64,
-    #[serde(default)]
     pub tokens_7d_limit: u64,
-    #[serde(default)]
     pub max_inflight: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AiKeySyncConfig {
     pub key_hash_hex: String,
     pub expires_at_unix: u64,
-    #[serde(default)]
     pub allowed_models: Vec<String>,
-    #[serde(default)]
     pub tokens_5h_limit: u64,
-    #[serde(default)]
     pub tokens_7d_limit: u64,
-    #[serde(default)]
     pub max_inflight: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AiGatewaySyncConfig {
-    #[serde(default)]
     pub ai_models: Vec<AiModelSyncConfig>,
-    #[serde(default)]
     pub llm_upstreams: Vec<LlmUpstreamSyncConfig>,
-    #[serde(default)]
     pub ai_keys: Vec<AiKeySyncConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AiGatewaySyncFile {
     pub schema_version: u32,
-    #[serde(default)]
     pub ai_models: Vec<AiModelSyncConfig>,
-    #[serde(default)]
     pub llm_upstreams: Vec<LlmUpstreamSyncConfig>,
-    #[serde(default)]
     pub ai_keys: Vec<AiKeySyncConfig>,
 }
 
@@ -247,6 +167,15 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
                     domain: "ai".into(),
                     reason: format!(
                         "LLM upstream '{}' has invalid endpoint address '{}'",
+                        u.id, ep.address
+                    ),
+                });
+            }
+            if ep.weight == 0 {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "LLM upstream '{}' endpoint '{}' requires weight >= 1",
                         u.id, ep.address
                     ),
                 });
@@ -335,8 +264,14 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
                 });
             }
         }
-        if u.ttft_timeout_ms == 0 {
-            u.ttft_timeout_ms = default_ttft_timeout_ms();
+        if !(500..=600_000).contains(&u.ttft_timeout_ms) {
+            return Err(SyncError::Validation {
+                domain: "ai".into(),
+                reason: format!(
+                    "LLM upstream '{}' ttft_timeout_ms must be between 500 and 600000",
+                    u.id
+                ),
+            });
         }
     }
 
@@ -379,9 +314,6 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
         }
         if let Some(ref mut g) = m.guardrail {
             g.action = g.action.trim().to_ascii_lowercase();
-            if g.action.is_empty() {
-                g.action = "block".into();
-            }
             if velda_ai::guardrail::GuardrailAction::from_str_opt(&g.action).is_none() {
                 return Err(SyncError::Validation {
                     domain: "ai".into(),
@@ -450,32 +382,6 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
                     ),
                 });
             }
-            if !c.similarity_threshold.is_finite()
-                || c.similarity_threshold < velda_ai::cache::CACHE_MIN_THRESHOLD
-                || c.similarity_threshold > velda_ai::cache::CACHE_MAX_THRESHOLD
-            {
-                return Err(SyncError::Validation {
-                    domain: "ai".into(),
-                    reason: format!(
-                        "AI model '{}' cache.similarity_threshold must be between {:.2} and {:.4}",
-                        m.id,
-                        velda_ai::cache::CACHE_MIN_THRESHOLD,
-                        velda_ai::cache::CACHE_MAX_THRESHOLD
-                    ),
-                });
-            }
-            if c.max_semantic_candidates < 8
-                || c.max_semantic_candidates > velda_ai::cache::CACHE_MAX_SEMANTIC_CANDIDATES
-            {
-                return Err(SyncError::Validation {
-                    domain: "ai".into(),
-                    reason: format!(
-                        "AI model '{}' cache.max_semantic_candidates must be between 8 and {}",
-                        m.id,
-                        velda_ai::cache::CACHE_MAX_SEMANTIC_CANDIDATES
-                    ),
-                });
-            }
             if c.semantic_enabled {
                 let emb_uid = c
                     .embedding_upstream_id
@@ -499,6 +405,52 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
                         reason: format!(
                             "AI model '{}' semantic cache references unknown embedding_upstream_id '{}'",
                             m.id, emb_uid
+                        ),
+                    });
+                }
+                let Some(sim) = c.similarity_threshold else {
+                    return Err(SyncError::Validation {
+                        domain: "ai".into(),
+                        reason: format!(
+                            "AI model '{}' semantic cache requires explicit 'similarity_threshold'",
+                            m.id
+                        ),
+                    });
+                };
+                if !sim.is_finite()
+                    || sim < velda_ai::cache::CACHE_MIN_THRESHOLD
+                    || sim > velda_ai::cache::CACHE_MAX_THRESHOLD
+                {
+                    return Err(SyncError::Validation {
+                        domain: "ai".into(),
+                        reason: format!(
+                            "AI model '{}' cache.similarity_threshold must be between {:.2} and {:.4}",
+                            m.id,
+                            velda_ai::cache::CACHE_MIN_THRESHOLD,
+                            velda_ai::cache::CACHE_MAX_THRESHOLD
+                        ),
+                    });
+                }
+                let Some(max_cands) = c.max_semantic_candidates else {
+                    return Err(SyncError::Validation {
+                        domain: "ai".into(),
+                        reason: format!(
+                            "AI model '{}' semantic cache requires explicit 'max_semantic_candidates'",
+                            m.id
+                        ),
+                    });
+                };
+                if !(velda_ai::cache::CACHE_MIN_SEMANTIC_CANDIDATES
+                    ..=velda_ai::cache::CACHE_MAX_SEMANTIC_CANDIDATES)
+                    .contains(&max_cands)
+                {
+                    return Err(SyncError::Validation {
+                        domain: "ai".into(),
+                        reason: format!(
+                            "AI model '{}' cache.max_semantic_candidates must be between {} and {}",
+                            m.id,
+                            velda_ai::cache::CACHE_MIN_SEMANTIC_CANDIDATES,
+                            velda_ai::cache::CACHE_MAX_SEMANTIC_CANDIDATES
                         ),
                     });
                 }

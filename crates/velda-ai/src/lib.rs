@@ -12,7 +12,7 @@ use velda_etp::EtpKind;
 
 pub const WINDOW_5H_SECS: u64 = 18_000;
 pub const WINDOW_7D_SECS: u64 = 604_800;
-pub const DEFAULT_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+pub const MIN_BODY_BYTES: usize = 1024;
 pub const MAX_BODY_BYTES_CAP: usize = 16 * 1024 * 1024;
 
 #[inline]

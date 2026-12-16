@@ -362,8 +362,6 @@ async fn read_bounded_body<S: AsyncRead + Unpin>(
 pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     listener_hash: u32,
-    fallback_max_body: usize,
-    fallback_idle_timeout: Duration,
     shared_runtime: SharedRuntime,
 ) {
     let mut read_buf = Vec::with_capacity(8192);
@@ -381,16 +379,8 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
         };
         drop(rt);
 
-        let idle_timeout = if listener.idle_timeout.is_zero() {
-            fallback_idle_timeout
-        } else {
-            listener.idle_timeout
-        };
-        let max_body = if listener.max_body_bytes == 0 {
-            fallback_max_body
-        } else {
-            listener.max_body_bytes
-        };
+        let idle_timeout = listener.idle_timeout;
+        let max_body = listener.max_body_bytes;
 
         if is_worker_draining() && read_buf.is_empty() {
             return;

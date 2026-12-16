@@ -141,7 +141,7 @@ export function LlmUpstreamSetupPage() {
   const cleanEndpoints = useMemo(
     () =>
       form.endpoints
-        .map((e) => ({ address: e.address.trim(), weight: Math.max(1, Number(e.weight) || 1) }))
+        .map((e) => ({ address: e.address.trim(), weight: Number(e.weight) }))
         .filter((e) => e.address),
     [form.endpoints],
   );
@@ -188,7 +188,7 @@ export function LlmUpstreamSetupPage() {
       headers: cleanHeaders.map((h) => ({ name: h.name, value: h.value })),
       kv_cache_affinity: form.kv_cache_affinity,
       max_inflight_per_endpoint: Math.max(0, Number(form.max_inflight_per_endpoint) || 0),
-      ttft_timeout_ms: Math.max(500, Number(form.ttft_timeout_ms) || 30_000),
+      ttft_timeout_ms: Number(form.ttft_timeout_ms),
       enabled: form.enabled,
     };
   }, [editing, form, cleanEndpoints, cleanHeaders]);
@@ -214,6 +214,14 @@ export function LlmUpstreamSetupPage() {
     }
     if (cleanEndpoints.length === 0) {
       toast.error('At least one backend endpoint (host:port) is required');
+      return;
+    }
+    if (cleanEndpoints.some((e) => !Number.isFinite(e.weight) || e.weight < 1)) {
+      toast.error('Every backend endpoint weight must be >= 1');
+      return;
+    }
+    if (!Number.isFinite(form.ttft_timeout_ms) || form.ttft_timeout_ms < 500 || form.ttft_timeout_ms > 600_000) {
+      toast.error('TTFT timeout must be between 500 ms and 600,000 ms');
       return;
     }
 

@@ -62,20 +62,31 @@ fn keys_preserve_tenant_indices(prev: &AiKeyTable, next: &AiKeyTable) -> bool {
         .all(|(a, b)| a.key_hash == b.key_hash)
 }
 
-fn build_guardrail_engine(g: &AiGuardrailConfig) -> Option<Arc<AiGuardrailEngine>> {
+fn build_guardrail_engine(
+    model_id: &str,
+    g: &AiGuardrailConfig,
+) -> Result<Option<Arc<AiGuardrailEngine>>, EdgeError> {
     if !g.enabled {
-        return None;
+        return Ok(None);
     }
+    let Some(action) = GuardrailAction::from_str_opt(&g.action) else {
+        return Err(EdgeError::InvalidConfig {
+            detail: format!(
+                "AI model '{}' has invalid guardrail.action '{}'",
+                model_id, g.action
+            ),
+        });
+    };
     let engine = AiGuardrailEngine::build(&AiGuardrailSpec {
         enabled: true,
-        action: GuardrailAction::from_str_opt(&g.action).unwrap_or(GuardrailAction::Block),
+        action,
         scan_output: g.scan_output,
         detect_secrets: g.detect_secrets,
         detect_pii: g.detect_pii,
         detect_prompt_injection: g.detect_prompt_injection,
         blocked_terms: g.blocked_terms.clone(),
     });
-    engine.enabled.then(|| Arc::new(engine))
+    Ok(engine.enabled.then(|| Arc::new(engine)))
 }
 
 #[repr(C, align(64))]
@@ -185,7 +196,7 @@ fn build_ai_upstream(
     for ep in &u.endpoints {
         ep_specs.push(LlmEndpointSpec {
             addr: resolve_endpoint_addr(&ep.address)?,
-            weight: ep.weight.max(1),
+            weight: ep.weight,
         });
     }
 
@@ -262,7 +273,7 @@ fn build_ai_upstream(
             .trim_end_matches('/')
             .to_string()
             .into_boxed_str(),
-        ttft_timeout: Duration::from_millis(u.ttft_timeout_ms.max(1_000)),
+        ttft_timeout: Duration::from_millis(u.ttft_timeout_ms),
         h1_headers: h1_headers.into_boxed_slice(),
         h2_headers: h2_headers.into_boxed_slice(),
         shard_count: num_lanes,
@@ -342,15 +353,30 @@ impl AiGatewayRuntime {
         let mut cache_by_model_id: HashMap<Box<str>, usize> = HashMap::new();
 
         for (m_idx, m) in ai_cfg.ai_models.iter().enumerate() {
-            if let Some(engine) = m.guardrail.as_ref().and_then(build_guardrail_engine) {
+            if let Some(ref g) = m.guardrail
+                && let Some(engine) = build_guardrail_engine(&m.id, g)?
+            {
                 model_guardrail_idx_by_model[m_idx] = model_guardrails.len() as u16;
                 model_guardrails.push(engine);
             }
             if let Some(ref c) = m.cache
                 && c.enabled
             {
-                let (embedding_upstream, embedding_model, store) = if c.semantic_enabled {
-                    let emb_uid = c.embedding_upstream_id.as_deref().unwrap_or("");
+                let (
+                    embedding_upstream,
+                    embedding_model,
+                    store,
+                    similarity_threshold,
+                    max_semantic_candidates,
+                ) = if c.semantic_enabled {
+                    let Some(emb_uid) = c.embedding_upstream_id.as_deref() else {
+                        return Err(EdgeError::InvalidConfig {
+                            detail: format!(
+                                "AI model '{}' semantic cache missing embedding_upstream_id",
+                                m.id
+                            ),
+                        });
+                    };
                     let Some(&global_idx) = upstream_by_id.get(emb_uid) else {
                         return Err(EdgeError::InvalidConfig {
                             detail: format!(
@@ -370,7 +396,14 @@ impl AiGatewayRuntime {
                         built_upstreams.insert(global_idx, Arc::clone(&built));
                         built
                     };
-                    let vetp_id = c.vector_etp_id.as_deref().map(str::trim).unwrap_or("");
+                    let Some(vetp_id) = c.vector_etp_id.as_deref().map(str::trim) else {
+                        return Err(EdgeError::InvalidConfig {
+                            detail: format!(
+                                "AI model '{}' semantic cache missing vector_etp_id",
+                                m.id
+                            ),
+                        });
+                    };
                     let Some(etp_inst) = etp_registry.entries.get(vetp_id).cloned() else {
                         return Err(EdgeError::InvalidConfig {
                             detail: format!(
@@ -383,18 +416,39 @@ impl AiGatewayRuntime {
                         AiCacheStore::new(etp_inst)
                             .map_err(|detail| EdgeError::InvalidConfig { detail })?,
                     );
+                    let Some(emb_model) = c.embedding_model.as_deref().map(str::trim) else {
+                        return Err(EdgeError::InvalidConfig {
+                            detail: format!(
+                                "AI model '{}' semantic cache missing embedding_model",
+                                m.id
+                            ),
+                        });
+                    };
+                    let Some(sim) = c.similarity_threshold else {
+                        return Err(EdgeError::InvalidConfig {
+                            detail: format!(
+                                "AI model '{}' semantic cache missing similarity_threshold",
+                                m.id
+                            ),
+                        });
+                    };
+                    let Some(max_cands) = c.max_semantic_candidates else {
+                        return Err(EdgeError::InvalidConfig {
+                            detail: format!(
+                                "AI model '{}' semantic cache missing max_semantic_candidates",
+                                m.id
+                            ),
+                        });
+                    };
                     (
                         Some(emb_up),
-                        c.embedding_model
-                            .as_deref()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string()
-                            .into_boxed_str(),
+                        emb_model.to_string().into_boxed_str(),
                         Some(cache_store),
+                        sim,
+                        max_cands,
                     )
                 } else {
-                    (None, String::new().into_boxed_str(), None)
+                    (None, String::new().into_boxed_str(), None, 0.0, 0)
                 };
 
                 let write_queue = store.as_ref().map(|s| {
@@ -402,9 +456,8 @@ impl AiGatewayRuntime {
                     cache_writers.push((
                         Arc::clone(s),
                         Arc::clone(&q),
-                        c.max_semantic_candidates
-                            .clamp(8, velda_ai::cache::CACHE_MAX_SEMANTIC_CANDIDATES),
-                        c.ttl_secs.clamp(1, velda_ai::cache::CACHE_MAX_TTL_SECS),
+                        max_semantic_candidates,
+                        c.ttl_secs,
                     ));
                     q
                 });
@@ -413,8 +466,8 @@ impl AiGatewayRuntime {
                     exact_max_bytes: c.exact_max_bytes,
                     ttl_secs: c.ttl_secs,
                     semantic_enabled: c.semantic_enabled,
-                    similarity_threshold_bits: c.similarity_threshold.to_bits(),
-                    max_semantic_candidates: c.max_semantic_candidates,
+                    similarity_threshold_bits: similarity_threshold.to_bits(),
+                    max_semantic_candidates,
                     charge_quota_on_hit: c.charge_quota_on_hit,
                     embedding_upstream_id: c
                         .embedding_upstream_id
@@ -439,8 +492,8 @@ impl AiGatewayRuntime {
                             exact_max_bytes: c.exact_max_bytes,
                             ttl_secs: c.ttl_secs,
                             semantic_enabled: c.semantic_enabled,
-                            similarity_threshold: c.similarity_threshold,
-                            max_semantic_candidates: c.max_semantic_candidates,
+                            similarity_threshold,
+                            max_semantic_candidates,
                             charge_quota_on_hit: c.charge_quota_on_hit,
                         }))
                     });
@@ -555,12 +608,8 @@ impl AiGatewayRuntime {
             }
 
             let models = AiModelTable::build(&mappings, listener_upstreams.len());
-            let max_body_bytes = l_ai
-                .max_body_bytes
-                .unwrap_or(velda_ai::DEFAULT_MAX_BODY_BYTES)
-                .clamp(1024, velda_ai::MAX_BODY_BYTES_CAP);
-            let idle_timeout =
-                Duration::from_millis(l_ai.idle_timeout_ms.unwrap_or(60_000).max(1_000));
+            let max_body_bytes = l_ai.max_body_bytes;
+            let idle_timeout = Duration::from_millis(l_ai.idle_timeout_ms);
 
             listeners.insert(
                 l.listener_id(),

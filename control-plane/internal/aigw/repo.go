@@ -127,10 +127,7 @@ func (r *Repository) CreateLlmUpstream(ctx context.Context, actor user.Actor, id
 	}
 	epJSON, _ := json.Marshal(req.Endpoints)
 	hdrJSON, _ := json.Marshal(sealedHeaders)
-	kvAff := true
-	if req.KVCacheAffinity != nil {
-		kvAff = *req.KVCacheAffinity
-	}
+	kvAff := *req.KVCacheAffinity
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -168,10 +165,7 @@ func (r *Repository) UpdateLlmUpstream(ctx context.Context, actor user.Actor, id
 	}
 	epJSON, _ := json.Marshal(req.Endpoints)
 	hdrJSON, _ := json.Marshal(sealedHeaders)
-	kvAff := existing.KVCacheAffinity
-	if req.KVCacheAffinity != nil {
-		kvAff = *req.KVCacheAffinity
-	}
+	kvAff := *req.KVCacheAffinity
 	enabled := existing.Enabled
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -529,6 +523,9 @@ func scanOneAiModel(row rowScanner) (*AiModel, error) {
 	if guardRaw.Valid && strings.TrimSpace(guardRaw.String) != "" && strings.TrimSpace(guardRaw.String) != "null" {
 		var g AiGuardrailConfig
 		if err := json.Unmarshal([]byte(guardRaw.String), &g); err == nil {
+			if g.BlockedTerms == nil {
+				g.BlockedTerms = []string{}
+			}
 			m.Guardrail = &g
 		}
 	}

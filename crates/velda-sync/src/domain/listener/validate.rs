@@ -558,15 +558,25 @@ pub fn validate_listeners_with_lkg(
                         ),
                     });
                 }
-                if let Some(max_body) = ai_cfg.max_body_bytes
-                    && (max_body == 0 || max_body > velda_ai::MAX_BODY_BYTES_CAP)
+                if ai_cfg.max_body_bytes < velda_ai::MIN_BODY_BYTES
+                    || ai_cfg.max_body_bytes > velda_ai::MAX_BODY_BYTES_CAP
                 {
                     return Err(SyncError::Validation {
                         domain: "listeners".into(),
                         reason: format!(
-                            "AI listener '{}' max_body_bytes must be between 1 and {} bytes",
+                            "AI listener '{}' max_body_bytes must be between {} and {} bytes",
                             listener.id,
+                            velda_ai::MIN_BODY_BYTES,
                             velda_ai::MAX_BODY_BYTES_CAP
+                        ),
+                    });
+                }
+                if ai_cfg.idle_timeout_ms < 1_000 {
+                    return Err(SyncError::Validation {
+                        domain: "listeners".into(),
+                        reason: format!(
+                            "AI listener '{}' idle_timeout_ms must be >= 1000",
+                            listener.id
                         ),
                     });
                 }

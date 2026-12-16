@@ -63,8 +63,6 @@ pub enum TcpPipeline {
     },
     Ai {
         tls_enabled: bool,
-        max_body_bytes: usize,
-        idle_timeout: std::time::Duration,
         http2_config: Http2Config,
     },
 }
@@ -116,29 +114,16 @@ impl PipelineTable {
             let streaming = listener.application.streaming;
 
             if app == "ai" {
-                let max_body_bytes = listener
-                    .ai
-                    .as_ref()
-                    .and_then(|a| a.max_body_bytes)
-                    .unwrap_or(velda_ai::DEFAULT_MAX_BODY_BYTES)
-                    .clamp(1024, velda_ai::MAX_BODY_BYTES_CAP);
-                let idle_timeout = std::time::Duration::from_millis(
-                    listener
-                        .ai
-                        .as_ref()
-                        .and_then(|a| a.idle_timeout_ms)
-                        .unwrap_or(60_000)
-                        .max(1_000),
-                );
+                let Some(ref ai_cfg) = listener.ai else {
+                    continue;
+                };
                 let mut http2_config = resolve_http2_config(listener, cores, ram_bytes);
-                http2_config.max_body_size = max_body_bytes;
-                http2_config.idle_timeout_ms = idle_timeout.as_millis() as u64;
+                http2_config.max_body_size = ai_cfg.max_body_bytes;
+                http2_config.idle_timeout_ms = ai_cfg.idle_timeout_ms;
                 tcp.insert(
                     lid,
                     TcpPipeline::Ai {
                         tls_enabled: is_tls,
-                        max_body_bytes,
-                        idle_timeout,
                         http2_config,
                     },
                 );

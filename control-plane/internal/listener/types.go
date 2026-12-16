@@ -68,8 +68,8 @@ type TcpConfig struct {
 type AiConfig struct {
 	QuotaETPID    string   `json:"quota_etp_id"`
 	ModelIDs      []string `json:"model_ids"`
-	MaxBodyBytes  uint64   `json:"max_body_bytes,omitempty"`
-	IdleTimeoutMs uint64   `json:"idle_timeout_ms,omitempty"`
+	MaxBodyBytes  uint64   `json:"max_body_bytes"`
+	IdleTimeoutMs uint64   `json:"idle_timeout_ms"`
 }
 
 type ProtocolConfig struct {

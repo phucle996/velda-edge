@@ -53,25 +53,25 @@ type LlmUpstreamUpsert struct {
 
 type AiGuardrailConfig struct {
 	Enabled               bool     `json:"enabled"`
-	Action                string   `json:"action,omitempty"`
+	Action                string   `json:"action"`
 	ScanOutput            bool     `json:"scan_output"`
 	DetectSecrets         bool     `json:"detect_secrets"`
 	DetectPII             bool     `json:"detect_pii"`
 	DetectPromptInjection bool     `json:"detect_prompt_injection"`
-	BlockedTerms          []string `json:"blocked_terms,omitempty"`
+	BlockedTerms          []string `json:"blocked_terms"`
 }
 
 type AiCacheConfig struct {
-	Enabled               bool    `json:"enabled"`
-	ExactMaxBytes         uint64  `json:"exact_max_bytes,omitempty"`
-	TTLSecs               uint64  `json:"ttl_secs,omitempty"`
-	SemanticEnabled       bool    `json:"semantic_enabled"`
-	EmbeddingUpstreamID   string  `json:"embedding_upstream_id,omitempty"`
-	EmbeddingModel        string  `json:"embedding_model,omitempty"`
-	VectorETPID           string  `json:"vector_etp_id,omitempty"`
-	SimilarityThreshold   float64 `json:"similarity_threshold,omitempty"`
-	MaxSemanticCandidates uint32  `json:"max_semantic_candidates,omitempty"`
-	ChargeQuotaOnHit      bool    `json:"charge_quota_on_hit"`
+	Enabled               bool     `json:"enabled"`
+	ExactMaxBytes         uint64   `json:"exact_max_bytes"`
+	TTLSecs               uint64   `json:"ttl_secs"`
+	SemanticEnabled       bool     `json:"semantic_enabled"`
+	EmbeddingUpstreamID   string   `json:"embedding_upstream_id,omitempty"`
+	EmbeddingModel        string   `json:"embedding_model,omitempty"`
+	VectorETPID           string   `json:"vector_etp_id,omitempty"`
+	SimilarityThreshold   *float64 `json:"similarity_threshold,omitempty"`
+	MaxSemanticCandidates *uint32  `json:"max_semantic_candidates,omitempty"`
+	ChargeQuotaOnHit      bool     `json:"charge_quota_on_hit"`
 }
 
 type AiModel struct {
