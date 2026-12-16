@@ -207,12 +207,15 @@ export function AiKeySetupPage() {
             title="Model Access Scope (Fail-Closed)"
             subtitle="Select allowed Models from the AI Models catalog. Leave Full off and select none to block all models (403)."
             actions={
-              <Switch
-                checked={fullAccess}
-                disabled={!canCreate}
-                onChange={setFullAccess}
-                label="Full (All Models)"
-              />
+              <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
+                <Switch
+                  checked={fullAccess}
+                  disabled={!canCreate}
+                  onChange={setFullAccess}
+                  label="Full (All Models)"
+                />
+                <span>Full (All Models)</span>
+              </label>
             }
           >
             {fullAccess ? (

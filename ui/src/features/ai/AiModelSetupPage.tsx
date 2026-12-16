@@ -60,8 +60,7 @@ interface ModelForm {
   cache_ttl_secs: number;
   cache_charge_quota_on_hit: boolean;
   cache_semantic_enabled: boolean;
-  cache_embedding_upstream_id: string;
-  cache_embedding_model: string;
+  cache_embedding_model_id: string;
   cache_vector_etp_id: string;
   cache_similarity_threshold: number;
   cache_max_semantic_candidates: number;
@@ -88,8 +87,7 @@ function emptyForm(): ModelForm {
     cache_ttl_secs: 300,
     cache_charge_quota_on_hit: false,
     cache_semantic_enabled: false,
-    cache_embedding_upstream_id: '',
-    cache_embedding_model: '',
+    cache_embedding_model_id: '',
     cache_vector_etp_id: '',
     cache_similarity_threshold: 0.92,
     cache_max_semantic_candidates: 128,
@@ -119,8 +117,7 @@ function fromModel(m: AiModel): ModelForm {
     cache_ttl_secs: c?.ttl_secs || 300,
     cache_charge_quota_on_hit: Boolean(c?.charge_quota_on_hit),
     cache_semantic_enabled: Boolean(c?.semantic_enabled),
-    cache_embedding_upstream_id: c?.embedding_upstream_id ?? '',
-    cache_embedding_model: c?.embedding_model ?? '',
+    cache_embedding_model_id: c?.embedding_model_id ?? '',
     cache_vector_etp_id: c?.vector_etp_id ?? '',
     cache_similarity_threshold: c?.similarity_threshold || 0.92,
     cache_max_semantic_candidates: c?.max_semantic_candidates || 128,
@@ -137,6 +134,7 @@ export function AiModelSetupPage() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [upstreams, setUpstreams] = useState<LlmUpstream[]>([]);
+  const [models, setModels] = useState<AiModel[]>([]);
   const [etps, setEtps] = useState<ETP[]>([]);
   const [form, setForm] = useState<ModelForm>(emptyForm);
   const [tab, setTab] = useState<SetupTab>('form');
@@ -148,14 +146,23 @@ export function AiModelSetupPage() {
     [etps],
   );
 
+  const embeddingModels = useMemo(() => {
+    const selfId = (routeId ?? form.id).trim();
+    return models.filter((m) => m.enabled && m.id !== selfId);
+  }, [models, routeId, form.id]);
+
   useEffect(() => {
     let active = true;
     const load = async () => {
       setLoading(true);
       try {
-        const [uRes, eRes, mRes] = await Promise.all([
+        const [uRes, allModelsRes, eRes, mRes] = await Promise.all([
           apiRequest<ListResponse<LlmUpstream>>('/api/v1/ai/upstreams').catch(() => ({
             items: [] as LlmUpstream[],
+            total: 0,
+          })),
+          apiRequest<ListResponse<AiModel>>('/api/v1/ai/models').catch(() => ({
+            items: [] as AiModel[],
             total: 0,
           })),
           can('etp:read')
@@ -171,6 +178,7 @@ export function AiModelSetupPage() {
         if (!active) return;
         const ups = uRes.items ?? [];
         setUpstreams(ups);
+        setModels(allModelsRes.items ?? []);
         setEtps(eRes.items ?? []);
         if (routeId) {
           if (!mRes) {
@@ -224,8 +232,7 @@ export function AiModelSetupPage() {
             semantic_enabled: form.cache_semantic_enabled,
             ...(form.cache_semantic_enabled
               ? {
-                  embedding_upstream_id: form.cache_embedding_upstream_id.trim(),
-                  embedding_model: form.cache_embedding_model.trim(),
+                  embedding_model_id: form.cache_embedding_model_id.trim(),
                   vector_etp_id: form.cache_vector_etp_id.trim(),
                   similarity_threshold: Number(form.cache_similarity_threshold),
                   max_semantic_candidates: Number(form.cache_max_semantic_candidates),
@@ -263,8 +270,12 @@ export function AiModelSetupPage() {
         return;
       }
       if (form.cache_semantic_enabled) {
-        if (!form.cache_embedding_upstream_id.trim() || !form.cache_embedding_model.trim()) {
-          toast.error('Semantic cache requires an Embedding LLM Upstream and Embedding Model');
+        if (!form.cache_embedding_model_id.trim()) {
+          toast.error('Semantic cache requires an Embedding AI Model');
+          return;
+        }
+        if (form.cache_embedding_model_id.trim() === (routeId ?? form.id).trim()) {
+          toast.error('Embedding AI Model cannot reference the model itself');
           return;
         }
         if (!form.cache_vector_etp_id.trim()) {
@@ -422,13 +433,16 @@ export function AiModelSetupPage() {
                   ))}
                 </Select>
               </Field>
-              <div className="flex items-end pb-1">
-                <Switch
-                  checked={form.enabled}
-                  disabled={!canWrite}
-                  onChange={(enabled) => setForm({ ...form, enabled })}
-                  label="Model Enabled"
-                />
+              <div className="flex items-end pb-1.5">
+                <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
+                  <Switch
+                    checked={form.enabled}
+                    disabled={!canWrite}
+                    onChange={(enabled) => setForm({ ...form, enabled })}
+                    label="Model Enabled"
+                  />
+                  <span>Model Enabled</span>
+                </label>
               </div>
             </div>
           </Panel>
@@ -481,15 +495,18 @@ export function AiModelSetupPage() {
             }
           >
             <div className="space-y-4">
-              <Switch
-                checked={form.guardrail_enabled}
-                disabled={!canWrite}
-                onChange={(guardrail_enabled) => setForm({ ...form, guardrail_enabled })}
-                label="Enable Prompt Guardrail"
-              />
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-[#24292E] dark:text-[#F0F2F5] cursor-pointer">
+                <Switch
+                  checked={form.guardrail_enabled}
+                  disabled={!canWrite}
+                  onChange={(guardrail_enabled) => setForm({ ...form, guardrail_enabled })}
+                  label="Enable Prompt Guardrail"
+                />
+                <span>Enable Prompt Guardrail</span>
+              </label>
 
               {form.guardrail_enabled && (
-                <div className="space-y-4 pt-2 border-t border-[#DCE1E7] dark:border-[#2C3235]">
+                <div className="space-y-4 pt-3 border-t border-[#DCE1E7] dark:border-[#2C3235]">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <Field label="Enforcement Action">
                       <Select
@@ -503,36 +520,48 @@ export function AiModelSetupPage() {
                         <option value="redact">Redact ([REDACTED] in-place; injections still block)</option>
                       </Select>
                     </Field>
-                    <div className="flex items-end pb-1">
-                      <Switch
-                        checked={form.guardrail_scan_output}
-                        disabled={!canWrite}
-                        onChange={(guardrail_scan_output) => setForm({ ...form, guardrail_scan_output })}
-                        label="Scan Streaming SSE Output"
-                      />
+                    <div className="flex items-end pb-1.5">
+                      <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
+                        <Switch
+                          checked={form.guardrail_scan_output}
+                          disabled={!canWrite}
+                          onChange={(guardrail_scan_output) => setForm({ ...form, guardrail_scan_output })}
+                          label="Scan Streaming SSE Output"
+                        />
+                        <span>Scan Streaming SSE Output &amp; cancel GPU on leak</span>
+                      </label>
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-5">
-                    <Switch
-                      checked={form.guardrail_detect_secrets}
-                      disabled={!canWrite}
-                      onChange={(guardrail_detect_secrets) => setForm({ ...form, guardrail_detect_secrets })}
-                      label="Detect Secrets (vda_, sk-, AWS, GitHub, JWT, PEM)"
-                    />
-                    <Switch
-                      checked={form.guardrail_detect_pii}
-                      disabled={!canWrite}
-                      onChange={(guardrail_detect_pii) => setForm({ ...form, guardrail_detect_pii })}
-                      label="Detect PII (Email, Credit Card, SSN)"
-                    />
-                    <Switch
-                      checked={form.guardrail_detect_prompt_injection}
-                      disabled={!canWrite}
-                      onChange={(guardrail_detect_prompt_injection) =>
-                        setForm({ ...form, guardrail_detect_prompt_injection })
-                      }
-                      label="Detect Prompt Injection"
-                    />
+                  <div className="flex flex-wrap gap-x-6 gap-y-2.5">
+                    <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
+                      <Switch
+                        checked={form.guardrail_detect_secrets}
+                        disabled={!canWrite}
+                        onChange={(guardrail_detect_secrets) => setForm({ ...form, guardrail_detect_secrets })}
+                        label="Detect Secrets"
+                      />
+                      <span>Detect Secrets (vda_, sk-, AWS, GitHub, JWT, PEM)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
+                      <Switch
+                        checked={form.guardrail_detect_pii}
+                        disabled={!canWrite}
+                        onChange={(guardrail_detect_pii) => setForm({ ...form, guardrail_detect_pii })}
+                        label="Detect PII"
+                      />
+                      <span>Detect PII (Email, Credit Card, SSN)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
+                      <Switch
+                        checked={form.guardrail_detect_prompt_injection}
+                        disabled={!canWrite}
+                        onChange={(guardrail_detect_prompt_injection) =>
+                          setForm({ ...form, guardrail_detect_prompt_injection })
+                        }
+                        label="Detect Prompt Injection"
+                      />
+                      <span>Detect Prompt Injection</span>
+                    </label>
                   </div>
                   <Field label="Custom Blocked Terms" hint="one per line or comma-separated (max 256)">
                     <textarea
@@ -551,7 +580,7 @@ export function AiModelSetupPage() {
 
           <Panel
             title="Prompt Cache (Exact + Semantic)"
-            subtitle="Tenant-, model-, temperature-, and context-isolated SSE cache. Exact cache serves normalized prompt hits from RAM (<1 µs); Semantic cache matches meaning via Embedding LLM Upstream + Vector Storage ETP."
+            subtitle="Tenant-, model-, temperature-, and context-isolated SSE cache. Exact cache serves normalized prompt hits from RAM (<1 µs); Semantic cache matches meaning via an Embedding AI Model + Vector Storage ETP."
             actions={
               <Badge tone={form.cache_enabled ? 'blue' : 'neutral'}>
                 <Database className="w-3 h-3" />{' '}
@@ -564,19 +593,23 @@ export function AiModelSetupPage() {
             }
           >
             <div className="space-y-4">
-              <Switch
-                checked={form.cache_enabled}
-                disabled={!canWrite}
-                onChange={(cache_enabled) => setForm({ ...form, cache_enabled })}
-                label="Enable Prompt Cache"
-              />
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-[#24292E] dark:text-[#F0F2F5] cursor-pointer">
+                <Switch
+                  checked={form.cache_enabled}
+                  disabled={!canWrite}
+                  onChange={(cache_enabled) => setForm({ ...form, cache_enabled })}
+                  label="Enable Prompt Cache"
+                />
+                <span>Enable Prompt Cache</span>
+              </label>
 
               {form.cache_enabled && (
-                <div className="space-y-4 pt-2 border-t border-[#DCE1E7] dark:border-[#2C3235]">
+                <div className="space-y-4 pt-3 border-t border-[#DCE1E7] dark:border-[#2C3235]">
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <Field
                       label="Exact RAM Budget"
                       hint={`${formatBytes(form.cache_exact_max_bytes)} (1 MiB – 1 GiB)`}
+                      required
                     >
                       <Input
                         type="number"
@@ -590,7 +623,11 @@ export function AiModelSetupPage() {
                         }
                       />
                     </Field>
-                    <Field label="Cache TTL (secs)" hint={`${formatDurationSecs(form.cache_ttl_secs)} (≤ 86400)`}>
+                    <Field
+                      label="Cache TTL (secs)"
+                      hint={`${formatDurationSecs(form.cache_ttl_secs)} (≤ 86400)`}
+                      required
+                    >
                       <Input
                         type="number"
                         min={1}
@@ -603,56 +640,61 @@ export function AiModelSetupPage() {
                         }
                       />
                     </Field>
-                    <div className="flex items-end pb-1">
-                      <Switch
-                        checked={form.cache_charge_quota_on_hit}
-                        disabled={!canWrite}
-                        onChange={(cache_charge_quota_on_hit) =>
-                          setForm({ ...form, cache_charge_quota_on_hit })
-                        }
-                        label="Charge Token Quota on Cache Hit"
-                      />
+                    <div className="flex items-end pb-1.5">
+                      <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
+                        <Switch
+                          checked={form.cache_charge_quota_on_hit}
+                          disabled={!canWrite}
+                          onChange={(cache_charge_quota_on_hit) =>
+                            setForm({ ...form, cache_charge_quota_on_hit })
+                          }
+                          label="Charge Token Quota on Cache Hit"
+                        />
+                        <span>Charge Token Quota on Cache Hit</span>
+                      </label>
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-[#DCE1E7] dark:border-[#2C3235] space-y-3">
-                    <Switch
-                      checked={form.cache_semantic_enabled}
-                      disabled={!canWrite}
-                      onChange={(cache_semantic_enabled) =>
-                        setForm({ ...form, cache_semantic_enabled })
-                      }
-                      label="Enable Semantic Vector Cache (SQ8 AVX2 + Storage ETP)"
-                    />
+                  <div className="pt-3 border-t border-[#DCE1E7] dark:border-[#2C3235] space-y-3">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-[#24292E] dark:text-[#F0F2F5] cursor-pointer">
+                      <Switch
+                        checked={form.cache_semantic_enabled}
+                        disabled={!canWrite}
+                        onChange={(cache_semantic_enabled) =>
+                          setForm({ ...form, cache_semantic_enabled })
+                        }
+                        label="Enable Semantic Vector Cache"
+                      />
+                      <span>Enable Semantic Vector Cache (SQ8 AVX2 + Storage ETP)</span>
+                    </label>
 
                     {form.cache_semantic_enabled && (
-                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 pt-1">
-                        <Field label="Embedding LLM Upstream" required>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                        <Field
+                          label="Embedding AI Model"
+                          hint="select an existing AI Model (binds wire name + upstream)"
+                          required
+                        >
                           <Select
                             disabled={!canWrite}
-                            value={form.cache_embedding_upstream_id}
+                            value={form.cache_embedding_model_id}
                             onChange={(e) =>
-                              setForm({ ...form, cache_embedding_upstream_id: e.target.value })
+                              setForm({ ...form, cache_embedding_model_id: e.target.value })
                             }
                           >
-                            <option value="">Select LLM Upstream...</option>
-                            {upstreams.map((u) => (
-                              <option key={u.id} value={u.id}>
-                                {u.id} ({u.transport.toUpperCase()})
+                            <option value="">Select AI Model...</option>
+                            {embeddingModels.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.id} ({m.model_name} → {m.llm_upstream_id})
                               </option>
                             ))}
+                            {form.cache_embedding_model_id &&
+                              !embeddingModels.some((m) => m.id === form.cache_embedding_model_id) && (
+                                <option value={form.cache_embedding_model_id}>
+                                  {form.cache_embedding_model_id} (saved)
+                                </option>
+                              )}
                           </Select>
-                        </Field>
-                        <Field label="Embedding Model" hint="wire name sent to /v1/embeddings" required>
-                          <Input
-                            className="mono"
-                            disabled={!canWrite}
-                            placeholder="bge-m3"
-                            value={form.cache_embedding_model}
-                            onChange={(e) =>
-                              setForm({ ...form, cache_embedding_model: e.target.value })
-                            }
-                          />
                         </Field>
                         <Field label="Vector Storage ETP" hint="mandatory KV / SQL ETP" required>
                           <Select
@@ -676,7 +718,7 @@ export function AiModelSetupPage() {
                               )}
                           </Select>
                         </Field>
-                        <Field label="Cosine Similarity Threshold" hint="0.80 – 0.9999">
+                        <Field label="Cosine Similarity Threshold" hint="0.80 – 0.9999" required>
                           <Input
                             type="number"
                             step="0.01"
@@ -688,12 +730,12 @@ export function AiModelSetupPage() {
                             onChange={(e) =>
                               setForm({
                                 ...form,
-                                cache_similarity_threshold: Number(e.target.value) || 0.92,
+                                cache_similarity_threshold: Number(e.target.value) || 0,
                               })
                             }
                           />
                         </Field>
-                        <Field label="Max Semantic Candidates" hint="8 – 1024">
+                        <Field label="Max Semantic Candidates" hint="8 – 1024" required>
                           <Input
                             type="number"
                             min={8}
@@ -704,7 +746,7 @@ export function AiModelSetupPage() {
                             onChange={(e) =>
                               setForm({
                                 ...form,
-                                cache_max_semantic_candidates: Number(e.target.value) || 128,
+                                cache_max_semantic_candidates: Number(e.target.value) || 0,
                               })
                             }
                           />

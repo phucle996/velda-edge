@@ -180,10 +180,16 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		if _, exists := llmUpstreamMap[strings.TrimSpace(m.LlmUpstreamID)]; !exists {
 			return errx.Validation("unknown_llm_upstream", fmt.Sprintf("AI model %q references unknown or disabled llm_upstream %q", m.ID, m.LlmUpstreamID))
 		}
+		aiModelMap[m.ID] = m
+	}
+	for _, m := range aiModelMap {
 		if m.Cache != nil && m.Cache.Enabled && m.Cache.SemanticEnabled {
-			embUp := strings.TrimSpace(m.Cache.EmbeddingUpstreamID)
-			if _, exists := llmUpstreamMap[embUp]; !exists {
-				return errx.Validation("unknown_embedding_upstream", fmt.Sprintf("AI model %q semantic cache references unknown or disabled embedding_upstream_id %q", m.ID, embUp))
+			embModelID := strings.TrimSpace(m.Cache.EmbeddingModelID)
+			if embModelID == m.ID {
+				return errx.Validation("invalid_embedding_model", fmt.Sprintf("AI model %q semantic cache cannot reference itself as embedding_model_id", m.ID))
+			}
+			if _, exists := aiModelMap[embModelID]; !exists {
+				return errx.Validation("unknown_embedding_model", fmt.Sprintf("AI model %q semantic cache references unknown or disabled embedding_model_id %q", m.ID, embModelID))
 			}
 			vecEtpID := strings.TrimSpace(m.Cache.VectorETPID)
 			vecEtp, ok := etpMap[vecEtpID]
@@ -194,7 +200,6 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 				return errx.Validation("unsupported_vector_etp_kind", fmt.Sprintf("AI model %q vector_etp_id %q has unsupported kind %q (must be KV or SQL storage ETP)", m.ID, vecEtp.ID, vecEtp.Kind))
 			}
 		}
-		aiModelMap[m.ID] = m
 	}
 	if len(aiModelMap) > 64 {
 		return errx.Validation("ai_model_limit_exceeded", "gateway declares more than 64 enabled AI models")

@@ -65,6 +65,14 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 		t.Fatalf("expected superior lead to access subordinate resource: %v", err)
 	}
 
+	embModel, err := repo.CreateAiModel(ctx, devA, "bge-m3-embed", aigw.AiModelUpsert{
+		ModelName:     "bge-m3",
+		LlmUpstreamID: "vllm-cluster",
+	})
+	if err != nil {
+		t.Fatalf("create embedding ai model: %v", err)
+	}
+
 	sim := 0.92
 	maxCands := uint32(64)
 	m, err := repo.CreateAiModel(ctx, devA, "llama70b-prod", aigw.AiModelUpsert{
@@ -82,8 +90,7 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 			ExactMaxBytes:         32 * 1024 * 1024,
 			TTLSecs:               600,
 			SemanticEnabled:       true,
-			EmbeddingUpstreamID:   "vllm-cluster",
-			EmbeddingModel:        "bge-m3",
+			EmbeddingModelID:      "bge-m3-embed",
 			VectorETPID:           "valkey-q",
 			SimilarityThreshold:   &sim,
 			MaxSemanticCandidates: &maxCands,
@@ -92,7 +99,7 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create ai model: %v", err)
 	}
-	if m.Cache == nil || !m.Cache.Enabled || !m.Cache.SemanticEnabled || m.Cache.ExactMaxBytes != 32*1024*1024 || m.Cache.VectorETPID != "valkey-q" {
+	if m.Cache == nil || !m.Cache.Enabled || !m.Cache.SemanticEnabled || m.Cache.ExactMaxBytes != 32*1024*1024 || m.Cache.EmbeddingModelID != "bge-m3-embed" || m.Cache.VectorETPID != "valkey-q" {
 		t.Fatalf("expected persisted model cache config, got %+v", m.Cache)
 	}
 	if _, err := repo.GetAiModel(ctx, devB, "llama70b-prod"); err == nil {
@@ -140,7 +147,7 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 	}
 	if err := syncbranch.ValidateCrossDomain(syncbranch.WorkingDraft{
 		Listeners:    []listener.Listener{badListener},
-		AiModels:     []aigw.AiModel{*m},
+		AiModels:     []aigw.AiModel{*embModel, *m},
 		LlmUpstreams: []aigw.LlmUpstream{*u},
 	}); err == nil {
 		t.Fatalf("expected missing quota_etp_id to fail cross-domain validation")
@@ -150,7 +157,7 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 	goodListener.ProtocolConfig = json.RawMessage(`{"ai":{"quota_etp_id":"valkey-q","model_ids":["llama70b-prod"]}}`)
 	if err := syncbranch.ValidateCrossDomain(syncbranch.WorkingDraft{
 		Listeners:    []listener.Listener{goodListener},
-		AiModels:     []aigw.AiModel{*m},
+		AiModels:     []aigw.AiModel{*embModel, *m},
 		LlmUpstreams: []aigw.LlmUpstream{*u},
 		ETPs:         []etp.ETP{{ID: "valkey-q", Kind: "valkey", Enabled: true}},
 	}); err != nil {

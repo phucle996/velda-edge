@@ -364,24 +364,35 @@ impl AiGatewayRuntime {
             {
                 let (
                     embedding_upstream,
+                    embedding_upstream_id,
                     embedding_model,
                     store,
                     similarity_threshold,
                     max_semantic_candidates,
                 ) = if c.semantic_enabled {
-                    let Some(emb_uid) = c.embedding_upstream_id.as_deref() else {
+                    let Some(emb_mid) = c.embedding_model_id.as_deref().map(str::trim) else {
                         return Err(EdgeError::InvalidConfig {
                             detail: format!(
-                                "AI model '{}' semantic cache missing embedding_upstream_id",
+                                "AI model '{}' semantic cache missing embedding_model_id",
                                 m.id
                             ),
                         });
                     };
+                    let Some(&emb_m_idx) = model_by_id.get(emb_mid) else {
+                        return Err(EdgeError::InvalidConfig {
+                            detail: format!(
+                                "AI model '{}' semantic cache references unknown embedding_model_id '{}'",
+                                m.id, emb_mid
+                            ),
+                        });
+                    };
+                    let emb_model_cfg = &ai_cfg.ai_models[emb_m_idx];
+                    let emb_uid = emb_model_cfg.llm_upstream_id.as_str();
                     let Some(&global_idx) = upstream_by_id.get(emb_uid) else {
                         return Err(EdgeError::InvalidConfig {
                             detail: format!(
-                                "AI model '{}' semantic cache references unknown embedding_upstream_id '{}'",
-                                m.id, emb_uid
+                                "AI model '{}' embedding model '{}' references unknown llm_upstream_id '{}'",
+                                m.id, emb_mid, emb_uid
                             ),
                         });
                     };
@@ -416,14 +427,6 @@ impl AiGatewayRuntime {
                         AiCacheStore::new(etp_inst)
                             .map_err(|detail| EdgeError::InvalidConfig { detail })?,
                     );
-                    let Some(emb_model) = c.embedding_model.as_deref().map(str::trim) else {
-                        return Err(EdgeError::InvalidConfig {
-                            detail: format!(
-                                "AI model '{}' semantic cache missing embedding_model",
-                                m.id
-                            ),
-                        });
-                    };
                     let Some(sim) = c.similarity_threshold else {
                         return Err(EdgeError::InvalidConfig {
                             detail: format!(
@@ -442,13 +445,21 @@ impl AiGatewayRuntime {
                     };
                     (
                         Some(emb_up),
-                        emb_model.to_string().into_boxed_str(),
+                        emb_uid.to_string().into_boxed_str(),
+                        emb_model_cfg.model_name.clone().into_boxed_str(),
                         Some(cache_store),
                         sim,
                         max_cands,
                     )
                 } else {
-                    (None, String::new().into_boxed_str(), None, 0.0, 0)
+                    (
+                        None,
+                        String::new().into_boxed_str(),
+                        String::new().into_boxed_str(),
+                        None,
+                        0.0,
+                        0,
+                    )
                 };
 
                 let write_queue = store.as_ref().map(|s| {
@@ -469,13 +480,7 @@ impl AiGatewayRuntime {
                     similarity_threshold_bits: similarity_threshold.to_bits(),
                     max_semantic_candidates,
                     charge_quota_on_hit: c.charge_quota_on_hit,
-                    embedding_upstream_id: c
-                        .embedding_upstream_id
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .to_string()
-                        .into_boxed_str(),
+                    embedding_upstream_id,
                     embedding_model: embedding_model.clone(),
                 };
                 let prompt_cache = prev_cache_eligible

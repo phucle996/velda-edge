@@ -219,8 +219,7 @@ export interface AiCacheConfig {
   exact_max_bytes?: number;
   ttl_secs?: number;
   semantic_enabled: boolean;
-  embedding_upstream_id?: string;
-  embedding_model?: string;
+  embedding_model_id?: string;
   vector_etp_id?: string;
   similarity_threshold?: number;
   max_semantic_candidates?: number;

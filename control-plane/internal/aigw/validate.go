@@ -166,12 +166,14 @@ func ValidateAiModel(id string, req *AiModelUpsert) error {
 		if req.Cache.TTLSecs == 0 || req.Cache.TTLSecs > 86400 {
 			return errx.Validation("invalid_cache_ttl", "cache.ttl_secs is required and must be between 1 and 86400")
 		}
-		req.Cache.EmbeddingUpstreamID = strings.TrimSpace(req.Cache.EmbeddingUpstreamID)
-		req.Cache.EmbeddingModel = strings.TrimSpace(req.Cache.EmbeddingModel)
+		req.Cache.EmbeddingModelID = strings.TrimSpace(req.Cache.EmbeddingModelID)
 		req.Cache.VectorETPID = strings.TrimSpace(req.Cache.VectorETPID)
 		if req.Cache.SemanticEnabled {
-			if req.Cache.EmbeddingUpstreamID == "" || req.Cache.EmbeddingModel == "" {
-				return errx.Validation("missing_embedding_config", "semantic cache requires non-empty embedding_upstream_id and embedding_model")
+			if req.Cache.EmbeddingModelID == "" {
+				return errx.Validation("missing_embedding_model", "semantic cache requires non-empty embedding_model_id")
+			}
+			if req.Cache.EmbeddingModelID == id {
+				return errx.Validation("invalid_embedding_model", "semantic cache embedding_model_id cannot reference the model itself")
 			}
 			if req.Cache.VectorETPID == "" {
 				return errx.Validation("missing_vector_etp", "semantic cache requires non-empty vector_etp_id")
@@ -183,8 +185,7 @@ func ValidateAiModel(id string, req *AiModelUpsert) error {
 				return errx.Validation("invalid_cache_candidates", "semantic cache requires explicit max_semantic_candidates between 8 and 1024")
 			}
 		} else {
-			req.Cache.EmbeddingUpstreamID = ""
-			req.Cache.EmbeddingModel = ""
+			req.Cache.EmbeddingModelID = ""
 			req.Cache.VectorETPID = ""
 			req.Cache.SimilarityThreshold = nil
 			req.Cache.MaxSemanticCandidates = nil

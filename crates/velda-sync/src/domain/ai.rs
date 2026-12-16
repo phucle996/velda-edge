@@ -8,7 +8,7 @@ use crate::SyncError;
 use crate::domain::etp::EtpSyncConfig;
 use crate::domain::listener::ListenerConfig;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 7;
+pub const CURRENT_COMPILER_VERSION: u32 = 8;
 const TAG_AI: [u8; 8] = *b"AIGATEWY";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,8 +57,7 @@ pub struct AiCacheConfig {
     pub exact_max_bytes: usize,
     pub ttl_secs: u64,
     pub semantic_enabled: bool,
-    pub embedding_upstream_id: Option<String>,
-    pub embedding_model: Option<String>,
+    pub embedding_model_id: Option<String>,
     pub vector_etp_id: Option<String>,
     pub similarity_threshold: Option<f32>,
     pub max_semantic_candidates: Option<usize>,
@@ -383,28 +382,23 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
                 });
             }
             if c.semantic_enabled {
-                let emb_uid = c
-                    .embedding_upstream_id
-                    .as_deref()
-                    .map(str::trim)
-                    .unwrap_or("");
-                let emb_model = c.embedding_model.as_deref().map(str::trim).unwrap_or("");
+                let emb_mid = c.embedding_model_id.as_deref().map(str::trim).unwrap_or("");
                 let vetp_id = c.vector_etp_id.as_deref().map(str::trim).unwrap_or("");
-                if emb_uid.is_empty() || emb_model.is_empty() || vetp_id.is_empty() {
+                if emb_mid.is_empty() || vetp_id.is_empty() {
                     return Err(SyncError::Validation {
                         domain: "ai".into(),
                         reason: format!(
-                            "AI model '{}' semantic cache requires non-empty 'embedding_upstream_id', 'embedding_model', and 'vector_etp_id'",
+                            "AI model '{}' semantic cache requires non-empty 'embedding_model_id' and 'vector_etp_id'",
                             m.id
                         ),
                     });
                 }
-                if !seen_upstreams.contains(emb_uid) {
+                if emb_mid == m.id {
                     return Err(SyncError::Validation {
                         domain: "ai".into(),
                         reason: format!(
-                            "AI model '{}' semantic cache references unknown embedding_upstream_id '{}'",
-                            m.id, emb_uid
+                            "AI model '{}' semantic cache cannot reference itself as embedding_model_id",
+                            m.id
                         ),
                     });
                 }
@@ -454,9 +448,26 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
                         ),
                     });
                 }
-                c.embedding_upstream_id = Some(emb_uid.to_string());
-                c.embedding_model = Some(emb_model.to_string());
+                c.embedding_model_id = Some(emb_mid.to_string());
                 c.vector_etp_id = Some(vetp_id.to_string());
+            }
+        }
+    }
+
+    for m in &cfg.ai_models {
+        if let Some(ref c) = m.cache
+            && c.enabled
+            && c.semantic_enabled
+        {
+            let emb_mid = c.embedding_model_id.as_deref().unwrap_or("");
+            if !seen_models.contains(emb_mid) {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' semantic cache references unknown embedding_model_id '{}'",
+                        m.id, emb_mid
+                    ),
+                });
             }
         }
     }
@@ -589,13 +600,22 @@ pub fn validate_ai_listeners(
             && cache.enabled
             && cache.semantic_enabled
         {
-            let emb_uid = cache.embedding_upstream_id.as_deref().unwrap_or("");
-            if !upstreams.contains_key(emb_uid) {
+            let emb_mid = cache.embedding_model_id.as_deref().unwrap_or("");
+            let Some(emb_model_cfg) = models.get(emb_mid) else {
                 return Err(SyncError::Validation {
                     domain: "ai".into(),
                     reason: format!(
-                        "AI model '{}' semantic cache references unknown embedding_upstream_id '{}'",
-                        m.id, emb_uid
+                        "AI model '{}' semantic cache references unknown embedding_model_id '{}'",
+                        m.id, emb_mid
+                    ),
+                });
+            };
+            if !upstreams.contains_key(emb_model_cfg.llm_upstream_id.as_str()) {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' embedding model '{}' references unknown llm_upstream_id '{}'",
+                        m.id, emb_mid, emb_model_cfg.llm_upstream_id
                     ),
                 });
             }

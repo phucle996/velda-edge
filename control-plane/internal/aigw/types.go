@@ -66,8 +66,7 @@ type AiCacheConfig struct {
 	ExactMaxBytes         uint64   `json:"exact_max_bytes"`
 	TTLSecs               uint64   `json:"ttl_secs"`
 	SemanticEnabled       bool     `json:"semantic_enabled"`
-	EmbeddingUpstreamID   string   `json:"embedding_upstream_id,omitempty"`
-	EmbeddingModel        string   `json:"embedding_model,omitempty"`
+	EmbeddingModelID      string   `json:"embedding_model_id,omitempty"`
 	VectorETPID           string   `json:"vector_etp_id,omitempty"`
 	SimilarityThreshold   *float64 `json:"similarity_threshold,omitempty"`
 	MaxSemanticCandidates *uint32  `json:"max_semantic_candidates,omitempty"`
