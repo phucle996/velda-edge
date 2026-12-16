@@ -11,7 +11,7 @@ use crate::socket::XdpSocket;
 pub struct XdpListener {
     config: XdpConfig,
     profile: InterfaceProfile,
-    arena: XdpSlabArena,
+    arena: Option<XdpSlabArena>,
     attachment: Option<Arc<XdpProgramAttachment>>,
     xsk: Option<XdpSocket>,
 }
@@ -19,16 +19,21 @@ pub struct XdpListener {
 impl XdpListener {
     pub fn bind(config: XdpConfig) -> Result<Self> {
         let profile = validate_xdp_config(&config)?;
-        let arena = XdpSlabArena::new(&config)?;
-
-        tracing::info!(
-            interface = %config.interface,
-            queue_id = config.queue_id,
-            engine_kind = config.engine_kind.as_str(),
-            attach_mode = config.attach_mode.as_str(),
-            frame_count = config.frame_count,
-            "Bound XDP listener to hardware queue shard"
-        );
+        let arena = match config.engine_kind {
+            XdpEngineKind::AfXdp => {
+                let arena = XdpSlabArena::new(&config)?;
+                tracing::info!(
+                    interface = %config.interface,
+                    queue_id = config.queue_id,
+                    engine_kind = config.engine_kind.as_str(),
+                    attach_mode = config.attach_mode.as_str(),
+                    frame_count = config.frame_count,
+                    "Bound XDP listener to hardware queue shard"
+                );
+                Some(arena)
+            }
+            XdpEngineKind::PassFilter => None,
+        };
 
         Ok(Self {
             config,
@@ -40,39 +45,54 @@ impl XdpListener {
     }
 
     pub fn bind_kernel(config: XdpConfig) -> Result<Self> {
-        let mut listener = Self::bind(config)?;
-        match listener.config.engine_kind {
+        let profile = validate_xdp_config(&config)?;
+        match config.engine_kind {
             XdpEngineKind::PassFilter => {
                 let att = XdpProgramAttachment::attach_pass_filter(
-                    &listener.config.interface,
-                    listener.profile.ifindex,
-                    listener.config.attach_mode,
-                    &listener.config.drop_ipv4,
+                    &config.interface,
+                    profile.ifindex,
+                    config.attach_mode,
+                    &config.drop_ipv4,
                 )?;
-                listener.attachment = Some(att);
+                Ok(Self {
+                    config,
+                    profile,
+                    arena: None,
+                    attachment: Some(att),
+                    xsk: None,
+                })
             }
             XdpEngineKind::AfXdp => {
+                let arena = XdpSlabArena::new(&config)?;
+                tracing::info!(
+                    interface = %config.interface,
+                    queue_id = config.queue_id,
+                    engine_kind = config.engine_kind.as_str(),
+                    attach_mode = config.attach_mode.as_str(),
+                    frame_count = config.frame_count,
+                    "Bound XDP listener to hardware queue shard"
+                );
                 let att = XdpProgramAttachment::attach_af_xdp_redirect(
-                    &listener.config.interface,
-                    listener.profile.ifindex,
-                    listener.config.attach_mode,
-                    listener.profile.rx_queues.max(64),
-                    listener.config.target_proto,
-                    listener.config.target_port_be,
+                    &config.interface,
+                    profile.ifindex,
+                    config.attach_mode,
+                    profile.rx_queues.max(64),
+                    config.target_proto,
+                    config.target_port_be,
                 )?;
-                let xsk = XdpSocket::open(
-                    listener.profile.ifindex,
-                    &listener.config,
-                    listener.arena.clone(),
-                )?;
+                let xsk = XdpSocket::open(profile.ifindex, &config, arena.clone())?;
                 if let Some(xsk_map) = att.xsk_map() {
                     xsk_map.set_socket(xsk.queue_id(), xsk.raw_fd())?;
                 }
-                listener.attachment = Some(att);
-                listener.xsk = Some(xsk);
+                Ok(Self {
+                    config,
+                    profile,
+                    arena: Some(arena),
+                    attachment: Some(att),
+                    xsk: Some(xsk),
+                })
             }
         }
-        Ok(listener)
     }
 
     #[inline]
@@ -86,8 +106,8 @@ impl XdpListener {
     }
 
     #[inline]
-    pub fn arena(&self) -> &XdpSlabArena {
-        &self.arena
+    pub fn arena(&self) -> Option<&XdpSlabArena> {
+        self.arena.as_ref()
     }
 
     #[inline]

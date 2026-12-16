@@ -196,7 +196,7 @@ pub(crate) async fn handle_http3_udp(
             );
 
             if req_event.is_early_data && !req.method.is_safe() {
-                tracing::warn!(
+                tracing::debug!(
                     listener = %lid,
                     method = %req.method,
                     path = %req.uri.path(),
@@ -265,7 +265,7 @@ pub(crate) async fn handle_http3_udp(
                 }
             };
             if let Err(e) = velda_http3::server::path::normalize_path(&mut req.uri) {
-                tracing::warn!(
+                tracing::debug!(
                     listener = %lid,
                     error = %e,
                     path = %req.uri.path(),

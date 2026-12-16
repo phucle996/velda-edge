@@ -866,7 +866,7 @@ pub(crate) async fn run_http1_loop<IO>(
         };
 
         if framing == Http1BodyFraming::Chunked && !streaming.client {
-            tracing::warn!(
+            tracing::debug!(
                 listener = %meta.listener_id,
                 "Rejecting chunked request: streaming upload is disabled on this listener"
             );
@@ -907,7 +907,7 @@ pub(crate) async fn run_http1_loop<IO>(
         };
 
         if let Err(e) = velda_http1::server::path::normalize_path(&mut req_head.uri) {
-            tracing::warn!(
+            tracing::debug!(
                 listener = %meta.listener_id,
                 error = %e,
                 path = %req_head.uri.path(),

@@ -20,6 +20,7 @@ use crate::sock::{TcpBinding, TcpIngress, UdpBinding, UdpIngress};
 pub struct XdpIngress {
     id: Arc<str>,
     listener_id: u32,
+    shard_id: usize,
     xdp_listener: XdpListener,
     tcp_companion: Option<Arc<TcpIngress>>,
     udp_companion: Option<Arc<UdpIngress>>,
@@ -49,6 +50,7 @@ impl XdpIngress {
         Ok(Self {
             id,
             listener_id,
+            shard_id,
             xdp_listener,
             tcp_companion,
             udp_companion: None,
@@ -80,6 +82,7 @@ impl XdpIngress {
         Ok(Self {
             id,
             listener_id,
+            shard_id,
             xdp_listener,
             tcp_companion: None,
             udp_companion,
@@ -128,16 +131,19 @@ impl XdpIngress {
         });
         let xdp_listener = self.xdp_listener;
         let id = self.id;
+        let shard_id = self.shard_id;
         tasks.spawn(async move {
             let _ = shutdown.changed().await;
-            let stats = xdp_listener.stats();
-            tracing::info!(
-                listener_id = %id,
-                engine = xdp_listener.config().engine_kind.as_str(),
-                passed_pkts = stats.passed_pkts,
-                action_pkts = stats.action_pkts,
-                "Detaching XDP TCP listener"
-            );
+            if shard_id == 0 {
+                let stats = xdp_listener.stats();
+                tracing::info!(
+                    listener_id = %id,
+                    engine = xdp_listener.config().engine_kind.as_str(),
+                    passed_pkts = stats.passed_pkts,
+                    action_pkts = stats.action_pkts,
+                    "Detaching XDP TCP listener"
+                );
+            }
             drop(xdp_listener);
         });
         local_addr
@@ -174,16 +180,19 @@ impl XdpIngress {
         }
         let xdp_listener = self.xdp_listener;
         let id = self.id;
+        let shard_id = self.shard_id;
         tasks.spawn(async move {
             let _ = shutdown.changed().await;
-            let stats = xdp_listener.stats();
-            tracing::info!(
-                listener_id = %id,
-                engine = xdp_listener.config().engine_kind.as_str(),
-                passed_pkts = stats.passed_pkts,
-                action_pkts = stats.action_pkts,
-                "Detaching XDP UDP listener"
-            );
+            if shard_id == 0 {
+                let stats = xdp_listener.stats();
+                tracing::info!(
+                    listener_id = %id,
+                    engine = xdp_listener.config().engine_kind.as_str(),
+                    passed_pkts = stats.passed_pkts,
+                    action_pkts = stats.action_pkts,
+                    "Detaching XDP UDP listener"
+                );
+            }
             drop(xdp_listener);
         });
         local_addr

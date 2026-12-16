@@ -210,7 +210,7 @@ pub(crate) async fn run_http2_loop<IO>(
                     };
 
                     if let Err(e) = velda_http2::server::path::normalize_path(&mut req_head.uri) {
-                        tracing::warn!(
+                        tracing::debug!(
                             listener = %meta.listener_id,
                             error = %e,
                             path = %req_head.uri.path(),

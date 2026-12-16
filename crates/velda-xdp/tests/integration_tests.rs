@@ -15,8 +15,9 @@ fn listener_bind_skb_loopback() {
 
     let listener = XdpListener::bind(config).unwrap();
     assert_eq!(listener.profile().name, "lo");
-    assert_eq!(listener.arena().frame_count(), 128);
-    assert_eq!(listener.arena().available_count(), 128);
+    let arena = listener.arena().unwrap();
+    assert_eq!(arena.frame_count(), 128);
+    assert_eq!(arena.available_count(), 128);
 }
 
 #[test]
