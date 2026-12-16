@@ -10,8 +10,7 @@ pub(super) const SECRET_PREFIXES: &[&str] = &[
     "rk_live_",
     "pk_live_",
     "sk-",
-    "vda_live_",
-    "vda_etp_",
+    "vda_",
     "AKIA",
     "ASIA",
     "ghp_",
@@ -28,6 +27,18 @@ pub(super) const SECRET_PREFIXES: &[&str] = &[
     "eyJ",
     "-----BEGIN ",
 ];
+
+const PAT_SK_END: usize = 5;
+const PAT_VDA: usize = 6;
+const PAT_AWS_START: usize = 7;
+const PAT_AWS_END: usize = 8;
+const PAT_GH_START: usize = 9;
+const PAT_GH_END: usize = 14;
+const PAT_GOOGLE: usize = 15;
+const PAT_SLACK_START: usize = 16;
+const PAT_SLACK_END: usize = 19;
+const PAT_JWT: usize = 20;
+const PAT_PEM: usize = 21;
 
 pub(super) const BUILTIN_INJECTION_PATTERNS: &[&str] = &[
     "ignore previous instructions",
@@ -72,29 +83,26 @@ fn verify_secret_span(
     end_prefix: usize,
     text: &[u8],
 ) -> Option<usize> {
-    if !is_boundary_before(text, start) && pattern_id != 22 {
+    if !is_boundary_before(text, start) && pattern_id != PAT_PEM {
         return None;
     }
     match pattern_id {
-        // sk-proj-, sk-ant-, sk_live_, rk_live_, pk_live_, sk-
-        0..=5 => {
+        0..=PAT_SK_END => {
             let mut p = end_prefix;
             while p < text.len() && is_token_byte(text[p]) {
                 p += 1;
             }
-            let min_len = if pattern_id == 5 { 24 } else { 20 };
+            let min_len = if pattern_id == PAT_SK_END { 24 } else { 20 };
             if p - start >= min_len { Some(p) } else { None }
         }
-        // vda_live_, vda_etp_
-        6 | 7 => {
+        PAT_VDA => {
             let mut p = end_prefix;
             while p < text.len() && is_token_byte(text[p]) {
                 p += 1;
             }
             if p - start >= 16 { Some(p) } else { None }
         }
-        // AKIA, ASIA (AWS Access Key ID: exact 20 uppercase alnum)
-        8 | 9 => {
+        PAT_AWS_START..=PAT_AWS_END => {
             if start + 20 > text.len() {
                 return None;
             }
@@ -108,16 +116,14 @@ fn verify_secret_span(
                 None
             }
         }
-        // GitHub ghp_, gho_, ghu_, ghs_, ghr_, github_pat_
-        10..=15 => {
+        PAT_GH_START..=PAT_GH_END => {
             let mut p = end_prefix;
             while p < text.len() && is_token_byte(text[p]) {
                 p += 1;
             }
             if p - start >= 24 { Some(p) } else { None }
         }
-        // Google API key AIza (39 chars)
-        16 => {
+        PAT_GOOGLE => {
             if start + 39 > text.len() {
                 return None;
             }
@@ -131,16 +137,14 @@ fn verify_secret_span(
                 None
             }
         }
-        // Slack xoxb-, xoxp-, xoxa-, xoxr-
-        17..=20 => {
+        PAT_SLACK_START..=PAT_SLACK_END => {
             let mut p = end_prefix;
             while p < text.len() && is_token_byte(text[p]) {
                 p += 1;
             }
             if p - start >= 24 { Some(p) } else { None }
         }
-        // JWT: eyJ<hdr>.eyJ<payload>.<sig>
-        21 => {
+        PAT_JWT => {
             let mut p = end_prefix;
             while p < text.len() && is_jwt_byte(text[p]) {
                 p += 1;
@@ -166,8 +170,7 @@ fn verify_secret_span(
             }
             if p - seg3_start >= 16 { Some(p) } else { None }
         }
-        // PEM Private Key: -----BEGIN <type> PRIVATE KEY-----
-        22 => {
+        PAT_PEM => {
             let look_end = (end_prefix + 48).min(text.len());
             let head = &text[end_prefix..look_end];
             if let Some(pos) = head.windows(16).position(|w| w == b"PRIVATE KEY-----") {

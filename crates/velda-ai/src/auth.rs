@@ -303,8 +303,8 @@ mod tests {
 
     #[test]
     fn auth_allowlist_fail_closed() {
-        let raw_a = b"vda_live_alpha";
-        let raw_b = b"vda_live_full";
+        let raw_a = b"vda_alpha000000000000";
+        let raw_b = b"vda_full0000000000000";
         let table = AiKeyTable::build(&[
             AiKeySpec {
                 id: "k-empty".into(),
@@ -330,7 +330,10 @@ mod tests {
             },
         ]);
 
-        assert_eq!(extract_bearer(b"Bearer vda_live_alpha"), Some(&raw_a[..]));
+        assert_eq!(
+            extract_bearer(b"Bearer vda_alpha000000000000"),
+            Some(&raw_a[..])
+        );
         let idx_a = table.authenticate(raw_a, 1000).unwrap();
         assert!(!table.is_model_allowed(idx_a, b"gpt-4o"));
         assert!(table.entry(idx_a).unwrap().tokens_5h_limit.is_unlimited());

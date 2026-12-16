@@ -327,7 +327,7 @@ func NewAPIKey() (string, error) {
 	if _, err := rand.Read(buf[:]); err != nil {
 		return "", err
 	}
-	return "vld_ak_" + hex.EncodeToString(buf[:]), nil
+	return "vda_ak_" + hex.EncodeToString(buf[:]), nil
 }
 
 func NewAPISecret() (plain string, secretHash string, err error) {
@@ -335,7 +335,7 @@ func NewAPISecret() (plain string, secretHash string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	plain = "vld_sk_" + raw
+	plain = "vda_sk_" + raw
 	return plain, HashToken(plain), nil
 }
 
