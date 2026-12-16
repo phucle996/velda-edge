@@ -900,7 +900,7 @@ export const RUNBOOK_SECTIONS: RunbookSection[] = [
     relationships: [
       { targetTab: 'changes', label: 'Change Requests', direction: 'depends', summary: 'Merged PRs produce new immutable Release revisions.' },
       { targetTab: 'arch', label: 'Data Plane LKG', direction: 'feeds', summary: 'Compiled *.bin artifacts power the zero-IO Hourglass hot path in velda-edge.' },
-      { targetTab: 'access', label: 'Sync API Tokens', direction: 'depends', summary: 'velda-sync authenticates using a dedicated sync-agent token (vda_ak_ / vda_sk_) with releases:sync.' },
+      { targetTab: 'access', label: 'Sync API Tokens', direction: 'depends', summary: 'velda-sync authenticates using a dedicated sync-agent token (vda_...) with releases:sync.' },
       { targetTab: 'audit', label: 'Audit Logs', direction: 'feeds', summary: 'Every release publication and rollback is immutably logged with actor and revision hash.' },
     ],
   },
@@ -1001,11 +1001,11 @@ export const RUNBOOK_SECTIONS: RunbookSection[] = [
     diagram: accessImg,
     diagramTitle: 'Identity Providers, Hierarchical RBAC Engine & Control Plane Scope Isolation',
     diagramCaption:
-      'Local users (with mandatory/optional TOTP 2FA), Enterprise OIDC/SSO identities, and Control Plane API tokens (vda_ak_) pass through the Hierarchical RBAC engine — strictly isolated from Data Plane AI Keys (vda_).',
+      'Local users (with mandatory/optional TOTP 2FA), Enterprise OIDC/SSO identities, and Control Plane API tokens (vda_...) pass through the Hierarchical RBAC engine — strictly isolated from Data Plane AI Keys (vda_...).',
     pillars: [
       {
         title: 'Three Control Plane Auth Channels',
-        body: 'Supports Local Users with HttpOnly Secure session cookies + TOTP 2FA (with recovery codes), Enterprise OIDC/SSO (Okta, Google, Entra ID, Keycloak) with group-to-role mapping, and scoped API Tokens (vda_ak_ / vda_sk_).',
+        body: 'Supports Local Users with HttpOnly Secure session cookies + TOTP 2FA (with recovery codes), Enterprise OIDC/SSO (Okta, Google, Entra ID, Keycloak) with group-to-role mapping, and scoped API Tokens (vda_...).',
       },
       {
         title: 'Hierarchical RBAC & Peer Isolation',
@@ -1013,7 +1013,7 @@ export const RUNBOOK_SECTIONS: RunbookSection[] = [
       },
       {
         title: 'Hard Boundary vs Data Plane AI Keys',
-        body: 'Control Plane API Tokens (vda_ak_) authenticate CI/CD pipelines and velda-sync against Control Plane APIs. Data Plane AI Keys (vda_) authenticate LLM inference clients on velda-edge and carry zero Control Plane authority.',
+        body: 'Control Plane API Tokens (vda_...) authenticate CI/CD pipelines and velda-sync against Control Plane APIs. Data Plane AI Keys (vda_...) authenticate LLM inference clients on velda-edge and carry zero Control Plane authority.',
       },
     ],
     invariants: [

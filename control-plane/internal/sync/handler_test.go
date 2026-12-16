@@ -80,8 +80,8 @@ func TestSyncSnapshotHandlerContract(t *testing.T) {
 	if err := authSvc.Bootstrap(context.Background(), "admin", "admin-pass-123"); err != nil {
 		t.Fatalf("auth bootstrap: %v", err)
 	}
-	const testAPIKey = "vda_ak_test_sync_0001"
-	const testAPISecret = "vda_sk_secret_sync_token"
+	const testAPIKey = "vda_test_sync_0001"
+	const testAPISecret = "vda_secret_sync_token"
 	sum := sha256.Sum256([]byte(testAPISecret))
 	if _, err := authRepo.CreateAPIToken(context.Background(), "tok-sync-1", "edge-sync", testAPIKey, hex.EncodeToString(sum[:]), 1, []string{"releases:sync"}, "admin", nil); err != nil {
 		t.Fatalf("create sync api token: %v", err)

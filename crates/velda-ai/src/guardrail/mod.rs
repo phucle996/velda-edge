@@ -380,7 +380,7 @@ mod tests {
         });
 
         let mut out = Vec::new();
-        let req = br#"{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"key sk-proj-1234567890abcdefghij ai vda_0123456789abcdef0123456789abcdef0123456789abcdef cp vda_sk_0123456789abcdef0123456789abcdef email alice@corp.io card 4111-1111-1111-1111 codename project-orion"}]}"#;
+        let req = br#"{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"key sk-proj-1234567890abcdefghij token vda_0123456789abcdef0123456789abcdef0123456789abcdef email alice@corp.io card 4111-1111-1111-1111 codename project-orion"}]}"#;
         assert_eq!(
             redact_engine.evaluate_json_input(req, &mut out),
             GuardrailInputOutcome::Redacted
@@ -388,7 +388,7 @@ mod tests {
         let redacted = std::str::from_utf8(&out).unwrap();
         assert_eq!(
             redacted,
-            r#"{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"key [REDACTED] ai [REDACTED] cp [REDACTED] email [REDACTED] card [REDACTED] codename [REDACTED]"}]}"#
+            r#"{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"key [REDACTED] token [REDACTED] email [REDACTED] card [REDACTED] codename [REDACTED]"}]}"#
         );
         let rescan = scan_openai_request(&out).unwrap();
         assert_eq!(rescan.model, b"gpt-4o");

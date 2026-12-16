@@ -1174,7 +1174,7 @@ curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SEC
                 </Table>
               </Panel>
               <Panel title="Control Plane API Tokens vs Data Plane AI Keys" subtitle="Two strictly separate credential planes">
-                <Table headers={['Property', 'CP API Token (vda_ak_ / vda_sk_)', 'Data Plane AI Key (vda_...)']}>
+                <Table headers={['Property', 'CP API Token (vda_...)', 'Data Plane AI Key (vda_...)']}>
                   <tr>
                     <td className="py-2 px-3 font-medium text-xs">Where Managed</td>
                     <td className="py-2 px-3 mono text-xs">/access (Governance)</td>
