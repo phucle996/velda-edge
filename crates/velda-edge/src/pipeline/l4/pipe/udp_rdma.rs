@@ -5,8 +5,8 @@ use crate::runtime::pipeline::L4UdpConfig;
 use crate::upstream::rdma::RdmaUpstream;
 use std::sync::Arc;
 use std::time::Duration;
+use velda_ingress::IngressUdpSocket;
 use velda_router::UdpRoute;
-use velda_sock::UdpSocket;
 
 const RDMA_RECV_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 const WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
@@ -15,7 +15,7 @@ const MAX_OPPORTUNISTIC_DRAIN: usize = 31;
 const DEFAULT_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) async fn serve(
-    downstream_socket: Arc<UdpSocket>,
+    downstream_socket: Arc<IngressUdpSocket>,
     upstream: &Arc<RdmaUpstream>,
     key: UdpSessionKey,
     initial_bytes: bytes::Bytes,

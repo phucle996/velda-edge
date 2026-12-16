@@ -26,7 +26,6 @@ struct OutboundSocketTuning {
     delack_max_us: Option<u32>,
     tcp_buf_bytes: Option<usize>,
     udp_gro: bool,
-    udp_gso: bool,
     udp_rxq_ovfl: bool,
     udp_buf_bytes: usize,
 }
@@ -73,7 +72,6 @@ impl OutboundSocketTuning {
             delack_max_us: k.supports_tcp_microsecond_rto().then_some(2_000),
             tcp_buf_bytes,
             udp_gro: k.supports_udp_gro(),
-            udp_gso: k.supports_udp_segment(),
             udp_rxq_ovfl: k.supports_so_rxq_ovfl(),
             udp_buf_bytes,
         }
@@ -291,11 +289,6 @@ fn apply_udp_tuning(fd: libc::c_int, t: &OutboundSocketTuning) {
     if t.udp_gro {
         const UDP_GRO: libc::c_int = 104;
         let _ = setsockopt(fd, libc::IPPROTO_UDP, UDP_GRO, &one);
-    }
-    if t.udp_gso {
-        const UDP_SEGMENT: libc::c_int = 103;
-        let seg: libc::c_int = 1200;
-        let _ = setsockopt(fd, libc::IPPROTO_UDP, UDP_SEGMENT, &seg);
     }
     if let Some(us) = t.busy_poll_us {
         let val = us as libc::c_int;

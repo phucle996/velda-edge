@@ -121,6 +121,11 @@ pub fn build_af_xdp_redirect_prog(
     a.push(bpf_insn::and64_imm(4, 0x0f));
     let j_ip_opts = a.push(bpf_insn::jmp_imm(BPF_JNE, 4, 5, 0));
 
+    let frag_mask_be = u16::to_be(0x3FFF) as i32;
+    a.push(bpf_insn::ldx_mem(BPF_H, 4, 2, 20));
+    a.push(bpf_insn::and64_imm(4, frag_mask_be));
+    let j_ip_frag = a.push(bpf_insn::jmp_imm(BPF_JNE, 4, 0, 0));
+
     a.push(bpf_insn::ldx_mem(BPF_B, 7, 2, 23));
     a.push(bpf_insn::ldx_mem(BPF_H, 8, 2, 36));
 
@@ -164,6 +169,7 @@ pub fn build_af_xdp_redirect_prog(
         j_short,
         j_non_ipv4,
         j_ip_opts,
+        j_ip_frag,
         j_no_proto,
         j_disabled,
         j_proto_mismatch,

@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use rustc_hash::FxHashMap;
-use velda_sock::{Datagram, UdpSocket};
+use velda_ingress::IngressUdpSocket;
+use velda_sock::Datagram;
 
 use crate::runtime::Runtime;
 use crate::runtime::pipeline::L4UdpConfig;
@@ -291,7 +292,7 @@ pub fn get_udp_session_table() -> &'static UdpSessionTable {
 
 pub(crate) async fn handle_l4_udp(
     listener_id: Arc<str>,
-    socket: Arc<UdpSocket>,
+    socket: Arc<IngressUdpSocket>,
     datagram: Datagram,
     config: L4UdpConfig,
     rt: &Runtime,

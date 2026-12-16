@@ -8,6 +8,8 @@ pub const ETHER_TYPE_IPV6: u16 = 0x86DD;
 
 pub const IP_PROTO_TCP: u8 = 6;
 pub const IP_PROTO_UDP: u8 = 17;
+pub const ETH_IPV4_UDP_HEADER_LEN: usize = 42;
+pub const ETH_IPV4_UDP_MAX_PAYLOAD: usize = 1472;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EthernetFrame {
@@ -379,6 +381,78 @@ pub fn compute_internet_checksum(data: &[u8]) -> u16 {
     }
 }
 
+#[inline]
+pub fn compute_udp_ipv4_checksum(src_ip: [u8; 4], dst_ip: [u8; 4], udp_segment: &[u8]) -> u16 {
+    let udp_len = udp_segment.len() as u16;
+    let mut sum: u64 = 0;
+    sum += u16::from_be_bytes([src_ip[0], src_ip[1]]) as u64;
+    sum += u16::from_be_bytes([src_ip[2], src_ip[3]]) as u64;
+    sum += u16::from_be_bytes([dst_ip[0], dst_ip[1]]) as u64;
+    sum += u16::from_be_bytes([dst_ip[2], dst_ip[3]]) as u64;
+    sum += IP_PROTO_UDP as u64;
+    sum += udp_len as u64;
+    let data_sum = !compute_internet_checksum(udp_segment) as u64;
+    sum += data_sum;
+    let csum = finalize_checksum(sum);
+    if csum == 0 { 0xFFFF } else { csum }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UdpIpv4FrameHeader {
+    pub src_mac: [u8; 6],
+    pub dst_mac: [u8; 6],
+    pub src_ip: [u8; 4],
+    pub dst_ip: [u8; 4],
+    pub src_port_be: u16,
+    pub dst_port_be: u16,
+    pub ip_id: u16,
+}
+
+#[inline]
+pub fn encode_eth_ipv4_udp_frame(
+    dst: &mut [u8],
+    hdr: &UdpIpv4FrameHeader,
+    payload: &[u8],
+) -> Option<usize> {
+    if payload.len() > ETH_IPV4_UDP_MAX_PAYLOAD {
+        return None;
+    }
+    let total_frame_len = ETH_IPV4_UDP_HEADER_LEN + payload.len();
+    if total_frame_len > dst.len() {
+        return None;
+    }
+
+    dst[0..6].copy_from_slice(&hdr.dst_mac);
+    dst[6..12].copy_from_slice(&hdr.src_mac);
+    dst[12..14].copy_from_slice(&ETHER_TYPE_IPV4.to_be_bytes());
+
+    let ip_total_len = (28 + payload.len()) as u16;
+    dst[14] = 0x45;
+    dst[15] = 0x00;
+    dst[16..18].copy_from_slice(&ip_total_len.to_be_bytes());
+    dst[18..20].copy_from_slice(&hdr.ip_id.to_be_bytes());
+    dst[20..22].copy_from_slice(&0x4000u16.to_be_bytes());
+    dst[22] = 64;
+    dst[23] = IP_PROTO_UDP;
+    dst[24..26].copy_from_slice(&[0, 0]);
+    dst[26..30].copy_from_slice(&hdr.src_ip);
+    dst[30..34].copy_from_slice(&hdr.dst_ip);
+    let ip_csum = compute_internet_checksum(&dst[14..34]);
+    dst[24..26].copy_from_slice(&ip_csum.to_be_bytes());
+
+    let udp_len = (8 + payload.len()) as u16;
+    dst[34..36].copy_from_slice(&hdr.src_port_be.to_ne_bytes());
+    dst[36..38].copy_from_slice(&hdr.dst_port_be.to_ne_bytes());
+    dst[38..40].copy_from_slice(&udp_len.to_be_bytes());
+    dst[40..42].copy_from_slice(&[0, 0]);
+    dst[42..total_frame_len].copy_from_slice(payload);
+
+    let udp_csum = compute_udp_ipv4_checksum(hdr.src_ip, hdr.dst_ip, &dst[34..total_frame_len]);
+    dst[40..42].copy_from_slice(&udp_csum.to_be_bytes());
+
+    Some(total_frame_len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,5 +512,48 @@ mod tests {
             assert_eq!(s64, checksum_neon_128(&data));
             assert_eq!(s64, compute_internet_checksum(&data));
         }
+    }
+
+    #[test]
+    fn encode_udp_frame() {
+        let mut buf = [0u8; 128];
+        let payload = b"velda-afxdp-tx-reply";
+        let hdr = UdpIpv4FrameHeader {
+            src_mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
+            dst_mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x02],
+            src_ip: [192, 168, 122, 10],
+            dst_ip: [192, 168, 122, 20],
+            src_port_be: 9090u16.to_be(),
+            dst_port_be: 54321u16.to_be(),
+            ip_id: 0x1234,
+        };
+        let len = encode_eth_ipv4_udp_frame(&mut buf, &hdr, payload).unwrap();
+        assert_eq!(len, ETH_IPV4_UDP_HEADER_LEN + payload.len());
+        assert_eq!(compute_internet_checksum(&buf[14..34]), 0);
+
+        let (eth, l3) = parse_ethernet_frame(&buf[..len]).unwrap();
+        assert_eq!(eth.dst_mac, [0x02, 0x00, 0x00, 0x00, 0x00, 0x02]);
+        assert_eq!(eth.src_mac, [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        let (ip, l4) = parse_ipv4_header(l3).unwrap();
+        assert_eq!(ip.src_ip, Ipv4Addr::new(192, 168, 122, 10));
+        assert_eq!(ip.dst_ip, Ipv4Addr::new(192, 168, 122, 20));
+        assert_eq!(ip.protocol, IP_PROTO_UDP);
+        let (udp, body) = crate::stack::udp::parse_udp_header(l4).unwrap();
+        assert_eq!(udp.src_port, 9090);
+        assert_eq!(udp.dst_port, 54321);
+        assert_eq!(body, payload);
+        let mut verify_sum: u64 = 0;
+        for pair in [
+            u16::from_be_bytes([192, 168]),
+            u16::from_be_bytes([122, 10]),
+            u16::from_be_bytes([192, 168]),
+            u16::from_be_bytes([122, 20]),
+            IP_PROTO_UDP as u16,
+            (8 + payload.len()) as u16,
+        ] {
+            verify_sum += pair as u64;
+        }
+        verify_sum += !compute_internet_checksum(&buf[34..len]) as u64;
+        assert_eq!(finalize_checksum(verify_sum), 0);
     }
 }

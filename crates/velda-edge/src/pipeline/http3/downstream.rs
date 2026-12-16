@@ -7,10 +7,11 @@ use velda_http1::strategy::Http1PipeStrategy;
 use velda_http2::strategy::Http2PipeStrategy;
 use velda_http3::server::connection::OutgoingDatagram;
 use velda_http3::strategy::Http3PipeStrategy;
+use velda_ingress::IngressUdpSocket;
 use velda_observability::sampling::TelemetrySampling;
 use velda_observability::{StreamCompletion, global_metrics};
 use velda_router::Http3RouteRequest;
-use velda_sock::{Datagram, UdpSocket};
+use velda_sock::Datagram;
 
 use super::engine::{Http3WorkerPool, get_or_init_h3_workers};
 use super::pipe;
@@ -26,7 +27,10 @@ static H3_TOTAL_DECODED: CacheAlignedAtomicU64 =
 pub(super) static H3_TOTAL_RESP_SENT: CacheAlignedAtomicU64 =
     CacheAlignedAtomicU64(std::sync::atomic::AtomicU64::new(0));
 
-pub(crate) async fn send_outgoing_packets(socket: &UdpSocket, packets: Vec<OutgoingDatagram>) {
+pub(crate) async fn send_outgoing_packets(
+    socket: &IngressUdpSocket,
+    packets: Vec<OutgoingDatagram>,
+) {
     if packets.is_empty() {
         return;
     }
@@ -82,7 +86,7 @@ pub(crate) async fn send_outgoing_packets(socket: &UdpSocket, packets: Vec<Outgo
     }
 }
 
-async fn flush_non_gso_batch(socket: &UdpSocket, batch: &[(&[u8], u128, u16)]) {
+async fn flush_non_gso_batch(socket: &IngressUdpSocket, batch: &[(&[u8], u128, u16)]) {
     let mut sent = socket.try_send_batch(batch);
     while sent < batch.len() {
         let (buf, target_ip, target_port_be) = batch[sent];
@@ -99,7 +103,7 @@ async fn flush_non_gso_batch(socket: &UdpSocket, batch: &[(&[u8], u128, u16)]) {
 
 pub(crate) async fn handle_http3_udp(
     listener_id: Arc<str>,
-    socket: Arc<UdpSocket>,
+    socket: Arc<IngressUdpSocket>,
     datagram: Datagram,
     _config: velda_http3::config::Http3Config,
     sampling: TelemetrySampling,

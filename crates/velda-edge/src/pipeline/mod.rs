@@ -14,7 +14,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use velda_sock::{Connection, Datagram, UdpSocket};
+use velda_ingress::IngressUdpSocket;
+use velda_sock::{Connection, Datagram};
 
 pub(crate) use outcome::{
     ConnMetricGuard, DownstreamMeta, PipeOutcome, reason_from_grpc, reason_from_http,
@@ -30,7 +31,7 @@ pub(crate) type DedicatedTcpRunner =
     Arc<dyn Fn(Connection) -> BoxFuture<'static, ()> + Send + Sync>;
 
 pub(crate) type DedicatedUdpRunner =
-    Arc<dyn Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> BoxFuture<'static, ()> + Send + Sync>;
+    Arc<dyn Fn(Arc<str>, Arc<IngressUdpSocket>, Datagram) -> BoxFuture<'static, ()> + Send + Sync>;
 
 pub(crate) fn build_tcp_pipeline_runner(
     listener_id: &str,
@@ -217,7 +218,7 @@ pub(crate) fn build_udp_pipeline_runner(
             let lid = Arc::clone(&lid);
             let workers = http3::get_or_init_h3_workers(&lid, &runtime);
             Arc::new(
-                move |_id: Arc<str>, socket: Arc<UdpSocket>, datagram: Datagram| {
+                move |_id: Arc<str>, socket: Arc<IngressUdpSocket>, datagram: Datagram| {
                     let rt = runtime.clone();
                     let lid = Arc::clone(&lid);
                     let workers = workers.clone();
@@ -241,7 +242,7 @@ pub(crate) fn build_udp_pipeline_runner(
         }) => {
             let lid = Arc::clone(&lid);
             Arc::new(
-                move |_id: Arc<str>, socket: Arc<UdpSocket>, datagram: Datagram| {
+                move |_id: Arc<str>, socket: Arc<IngressUdpSocket>, datagram: Datagram| {
                     let rt = runtime.clone();
                     let lid = Arc::clone(&lid);
                     Box::pin(async move {
@@ -253,7 +254,7 @@ pub(crate) fn build_udp_pipeline_runner(
         Some(UdpPipeline::Udp { config }) => {
             let lid = Arc::clone(&lid);
             Arc::new(
-                move |_id: Arc<str>, socket: Arc<UdpSocket>, datagram: Datagram| {
+                move |_id: Arc<str>, socket: Arc<IngressUdpSocket>, datagram: Datagram| {
                     let rt = runtime.clone();
                     let lid = Arc::clone(&lid);
                     Box::pin(async move {
@@ -266,7 +267,7 @@ pub(crate) fn build_udp_pipeline_runner(
         None => {
             let lid = Arc::clone(&lid);
             Arc::new(
-                move |_id: Arc<str>, _socket: Arc<UdpSocket>, datagram: Datagram| {
+                move |_id: Arc<str>, _socket: Arc<IngressUdpSocket>, datagram: Datagram| {
                     let peer = velda_sock::format_raw_addr(datagram.peer_ip, datagram.peer_port_be);
                     tracing::warn!(
                         listener = %lid,

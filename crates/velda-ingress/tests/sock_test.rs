@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use velda_core::lut::ip::v4_to_u128;
-use velda_ingress::{TcpBinding, TcpIngress, UdpBinding, UdpIngress};
+use velda_ingress::{IngressUdpSocket, TcpBinding, TcpIngress, UdpBinding, UdpIngress};
 use velda_sock::{Datagram, TcpListenerConfig, UdpSocket, UdpSocketConfig, raw_to_socket_addr};
 
 const LOOPBACK_IP: u128 = v4_to_u128(u32::from_be_bytes([127, 0, 0, 1]));
@@ -79,7 +79,7 @@ async fn udp_receive_loop() {
         Arc::clone(&ingress),
         &mut tasks,
         shutdown_rx,
-        move |listener_id: Arc<str>, socket: Arc<UdpSocket>, dgram: Datagram| {
+        move |listener_id: Arc<str>, socket: Arc<IngressUdpSocket>, dgram: Datagram| {
             let tx = tx.clone();
             async move {
                 assert_eq!(&*listener_id, "h3-ingress");

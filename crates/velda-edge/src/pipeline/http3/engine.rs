@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 use velda_core::L7Response;
 use velda_http3::quinn_proto::{ConnectionHandle, StreamId};
 use velda_http3::server::connection::Http3Engine;
-use velda_sock::UdpSocket;
+use velda_ingress::IngressUdpSocket;
 use velda_tls::TlsServerEngine;
 
 use crate::error::EdgeError;
@@ -172,7 +172,7 @@ pub(crate) struct Http3Worker {
     pub(crate) engine: Mutex<Http3Engine>,
     pub(crate) response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<Http3ResponseMsg>>>,
-    socket: ArcSwapOption<UdpSocket>,
+    socket: ArcSwapOption<IngressUdpSocket>,
     ticker_started: std::sync::atomic::AtomicBool,
     pub(crate) notify: tokio::sync::Notify,
 }
@@ -195,7 +195,7 @@ impl Http3Worker {
     }
 
     #[inline]
-    pub(crate) fn register_socket(self: &Arc<Self>, socket: &Arc<UdpSocket>) {
+    pub(crate) fn register_socket(self: &Arc<Self>, socket: &Arc<IngressUdpSocket>) {
         let cur = self.socket.load();
         if cur.as_ref().is_none_or(|s| !Arc::ptr_eq(s, socket)) {
             self.socket.store(Some(socket.clone()));
@@ -421,8 +421,8 @@ impl Http3WorkerPool {
     }
 
     #[inline]
-    pub(crate) fn get_worker_for_socket(&self, socket: &UdpSocket) -> Arc<Http3Worker> {
-        let idx = socket.worker_id % self.workers.len();
+    pub(crate) fn get_worker_for_socket(&self, socket: &IngressUdpSocket) -> Arc<Http3Worker> {
+        let idx = socket.worker_id() % self.workers.len();
         self.workers[idx].clone()
     }
 }

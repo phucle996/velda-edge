@@ -416,6 +416,17 @@ impl XdpSlabArena {
     }
 
     #[inline]
+    pub fn umem_frame_ptr(&self, addr: u64, len: usize) -> Option<*mut u8> {
+        let start = addr as usize;
+        let end = start.checked_add(len)?;
+        if end > self.total_bytes() {
+            return None;
+        }
+        // SAFETY: `start..end` is bounds-checked within the live UMEM mmap region.
+        Some(unsafe { self.inner.region.as_ptr().cast_mut().add(start) })
+    }
+
+    #[inline]
     pub fn write_umem_slice(&self, addr: u64, src: &[u8]) -> bool {
         let start = addr as usize;
         let Some(end) = start.checked_add(src.len()) else {

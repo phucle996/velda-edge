@@ -6,10 +6,11 @@ use velda_grpc::GrpcStatus;
 use velda_grpc::config::GrpcConfig;
 use velda_grpc::tcp::strategy::GrpcPipeStrategy;
 use velda_grpc::udp::strategy::GrpcUdpPipeStrategy;
+use velda_ingress::IngressUdpSocket;
 use velda_observability::sampling::TelemetrySampling;
 use velda_observability::{StreamCompletion, global_metrics, global_telemetry_store};
 use velda_router::GrpcRouteRequest;
-use velda_sock::{Datagram, UdpSocket};
+use velda_sock::Datagram;
 
 use super::engine::get_or_init_grpc_udp_engine_for_peer;
 use super::pipe;
@@ -18,7 +19,7 @@ use crate::upstream::GrpcUpstream;
 
 pub(crate) async fn handle_grpc_udp(
     listener_id: Arc<str>,
-    socket: Arc<UdpSocket>,
+    socket: Arc<IngressUdpSocket>,
     datagram: Datagram,
     config: GrpcConfig,
     sampling: TelemetrySampling,

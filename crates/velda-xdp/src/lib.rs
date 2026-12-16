@@ -15,4 +15,4 @@ pub use config::{XdpAttachMode, XdpConfig, XdpEngineKind, XdpZeroCopyMode};
 pub use error::{Result, XdpError};
 pub use listener::XdpListener;
 pub use pool::{XdpSlabArena, XdpSlabLease};
-pub use socket::XdpSocket;
+pub use socket::{XdpRxHalf, XdpSocket, XdpTxHalf};

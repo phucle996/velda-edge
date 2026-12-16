@@ -5,8 +5,8 @@ use crate::runtime::pipeline::L4UdpConfig;
 use crate::upstream::raw::UdpUpstream;
 use std::sync::Arc;
 use std::time::Duration;
+use velda_ingress::IngressUdpSocket;
 use velda_router::UdpRoute;
-use velda_sock::UdpSocket;
 
 const GRO_SCRATCH_SIZE: usize = 65536;
 const MAX_SENDMMSG_BATCH: usize = 32;
@@ -152,7 +152,7 @@ async fn send_batch_to_socket(socket: &tokio::net::UdpSocket, batch: &[bytes::By
 }
 
 pub(crate) async fn serve(
-    downstream_socket: Arc<UdpSocket>,
+    downstream_socket: Arc<IngressUdpSocket>,
     upstream: &Arc<UdpUpstream>,
     key: UdpSessionKey,
     initial_bytes: bytes::Bytes,

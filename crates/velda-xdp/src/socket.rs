@@ -1,4 +1,5 @@
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::Arc;
 
 use crate::config::{XdpAttachMode, XdpConfig, XdpZeroCopyMode};
 use crate::error::{Result, XdpError};
@@ -10,6 +11,7 @@ use crate::ffi::{
 };
 use crate::pool::XdpSlabArena;
 use crate::rings::{CompletionRing, FillRing, RxRing, TxRing};
+use crate::stack::frame::{ETH_IPV4_UDP_HEADER_LEN, UdpIpv4FrameHeader, encode_eth_ipv4_udp_frame};
 
 struct RingMapping {
     ptr: *mut libc::c_void,
@@ -18,6 +20,8 @@ struct RingMapping {
 
 // SAFETY: The mmap region is owned exclusively by this socket and unmapped on Drop.
 unsafe impl Send for RingMapping {}
+// SAFETY: Shared only via immutable `XdpSocketShared`; mutable ring access is partitioned across `XdpRxHalf` and `XdpTxHalf`.
+unsafe impl Sync for RingMapping {}
 
 impl Drop for RingMapping {
     fn drop(&mut self) {
@@ -30,31 +34,71 @@ impl Drop for RingMapping {
     }
 }
 
-pub struct XdpSocket {
-    // Field order is load-bearing for Drop: unmap rings -> close AF_XDP fd -> release UMEM arena.
+struct XdpSocketShared {
+    // QUIRK: Field order is load-bearing for Drop: unmap rings -> close AF_XDP fd -> release UMEM arena.
     _fill_map: RingMapping,
     _comp_map: RingMapping,
     _rx_map: RingMapping,
     _tx_map: RingMapping,
     fd: OwnedFd,
     arena: XdpSlabArena,
+    queue_id: u32,
+    zero_copy: bool,
+    need_wakeup: bool,
+}
+
+pub struct XdpSocket {
     fill: FillRing,
     comp: CompletionRing,
     rx: RxRing,
     tx: TxRing,
     tx_free: Vec<u64>,
     rx_recycle: Vec<u64>,
-    queue_id: u32,
-    zero_copy: bool,
-    need_wakeup: bool,
+    shared: Arc<XdpSocketShared>,
+}
+
+pub struct XdpRxHalf {
+    fill: FillRing,
+    rx: RxRing,
+    rx_recycle: Vec<u64>,
+    shared: Arc<XdpSocketShared>,
+}
+
+pub struct XdpTxHalf {
+    comp: CompletionRing,
+    tx: TxRing,
+    tx_free: Vec<u64>,
+    ip_id: u16,
+    tx_pkts: u64,
+    shared: Arc<XdpSocketShared>,
 }
 
 impl std::fmt::Debug for XdpSocket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("XdpSocket")
-            .field("fd", &self.fd.as_raw_fd())
-            .field("queue_id", &self.queue_id)
-            .field("zero_copy", &self.zero_copy)
+            .field("fd", &self.shared.fd.as_raw_fd())
+            .field("queue_id", &self.shared.queue_id)
+            .field("zero_copy", &self.shared.zero_copy)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for XdpRxHalf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("XdpRxHalf")
+            .field("fd", &self.shared.fd.as_raw_fd())
+            .field("queue_id", &self.shared.queue_id)
+            .field("zero_copy", &self.shared.zero_copy)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for XdpTxHalf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("XdpTxHalf")
+            .field("fd", &self.shared.fd.as_raw_fd())
+            .field("queue_id", &self.shared.queue_id)
+            .field("zero_copy", &self.shared.zero_copy)
             .finish()
     }
 }
@@ -327,44 +371,67 @@ impl XdpSocket {
         );
 
         Ok(Self {
-            _fill_map: fill_map,
-            _comp_map: comp_map,
-            _rx_map: rx_map,
-            _tx_map: tx_map,
-            fd,
-            arena,
             fill,
             comp,
             rx,
             tx,
             tx_free,
             rx_recycle: Vec::with_capacity(64),
-            queue_id: config.queue_id,
-            zero_copy: actual_zero_copy,
-            need_wakeup: config.need_wakeup,
+            shared: Arc::new(XdpSocketShared {
+                _fill_map: fill_map,
+                _comp_map: comp_map,
+                _rx_map: rx_map,
+                _tx_map: tx_map,
+                fd,
+                arena,
+                queue_id: config.queue_id,
+                zero_copy: actual_zero_copy,
+                need_wakeup: config.need_wakeup,
+            }),
         })
+    }
+
+    pub fn into_split(self) -> (XdpRxHalf, XdpTxHalf) {
+        let rx_half = XdpRxHalf {
+            fill: self.fill,
+            rx: self.rx,
+            rx_recycle: self.rx_recycle,
+            shared: Arc::clone(&self.shared),
+        };
+        let tx_half = XdpTxHalf {
+            comp: self.comp,
+            tx: self.tx,
+            tx_free: self.tx_free,
+            ip_id: 1,
+            tx_pkts: 0,
+            shared: self.shared,
+        };
+        (rx_half, tx_half)
     }
 
     #[inline]
     pub fn raw_fd(&self) -> RawFd {
-        self.fd.as_raw_fd()
+        self.shared.fd.as_raw_fd()
     }
 
     #[inline]
     pub fn queue_id(&self) -> u32 {
-        self.queue_id
+        self.shared.queue_id
     }
+}
 
+impl XdpRxHalf {
     #[inline]
-    pub fn is_zero_copy(&self) -> bool {
-        self.zero_copy
+    pub fn queue_id(&self) -> u32 {
+        self.shared.queue_id
     }
 
     #[inline]
     pub fn arena(&self) -> &XdpSlabArena {
-        &self.arena
+        &self.shared.arena
     }
 
+    #[inline]
     pub fn recv_descs(&mut self, out: &mut [xdp_desc]) -> usize {
         self.rx.dequeue_batch(out)
     }
@@ -373,7 +440,7 @@ impl XdpSocket {
         if descs.is_empty() {
             return;
         }
-        let frame_mask = !((self.arena.frame_size() as u64) - 1);
+        let frame_mask = !((self.shared.arena.frame_size() as u64) - 1);
         self.rx_recycle.clear();
         for d in descs {
             self.rx_recycle.push(d.addr & frame_mask);
@@ -386,88 +453,105 @@ impl XdpSocket {
             }
             offset += n;
         }
-        if self.need_wakeup && self.fill.needs_wakeup() {
-            self.kick_rx();
+        if self.shared.need_wakeup && self.fill.needs_wakeup() {
+            let mut pfd = libc::pollfd {
+                fd: self.shared.fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: Standard AF_XDP RX/Fill wakeup kick via zero-timeout poll.
+            unsafe {
+                libc::poll(&raw mut pfd, 1, 0);
+            }
         }
     }
+}
 
-    pub fn send_frame(&mut self, frame: &[u8]) -> bool {
-        self.reclaim_tx();
+impl XdpTxHalf {
+    #[inline]
+    pub fn tx_pkts(&self) -> u64 {
+        self.tx_pkts
+    }
+
+    pub fn enqueue_udp_ipv4_frame(&mut self, mut hdr: UdpIpv4FrameHeader, payload: &[u8]) -> bool {
+        if self.tx_free.is_empty() {
+            self.reclaim_comp();
+        }
         let Some(addr) = self.tx_free.pop() else {
             return false;
         };
-        if !self.arena.write_umem_slice(addr, frame) {
+        let need_len = ETH_IPV4_UDP_HEADER_LEN + payload.len();
+        if need_len > self.shared.arena.frame_size() {
             self.tx_free.push(addr);
             return false;
         }
+        let Some(frame_ptr) = self.shared.arena.umem_frame_ptr(addr, need_len) else {
+            self.tx_free.push(addr);
+            return false;
+        };
+        // SAFETY: `addr` was exclusively popped from `self.tx_free` (disjoint from RX frames) and `frame_ptr` covers `need_len` bytes in UMEM.
+        let dst = unsafe { std::slice::from_raw_parts_mut(frame_ptr, need_len) };
+        hdr.ip_id = self.ip_id;
+        let Some(written) = encode_eth_ipv4_udp_frame(dst, &hdr, payload) else {
+            self.tx_free.push(addr);
+            return false;
+        };
         let desc = [xdp_desc {
             addr,
-            len: frame.len() as u32,
+            len: written as u32,
             options: 0,
         }];
         if self.tx.enqueue_batch(&desc) == 0 {
             self.tx_free.push(addr);
             return false;
         }
-        if !self.need_wakeup || self.tx.needs_wakeup() {
-            self.kick_tx();
-        }
+        self.ip_id = self.ip_id.wrapping_add(1);
+        self.tx_pkts += 1;
         true
     }
 
-    pub fn reclaim_tx(&mut self) -> usize {
+    #[inline]
+    pub fn flush_tx(&mut self) {
+        if !self.shared.need_wakeup || self.tx.needs_wakeup() {
+            // SAFETY: Standard AF_XDP TX wakeup kick via zero-length nonblocking sendto.
+            unsafe {
+                libc::sendto(
+                    self.shared.fd.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    libc::MSG_DONTWAIT,
+                    std::ptr::null(),
+                    0,
+                );
+            }
+        }
+        if self.tx_free.len() < 256 {
+            self.reclaim_comp();
+        }
+    }
+
+    fn reclaim_comp(&mut self) {
         let mut completed = [0u64; 64];
-        let mut total = 0usize;
         loop {
             let n = self.comp.dequeue_batch(&mut completed);
             if n == 0 {
                 break;
             }
             self.tx_free.extend_from_slice(&completed[..n]);
-            total += n;
-        }
-        total
-    }
-
-    #[inline]
-    pub fn kick_tx(&self) {
-        // SAFETY: Standard AF_XDP TX wakeup kick via zero-length nonblocking sendto.
-        unsafe {
-            libc::sendto(
-                self.fd.as_raw_fd(),
-                std::ptr::null(),
-                0,
-                libc::MSG_DONTWAIT,
-                std::ptr::null(),
-                0,
-            );
-        }
-    }
-
-    #[inline]
-    pub fn kick_rx(&self) {
-        let mut pfd = libc::pollfd {
-            fd: self.fd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: Standard AF_XDP RX/Fill wakeup kick via zero-timeout poll.
-        unsafe {
-            libc::poll(&raw mut pfd, 1, 0);
         }
     }
 }
 
-impl AsRawFd for XdpSocket {
+impl AsRawFd for XdpRxHalf {
     #[inline]
     fn as_raw_fd(&self) -> RawFd {
-        self.fd.as_raw_fd()
+        self.shared.fd.as_raw_fd()
     }
 }
 
-impl AsFd for XdpSocket {
+impl AsFd for XdpRxHalf {
     #[inline]
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.fd.as_fd()
+        self.shared.fd.as_fd()
     }
 }

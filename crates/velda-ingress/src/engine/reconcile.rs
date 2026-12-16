@@ -6,8 +6,9 @@ use tokio::task::JoinSet;
 
 use crate::binding::IngressBinding;
 use crate::sock::{TcpIngress, UdpIngress};
+use crate::udp_socket::IngressUdpSocket;
 use crate::xdp::XdpIngress;
-use velda_sock::{Connection, Datagram, UdpSocket};
+use velda_sock::{Connection, Datagram};
 use velda_xdp::XdpEngineKind;
 
 pub(super) fn reconcile_active_listeners<TcpD, UdpD, TcpH, UdpH, FutTcp, FutUdp>(
@@ -21,7 +22,7 @@ pub(super) fn reconcile_active_listeners<TcpD, UdpD, TcpH, UdpH, FutTcp, FutUdp>
     TcpH: Fn(Connection) -> FutTcp + Send + Sync + Clone + 'static,
     FutTcp: std::future::Future<Output = ()> + Send + 'static,
     UdpD: Fn(&str) -> UdpH + Send + Sync + Clone + 'static,
-    UdpH: Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> FutUdp + Send + Sync + Clone + 'static,
+    UdpH: Fn(Arc<str>, Arc<IngressUdpSocket>, Datagram) -> FutUdp + Send + Sync + Clone + 'static,
     FutUdp: std::future::Future<Output = ()> + Send + 'static,
 {
     for b in &desired {
@@ -209,7 +210,7 @@ pub(super) fn reconcile_active_listeners_shard<TcpD, UdpD, TcpH, UdpH, FutTcp, F
     TcpH: Fn(Connection) -> FutTcp + Send + Sync + Clone + 'static,
     FutTcp: std::future::Future<Output = ()> + Send + 'static,
     UdpD: Fn(&str) -> UdpH + Send + Sync + Clone + 'static,
-    UdpH: Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> FutUdp + Send + Sync + Clone + 'static,
+    UdpH: Fn(Arc<str>, Arc<IngressUdpSocket>, Datagram) -> FutUdp + Send + Sync + Clone + 'static,
     FutUdp: std::future::Future<Output = ()> + Send + 'static,
 {
     for b in &desired {

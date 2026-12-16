@@ -10,6 +10,7 @@ use velda_sock::{
 };
 
 use crate::error::Result;
+use crate::udp_socket::IngressUdpSocket;
 
 const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(5);
 const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
@@ -355,7 +356,7 @@ impl UdpIngress {
         shutdown: watch::Receiver<bool>,
         handler: H,
     ) where
-        H: Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> Fut + Send + Sync + Clone + 'static,
+        H: Fn(Arc<str>, Arc<IngressUdpSocket>, Datagram) -> Fut + Send + Sync + Clone + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         for shard_idx in 0..ingress.sockets.len() {
@@ -380,10 +381,11 @@ impl UdpIngress {
         mut shutdown: watch::Receiver<bool>,
         handler: H,
     ) where
-        H: Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> Fut + Send + Sync + Clone + 'static,
+        H: Fn(Arc<str>, Arc<IngressUdpSocket>, Datagram) -> Fut + Send + Sync + Clone + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let socket = Arc::clone(&ingress.sockets[shard_idx]);
+        let reply_socket = Arc::new(IngressUdpSocket::from_sock(Arc::clone(&socket)));
         let (local_ip, local_port_be) = ingress.local_addr();
         let local_addr_str = format_raw_addr(local_ip, local_port_be);
         let listener_id = Arc::clone(&ingress.listener_id);
@@ -440,7 +442,7 @@ impl UdpIngress {
                             let offset = i * SLOT_SIZE;
                             let dgram_bytes = bytes::Bytes::copy_from_slice(&slab[offset..offset + n]);
                             let dgram = Datagram::new(peer_ip, peer_port_be, local_ip, local_port_be, dgram_bytes);
-                            handler(Arc::clone(&listener_id), Arc::clone(&socket), dgram).await;
+                            handler(Arc::clone(&listener_id), Arc::clone(&reply_socket), dgram).await;
                         }
                     }
                 }

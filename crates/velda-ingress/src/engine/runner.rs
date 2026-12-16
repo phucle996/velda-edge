@@ -7,8 +7,9 @@ use super::reconcile::{reconcile_active_listeners, reconcile_active_listeners_sh
 use crate::binding::IngressBinding;
 use crate::error::{IngressError, Result};
 use crate::sock::{TcpIngress, UdpIngress};
+use crate::udp_socket::IngressUdpSocket;
 use crate::xdp::XdpIngress;
-use velda_sock::{Connection, Datagram, UdpSocket};
+use velda_sock::{Connection, Datagram};
 
 type ResolvedAddrMap = HashMap<String, (u128, u16)>;
 
@@ -152,7 +153,8 @@ impl IngressEngine {
         TcpH: Fn(Connection) -> FutTcp + Send + Sync + Clone + 'static,
         FutTcp: std::future::Future<Output = ()> + Send + 'static,
         UdpD: Fn(&str) -> UdpH + Send + Sync + Clone + 'static,
-        UdpH: Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> FutUdp + Send + Sync + Clone + 'static,
+        UdpH:
+            Fn(Arc<str>, Arc<IngressUdpSocket>, Datagram) -> FutUdp + Send + Sync + Clone + 'static,
         FutUdp: std::future::Future<Output = ()> + Send + 'static,
     {
         tracing::info!(
@@ -251,7 +253,7 @@ where
     TcpH: Fn(Connection) -> FutTcp + Send + Sync + Clone + 'static,
     FutTcp: std::future::Future<Output = ()> + Send + 'static,
     UdpD: Fn(&str) -> UdpH + Send + Sync + Clone + 'static,
-    UdpH: Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> FutUdp + Send + Sync + Clone + 'static,
+    UdpH: Fn(Arc<str>, Arc<IngressUdpSocket>, Datagram) -> FutUdp + Send + Sync + Clone + 'static,
     FutUdp: std::future::Future<Output = ()> + Send + 'static,
 {
     let shard_id = ctx.shard_id;

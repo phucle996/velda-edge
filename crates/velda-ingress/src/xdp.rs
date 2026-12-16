@@ -5,16 +5,17 @@ use std::sync::Arc;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use velda_sock::{Connection, Datagram, UdpSocket};
+use velda_sock::{Connection, Datagram};
 use velda_xdp::ffi::xdp_desc;
 use velda_xdp::stack::frame::{
     ETHER_TYPE_IPV4, IP_PROTO_UDP, parse_ethernet_frame, parse_ipv4_header,
 };
 use velda_xdp::stack::udp::parse_udp_header;
-use velda_xdp::{XdpConfig, XdpEngineKind, XdpListener, XdpSocket};
+use velda_xdp::{XdpConfig, XdpEngineKind, XdpListener, XdpRxHalf};
 
 use crate::error::Result;
 use crate::sock::{TcpBinding, TcpIngress, UdpBinding, UdpIngress};
+use crate::udp_socket::IngressUdpSocket;
 
 #[derive(Debug)]
 pub struct XdpIngress {
@@ -156,7 +157,7 @@ impl XdpIngress {
         handler: H,
     ) -> Option<(u128, u16)>
     where
-        H: Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> Fut + Send + Sync + Clone + 'static,
+        H: Fn(Arc<str>, Arc<IngressUdpSocket>, Datagram) -> Fut + Send + Sync + Clone + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let engine = self.xdp_listener.config().engine_kind;
@@ -165,11 +166,21 @@ impl XdpIngress {
             if let (Some(xsk), Some(udp_comp)) =
                 (self.xdp_listener.take_xsk(), self.udp_companion.take())
             {
-                let reply_sock = udp_comp.primary_socket();
+                let fallback_sock = udp_comp.primary_socket();
+                let local_port_be = fallback_sock.local_port_be;
+                UdpIngress::spawn_receive_loop(udp_comp, tasks, shutdown.clone(), handler.clone());
+                let (rx_half, tx_half) = xsk.into_split();
+                let reply_sock = Arc::new(IngressUdpSocket::from_xdp(
+                    tx_half,
+                    local_port_be,
+                    self.shard_id,
+                    fallback_sock,
+                ));
                 let id = self.id;
                 let xdp_listener = self.xdp_listener;
                 tasks.spawn(async move {
-                    run_af_xdp_udp_loop(id, xdp_listener, xsk, reply_sock, shutdown, handler).await;
+                    run_af_xdp_udp_loop(id, xdp_listener, rx_half, reply_sock, shutdown, handler)
+                        .await;
                 });
             }
             return local_addr;
@@ -202,18 +213,18 @@ impl XdpIngress {
 async fn run_af_xdp_udp_loop<H, Fut>(
     listener_id: Arc<str>,
     xdp_listener: XdpListener,
-    xsk: XdpSocket,
-    reply_sock: Arc<UdpSocket>,
+    xsk_rx: XdpRxHalf,
+    reply_sock: Arc<IngressUdpSocket>,
     mut shutdown: watch::Receiver<bool>,
     handler: H,
 ) where
-    H: Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> Fut + Send + Sync + Clone + 'static,
+    H: Fn(Arc<str>, Arc<IngressUdpSocket>, Datagram) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let queue_id = xsk.queue_id();
-    // SAFETY: `XdpSocket` exclusively owns its `OwnedFd` for the entire lifetime of `AsyncFd`.
+    let queue_id = xsk_rx.queue_id();
+    // SAFETY: `XdpRxHalf` keeps the underlying `OwnedFd` alive via `Arc<XdpSocketShared>` for the entire lifetime of `AsyncFd`.
     let mut async_xsk =
-        match unsafe { AsyncFd::register_with_interest(xsk, tokio::io::Interest::READABLE) } {
+        match unsafe { AsyncFd::register_with_interest(xsk_rx, tokio::io::Interest::READABLE) } {
             Ok(fd) => fd,
             Err(err) => {
                 tracing::error!(
@@ -267,6 +278,12 @@ async fn run_af_xdp_udp_loop<H, Fut>(
                             continue;
                         };
                         rx_pkts += 1;
+                        reply_sock.record_rx_l2(
+                            ipv4.src_ip.to_bits(),
+                            eth.src_mac,
+                            ipv4.dst_ip.to_bits(),
+                            eth.dst_mac,
+                        );
                         let (peer_ip, peer_port_be) = velda_sock::socket_addr_to_raw(
                             SocketAddr::new(IpAddr::V4(ipv4.src_ip), udp.src_port),
                         );
@@ -299,10 +316,13 @@ async fn run_af_xdp_udp_loop<H, Fut>(
     {
         let _ = xsk_map.delete_socket(queue_id);
     }
+    let (af_xdp_tx_pkts, af_xdp_tx_fallback_pkts) = reply_sock.xdp_tx_stats();
     tracing::info!(
         listener_id = %listener_id,
         queue_id,
         af_xdp_rx_pkts = rx_pkts,
+        af_xdp_tx_pkts,
+        af_xdp_tx_fallback_pkts,
         bpf_passed_pkts = stats.passed_pkts,
         bpf_redirect_pkts = stats.action_pkts,
         "Stopped AF_XDP UDP receive loop"
