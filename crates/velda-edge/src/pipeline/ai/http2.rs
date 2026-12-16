@@ -738,7 +738,13 @@ async fn forward_h2_to_h1(
                 .map_err(UpstreamForwardErr::BeforeHeaders)?;
             continue;
         }
-        break found_end.expect("header_end must be set");
+        let Some(end) = found_end else {
+            lease.mark_endpoint_unhealthy();
+            return Err(UpstreamForwardErr::BeforeHeaders(
+                OpenAiErrorKind::UpstreamBadGateway,
+            ));
+        };
+        break end;
     };
 
     let ttft_ms = fast_elapsed_ns(start) / 1_000_000;

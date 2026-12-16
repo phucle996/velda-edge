@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, Ordering};
 
 use tokio::sync::Notify;
@@ -212,7 +213,7 @@ pub struct AiQuotaLedger {
     slots: Box<[SlotPair]>,
     last_expired: Box<[[AtomicU32; 2]]>,
     lane_pairs: u32,
-    lane_count: u32,
+    lane_count: NonZeroU32,
     etp_healthy: AtomicBool,
     sync: SyncTrigger,
 }
@@ -241,7 +242,9 @@ impl AiQuotaLedger {
     }
 
     pub fn from_limits(limits: &[(u64, u64, u32)], num_lanes: usize) -> Self {
-        let lane_count = num_lanes.max(1);
+        let lane_count_nz = NonZeroU32::new(num_lanes.clamp(1, u32::MAX as usize) as u32)
+            .unwrap_or(NonZeroU32::MIN);
+        let lane_count = lane_count_nz.get() as usize;
         let lane_pairs = limits.len().div_ceil(2);
         let keys: Vec<KeyQuotaState> = limits
             .iter()
@@ -286,7 +289,7 @@ impl AiQuotaLedger {
             slots: slots.into_boxed_slice(),
             last_expired: last_expired.into_boxed_slice(),
             lane_pairs: lane_pairs as u32,
-            lane_count: lane_count as u32,
+            lane_count: lane_count_nz,
             etp_healthy: AtomicBool::new(false),
             sync: SyncTrigger {
                 notified: AtomicBool::new(false),
@@ -297,7 +300,7 @@ impl AiQuotaLedger {
 
     #[inline(always)]
     fn lane_idx(&self, core_lane: usize) -> usize {
-        let count = self.lane_count as usize;
+        let count = self.lane_count.get() as usize;
         if core_lane < count {
             core_lane
         } else {
@@ -525,7 +528,7 @@ impl AiQuotaLedger {
                     continue;
                 }
                 let mut drained: i64 = 0;
-                for lane in 0..(self.lane_count as usize) {
+                for lane in 0..(self.lane_count.get() as usize) {
                     let (_, spent, _) = self.core_slot_at(lane, idx).window_fields(kind);
                     let d = spent.swap(0, Ordering::AcqRel) as i64;
                     drained = drained.saturating_add(d);
@@ -576,7 +579,7 @@ impl AiQuotaLedger {
         }
 
         let mut inflight_spent: i64 = batch.unflushed_delta.load(Ordering::Acquire).max(0);
-        for lane in 0..(self.lane_count as usize) {
+        for lane in 0..(self.lane_count.get() as usize) {
             let (_, spent, _) = self.core_slot_at(lane, idx).window_fields(item.kind);
             let s = spent.load(Ordering::Acquire) as i64;
             inflight_spent = inflight_spent.saturating_add(s);
@@ -585,7 +588,7 @@ impl AiQuotaLedger {
         let global_rem = limit_i64.saturating_sub(true_used);
 
         if global_rem <= 0 {
-            for lane in 0..(self.lane_count as usize) {
+            for lane in 0..(self.lane_count.get() as usize) {
                 let (rem, _, b_atom) = self.core_slot_at(lane, idx).window_fields(item.kind);
                 let cur_b = b_atom.load(Ordering::Acquire);
                 if cur_b != bucket_u32 {
@@ -609,16 +612,17 @@ impl AiQuotaLedger {
         }
 
         let (node_batch, exhausted_on_empty) = compute_node_batch(limit_i64, global_rem);
-        let num_lanes = self.lane_count as i64;
-        let preseed_each = if node_batch >= num_lanes.saturating_mul(2) {
-            (node_batch / num_lanes.saturating_mul(4)).clamp(1, MAX_MICRO_SLICE)
+        let num_lanes = self.lane_count.get() as i64;
+        let denom = num_lanes.saturating_mul(4);
+        let preseed_each = if node_batch >= num_lanes.saturating_mul(2) && denom > 0 {
+            (node_batch / denom).clamp(1, MAX_MICRO_SLICE)
         } else {
             0
         };
         let slice_size = preseed_each.max(1) as u32;
 
         let mut remaining_budget = node_batch;
-        for lane in 0..(self.lane_count as usize) {
+        for lane in 0..(self.lane_count.get() as usize) {
             let (rem, _, b_atom) = self.core_slot_at(lane, idx).window_fields(item.kind);
             let cur_b = b_atom.load(Ordering::Acquire);
             if cur_b != bucket_u32 {

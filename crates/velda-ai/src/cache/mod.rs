@@ -616,7 +616,12 @@ impl AiPromptCache {
             {
                 continue;
             }
-            total_delta += bucket.insert_or_evict(rec, self.max_semantic_candidates, now_sec, true);
+            total_delta = total_delta.saturating_add(bucket.insert_or_evict(
+                rec,
+                self.max_semantic_candidates,
+                now_sec,
+                true,
+            ));
         }
         if is_new {
             guard.order.push_back(namespace_hash);
@@ -690,9 +695,10 @@ impl AiPromptCache {
         };
 
         let (idx, best_sim) = best?;
-        bucket.hot[idx].referenced.store(true, Ordering::Relaxed);
+        let hot = bucket.hot.get(idx)?;
+        let cold = bucket.cold.get(idx)?;
+        hot.referenced.store(true, Ordering::Relaxed);
         bucket.referenced.store(true, Ordering::Relaxed);
-        let cold = &bucket.cold[idx];
         Some(CacheHit {
             tier: CacheHitTier::Semantic,
             payload: Arc::clone(&cold.payload),

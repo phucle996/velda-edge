@@ -268,11 +268,15 @@ impl AiKeyTable {
         let mut pos = (h0 as usize) & self.mask;
         let mut probes = 0usize;
         while probes <= self.mask {
-            let slot = self.slots[pos];
+            let Some(&slot) = self.slots.get(pos) else {
+                return Err(OpenAiErrorKind::Unauthorized);
+            };
             if slot == EMPTY_SLOT {
                 return Err(OpenAiErrorKind::Unauthorized);
             }
-            let entry = &self.entries[slot as usize];
+            let Some(entry) = self.entries.get(slot as usize) else {
+                return Err(OpenAiErrorKind::Unauthorized);
+            };
             if ct_eq_32(&entry.key_hash, key_hash) {
                 let elapsed = now_sec.saturating_sub(self.base_sec);
                 if elapsed >= (entry.ttl_secs as u64) {

@@ -125,14 +125,17 @@ impl LlmUpstreamPool {
         }
         let primary = if self.kv_cache_affinity && self.ring.len() == AI_MAGLEV_M {
             let slot = (prefix_hash % (AI_MAGLEV_M as u64)) as usize;
-            self.ring[slot] as usize
+            let ep = self.ring.get(slot).copied().unwrap_or(0) as usize;
+            if ep < n { ep } else { 0 }
         } else {
             let c = self.rr_cursor.0.fetch_add(1, Ordering::Relaxed) as u64;
             let lowbits = c.wrapping_mul(self.rr_recip);
             (((lowbits as u128) * (n as u128)) >> 64) as usize
         };
 
-        if primary < n && self.endpoints[primary].try_acquire() {
+        if let Some(ep) = self.endpoints.get(primary)
+            && ep.try_acquire()
+        {
             return Ok(primary);
         }
         let mut step = 1usize;
@@ -141,7 +144,9 @@ impl LlmUpstreamPool {
             if idx >= n {
                 idx -= n;
             }
-            if self.endpoints[idx].try_acquire() {
+            if let Some(ep) = self.endpoints.get(idx)
+                && ep.try_acquire()
+            {
                 return Ok(idx);
             }
             step += 1;
