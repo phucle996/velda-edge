@@ -215,7 +215,6 @@ export function RunbookPage() {
   const activeTab = resolveTab(searchParams.get('tab'));
   const section = SECTION_BY_ID[activeTab];
 
-  const [navFilter, setNavFilter] = useState('');
   const [zoomOpen, setZoomOpen] = useState(false);
 
   const [listenerEx, setListenerEx] = useState<keyof typeof LISTENER_EXAMPLES>('http');
@@ -259,20 +258,16 @@ export function RunbookPage() {
     });
   };
 
-  const filteredGroups = useMemo(() => {
-    const q = navFilter.trim().toLowerCase();
-    return RUNBOOK_GROUPS.map((g) => ({
-      ...g,
-      items: RUNBOOK_SECTIONS.filter(
-        (s) =>
-          s.group === g.id &&
-          (!q ||
-            s.navLabel.toLowerCase().includes(q) ||
-            s.title.toLowerCase().includes(q) ||
-            s.subtitle.toLowerCase().includes(q)),
-      ),
-    })).filter((g) => g.items.length > 0);
-  }, [navFilter]);
+  const activeGroupSections = useMemo(
+    () => RUNBOOK_SECTIONS.filter((s) => s.group === section.group),
+    [section.group],
+  );
+
+  const selectGroup = (groupId: (typeof RUNBOOK_GROUPS)[number]['id']) => {
+    if (section.group === groupId) return;
+    const first = RUNBOOK_SECTIONS.find((s) => s.group === groupId);
+    if (first) setActiveTab(first.id);
+  };
 
   const filteredPlugins = useMemo(() => {
     const q = pluginSearch.trim().toLowerCase();
@@ -316,90 +311,85 @@ export function RunbookPage() {
         }
       />
 
-      {/* Mobile / tablet selector */}
-      <div className="lg:hidden">
-        <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5] mb-1.5">
-          Runbook Module
-        </label>
-        <select
-          value={activeTab}
-          onChange={(e) => setActiveTab(e.target.value as RunbookTabId)}
-          className="w-full rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] px-3 py-2 text-sm text-slate-900 dark:text-[#F0F2F5]"
+      {/* Horizontal 2-tier tab navigation (no duplicated vertical sidebar) */}
+      <div className="space-y-2.5">
+        <div
+          role="tablist"
+          aria-label="Runbook Categories"
+          className="flex items-center gap-1 overflow-x-auto border-b border-[#DCE1E7] dark:border-[#2C3235]"
         >
-          {RUNBOOK_GROUPS.map((g) => (
-            <optgroup key={g.id} label={`${g.label} (${g.count})`}>
-              {RUNBOOK_SECTIONS.filter((s) => s.group === g.id).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.navLabel}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
+          {RUNBOOK_GROUPS.map((group) => {
+            const active = group.id === section.group;
+            return (
+              <button
+                key={group.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => selectGroup(group.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium whitespace-nowrap border-b-2 -mb-px transition-colors cursor-pointer ${
+                  active
+                    ? 'border-[var(--velda-accent)] dark:border-[#A995FF] text-slate-900 dark:text-[#F0F2F5]'
+                    : 'border-transparent text-slate-500 dark:text-[#8E95A5] hover:text-slate-900 dark:hover:text-[#E2E6F0]'
+                }`}
+              >
+                <span>{group.label}</span>
+                {group.count > 1 && (
+                  <span
+                    className={`text-[10.5px] mono px-1.5 py-0.25 rounded ${
+                      active
+                        ? 'bg-[var(--velda-accent)]/15 dark:bg-[var(--velda-accent-dark)]/25 text-[var(--velda-accent)] dark:text-[#C4B5FD]'
+                        : 'bg-slate-100 dark:bg-[#1E2128] text-slate-500 dark:text-[#8E95A5]'
+                    }`}
+                  >
+                    {group.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {activeGroupSections.length > 1 && (
+          <div role="tablist" aria-label={`${activeGroupLabel} Modules`} className="flex flex-wrap items-center gap-1.5">
+            {activeGroupSections.map((item) => {
+              const Icon = TAB_ICONS[item.id];
+              const active = item.id === activeTab;
+              const extraCount =
+                item.id === 'plugins'
+                  ? pluginCatalog.length || 33
+                  : item.id === 'etps'
+                    ? ETP_CATALOG.length
+                    : null;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[var(--velda-accent)]/50 dark:border-[#8B7BFF]/60 bg-[var(--velda-accent)]/12 dark:bg-[var(--velda-accent-dark)]/20 text-[var(--velda-accent)] dark:text-[#C4B5FD]'
+                      : 'border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] text-slate-700 dark:text-[#C5CAD6] hover:bg-slate-50 dark:hover:bg-[#1B1F27]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                  <span>{item.navLabel}</span>
+                  {extraCount !== null && (
+                    <span className="text-[10px] mono px-1.5 py-0.25 rounded bg-slate-100 dark:bg-[#222630] text-slate-500 dark:text-[#9AA3B5]">
+                      {extraCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      <div className="flex items-start gap-5">
-        {/* Left grouped vertical navigation rail */}
-        <aside className="hidden lg:flex lg:flex-col w-60 shrink-0 sticky top-4 rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] overflow-hidden max-h-[calc(100vh-6rem)]">
-          <div className="p-2.5 border-b border-[#DCE1E7] dark:border-[#2C3235]">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={navFilter}
-                onChange={(e) => setNavFilter(e.target.value)}
-                placeholder="Filter 20 modules..."
-                className="w-full rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-[#F8FAFC] dark:bg-[#0D0E12] pl-8 pr-2.5 py-1.5 text-xs text-slate-800 dark:text-[#F0F2F5] placeholder:text-slate-400 focus:outline-none focus:border-[var(--velda-accent)]"
-              />
-            </div>
-          </div>
-
-          <nav className="overflow-y-auto p-2 space-y-3" aria-label="Runbook Sections">
-            {filteredGroups.map((group) => (
-              <div key={group.id} className="space-y-0.5">
-                <div className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#7E8596]">
-                  <span>{group.label}</span>
-                  <span className="mono">{group.items.length}</span>
-                </div>
-                {group.items.map((item) => {
-                  const Icon = TAB_ICONS[item.id];
-                  const active = item.id === activeTab;
-                  const extraCount =
-                    item.id === 'plugins'
-                      ? pluginCatalog.length || 33
-                      : item.id === 'etps'
-                        ? ETP_CATALOG.length
-                        : null;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setActiveTab(item.id)}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-[12.5px] transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[var(--velda-accent)]/12 dark:bg-[var(--velda-accent-dark)]/20 text-[var(--velda-accent)] dark:text-[#B9A7FF] font-medium'
-                          : 'text-slate-700 dark:text-[#C5CAD6] hover:bg-slate-100 dark:hover:bg-[#1E2128]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <Icon className="w-3.5 h-3.5 shrink-0 opacity-85" />
-                        <span className="truncate">{item.navLabel}</span>
-                      </span>
-                      {extraCount !== null && (
-                        <span className="text-[10px] mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#222630] text-slate-500 dark:text-[#9AA3B5]">
-                          {extraCount}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-          </nav>
-        </aside>
-
-        {/* Main content pane */}
-        <div className="flex-1 min-w-0 space-y-5">
+      {/* Main full-width content pane */}
+      <div className="space-y-5">
           {/* 1. Hero + Pillars + Title-Free Architecture Diagram */}
           <Panel
             title={section.title}
@@ -1204,7 +1194,6 @@ curl -sf -X POST -H "X-Velda-Api-Key: $API_KEY" -H "X-Velda-Api-Secret: $API_SEC
               </Panel>
             </>
           )}
-        </div>
       </div>
 
       {/* Lightbox modal for diagram zoom */}
