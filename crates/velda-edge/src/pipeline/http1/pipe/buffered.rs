@@ -64,9 +64,9 @@ where
         {
             Ok(b) => Ok(b),
             Err(Http1Outcome::Timeout) => {
-                let err_resp = Http1ServerResponse::from_bytes(
+                let err_resp = Http1ServerResponse::from_static(
                     StatusCode::REQUEST_TIMEOUT,
-                    b"408 Request Timeout: client body read idle timeout exceeded\n".to_vec(),
+                    b"408 Request Timeout: client body read idle timeout exceeded\n",
                 )
                 .with_header(
                     CONTENT_TYPE,
@@ -599,9 +599,9 @@ where
     {
         Ok(b) => b,
         Err(Http1Outcome::Timeout) => {
-            let err_resp = Http1ServerResponse::from_bytes(
+            let err_resp = Http1ServerResponse::from_static(
                 StatusCode::REQUEST_TIMEOUT,
-                b"408 Request Timeout: client body read idle timeout exceeded\n".to_vec(),
+                b"408 Request Timeout: client body read idle timeout exceeded\n",
             )
             .with_header(
                 CONTENT_TYPE,
@@ -774,15 +774,10 @@ async fn send_h2_buffered(
         .build()
         .unwrap_or_else(|_| req_head.uri.clone());
 
-    let has_body = !body.is_empty();
-    let (response_future, mut send_stream) = client
-        .send_request_reusable(req_head.method, &mut uri, &mut req_head.headers, !has_body)
+    let body_opt = (!body.is_empty()).then(|| body.clone());
+    let mut response = client
+        .send_buffered_reusable(req_head.method, &mut uri, &mut req_head.headers, body_opt)
         .await?;
-    if has_body {
-        send_stream.send_data(body.clone(), true)?;
-    }
-
-    let mut response = response_future.await?;
 
     let expected_len = response
         .headers
@@ -790,27 +785,40 @@ async fn send_h2_buffered(
         .and_then(|v| velda_http1::wire::parse_ascii_digits(v.as_bytes()).ok())
         .unwrap_or(0);
     if expected_len > max_body_size {
-        return Ok(Http1ServerResponse::from_bytes(
+        return Ok(Http1ServerResponse::from_static(
             StatusCode::PAYLOAD_TOO_LARGE,
-            b"413 Payload Too Large\n".to_vec(),
+            b"413 Payload Too Large\n",
         ));
     }
-    let mut resp_body = BytesMut::with_capacity(expected_len.min(max_body_size));
-    while let Some(chunk) = response.body.recv_chunk().await? {
-        if resp_body.len() + chunk.len() > max_body_size {
-            return Ok(Http1ServerResponse::from_bytes(
+    let resp_body = if let Some(inline) = response.body.take_inline_eof() {
+        if inline.len() > max_body_size {
+            return Ok(Http1ServerResponse::from_static(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                b"413 Payload Too Large\n".to_vec(),
+                b"413 Payload Too Large\n",
             ));
         }
-        resp_body.extend_from_slice(&chunk);
-    }
+        velda_core::Body::Bytes(inline)
+    } else if response.body.is_end_stream() {
+        velda_core::Body::Empty
+    } else {
+        let mut resp_buf = BytesMut::with_capacity(expected_len.min(max_body_size));
+        while let Some(chunk) = response.body.recv_chunk().await? {
+            if resp_buf.len() + chunk.len() > max_body_size {
+                return Ok(Http1ServerResponse::from_static(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    b"413 Payload Too Large\n",
+                ));
+            }
+            resp_buf.extend_from_slice(&chunk);
+        }
+        velda_core::Body::Bytes(resp_buf.freeze())
+    };
 
     Ok(Http1ServerResponse::new(
         response.status,
         http::Version::HTTP_11,
         response.headers,
-        velda_core::Body::Bytes(resp_body.freeze()),
+        resp_body,
     ))
 }
 
@@ -840,9 +848,9 @@ where
     {
         Ok(b) => b,
         Err(Http1Outcome::Timeout) => {
-            let err_resp = Http1ServerResponse::from_bytes(
+            let err_resp = Http1ServerResponse::from_static(
                 StatusCode::REQUEST_TIMEOUT,
-                b"408 Request Timeout: client body read idle timeout exceeded\n".to_vec(),
+                b"408 Request Timeout: client body read idle timeout exceeded\n",
             )
             .with_header(
                 CONTENT_TYPE,

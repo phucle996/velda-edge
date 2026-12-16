@@ -199,9 +199,9 @@ pub(crate) async fn serve_h1(
                 if body_len > upstream.config.max_body_size {
                     lease.mark_closed();
                     return (
-                        L7Response::from_bytes(
+                        L7Response::from_static(
                             StatusCode::PAYLOAD_TOO_LARGE,
-                            b"413 Payload Too Large\n".to_vec(),
+                            b"413 Payload Too Large\n",
                         ),
                         upstream_addr,
                         velda_core::Reason::UpstreamError,
@@ -216,9 +216,9 @@ pub(crate) async fn serve_h1(
                                 Ok(0) => {
                                     lease.mark_closed();
                                     return (
-                                        L7Response::from_bytes(
+                                        L7Response::from_static(
                                             StatusCode::BAD_GATEWAY,
-                                            b"502 Bad Gateway: Premature connection EOF while reading body\n".to_vec(),
+                                            b"502 Bad Gateway: Premature connection EOF while reading body\n",
                                         ),
                                         upstream_addr,
                                         velda_core::Reason::UpstreamError,
@@ -259,9 +259,9 @@ pub(crate) async fn serve_h1(
                             if chunked_body.len() + chunk.len() > upstream.config.max_body_size {
                                 lease.mark_closed();
                                 return (
-                                    L7Response::from_bytes(
+                                    L7Response::from_static(
                                         StatusCode::PAYLOAD_TOO_LARGE,
-                                        b"413 Payload Too Large\n".to_vec(),
+                                        b"413 Payload Too Large\n",
                                     ),
                                     upstream_addr,
                                     velda_core::Reason::UpstreamError,
@@ -382,32 +382,34 @@ async fn send_h2_buffered(
     req: &mut L7Request,
     body: &bytes::Bytes,
 ) -> Result<L7Response, velda_http2::outcome::Http2Outcome> {
-    let has_body = !body.is_empty();
-    let (response_future, mut send_stream) = client
-        .send_request_reusable(req.method, &mut req.uri, &mut req.headers, !has_body)
+    let body_opt = (!body.is_empty()).then(|| body.clone());
+    let mut response = client
+        .send_buffered_reusable(req.method, &mut req.uri, &mut req.headers, body_opt)
         .await?;
-    if has_body {
-        send_stream.send_data(body.clone(), true)?;
-    }
 
-    let mut response = response_future.await?;
-
-    let content_len = response
-        .headers
-        .get(http::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(4096);
-    let mut resp_body = BytesMut::with_capacity(content_len.min(65536));
-    while let Some(chunk) = response.body.recv_chunk().await? {
-        resp_body.extend_from_slice(&chunk);
-    }
+    let resp_body = if let Some(inline) = response.body.take_inline_eof() {
+        velda_core::Body::Bytes(inline)
+    } else if response.body.is_end_stream() {
+        velda_core::Body::Empty
+    } else {
+        let content_len = response
+            .headers
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(4096);
+        let mut resp_buf = BytesMut::with_capacity(content_len.min(65536));
+        while let Some(chunk) = response.body.recv_chunk().await? {
+            resp_buf.extend_from_slice(&chunk);
+        }
+        velda_core::Body::Bytes(resp_buf.freeze())
+    };
 
     Ok(L7Response::new(
         response.status,
         http::Version::HTTP_3,
         response.headers,
-        velda_core::Body::Bytes(resp_body.freeze()),
+        resp_body,
     ))
 }
 

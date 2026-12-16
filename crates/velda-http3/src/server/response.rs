@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
@@ -13,6 +14,14 @@ use crate::server::connection::OutgoingDatagram;
 const INITIAL_RESPONSE_HEADER_CAPACITY: usize = 512;
 const GSO_TRANSMIT_BATCH_SIZE: usize = 64;
 const MAX_VARINT_FRAME_HEADER_SIZE: usize = 8;
+const SCRATCH_SHRINK_THRESHOLD: usize = 64 * 1024;
+
+thread_local! {
+    static H3_RESP_SCRATCH: RefCell<(BytesMut, BytesMut)> = RefCell::new((
+        BytesMut::with_capacity(INITIAL_RESPONSE_HEADER_CAPACITY),
+        BytesMut::with_capacity(INITIAL_RESPONSE_HEADER_CAPACITY + 16),
+    ));
+}
 
 #[inline]
 pub(crate) fn drain_transmits(
@@ -64,27 +73,38 @@ pub fn send_response(
     transmit_buf: &mut Vec<u8>,
     now: Instant,
 ) -> Result<(Vec<OutgoingDatagram>, Option<Bytes>), Http3Outcome> {
-    let mut header_payload = BytesMut::with_capacity(256);
-    encode_qpack_response(response.status, &response.headers, &mut header_payload);
-    let mut write_buf = BytesMut::with_capacity(16 + header_payload.len());
-    encode_varint(frame_id::HEADERS, &mut write_buf);
-    encode_varint(header_payload.len() as u64, &mut write_buf);
-    write_buf.extend_from_slice(&header_payload);
+    H3_RESP_SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (header_payload, write_buf) = &mut *guard;
+        header_payload.clear();
+        write_buf.clear();
+        encode_qpack_response(response.status, &response.headers, header_payload);
+        encode_varint(frame_id::HEADERS, write_buf);
+        encode_varint(header_payload.len() as u64, write_buf);
+        write_buf.extend_from_slice(header_payload);
 
-    let mut written = 0;
-    while written < write_buf.len() {
-        match conn.send_stream(stream_id).write(&write_buf[written..]) {
-            Ok(n) if n > 0 => written += n,
-            Ok(_) => break,
-            Err(e) => return Err(Http3Outcome::H3(e.to_string())),
+        let mut written = 0;
+        while written < write_buf.len() {
+            match conn.send_stream(stream_id).write(&write_buf[written..]) {
+                Ok(n) if n > 0 => written += n,
+                Ok(_) => break,
+                Err(e) => return Err(Http3Outcome::H3(e.to_string())),
+            }
         }
-    }
-    if written < write_buf.len() {
-        return Err(Http3Outcome::H3(format!(
-            "Failed to write complete response headers: stream flow control window exhausted ({written}/{} bytes written)",
-            write_buf.len()
-        )));
-    }
+        let total = write_buf.len();
+        if header_payload.capacity() > SCRATCH_SHRINK_THRESHOLD {
+            *header_payload = BytesMut::with_capacity(INITIAL_RESPONSE_HEADER_CAPACITY);
+        }
+        if write_buf.capacity() > SCRATCH_SHRINK_THRESHOLD {
+            *write_buf = BytesMut::with_capacity(INITIAL_RESPONSE_HEADER_CAPACITY + 16);
+        }
+        if written < total {
+            return Err(Http3Outcome::H3(format!(
+                "Failed to write complete response headers: stream flow control window exhausted ({written}/{total} bytes written)"
+            )));
+        }
+        Ok(())
+    })?;
 
     let is_no_body = response.status.is_informational()
         || response.status == StatusCode::NO_CONTENT
@@ -150,27 +170,38 @@ pub(crate) fn send_response_head(
     transmit_buf: &mut Vec<u8>,
     now: Instant,
 ) -> Result<Vec<OutgoingDatagram>, Http3Outcome> {
-    let mut header_payload = BytesMut::new();
-    encode_qpack_response(status, headers, &mut header_payload);
-    let header_frame = Http3Frame::Headers(header_payload.freeze());
+    H3_RESP_SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (header_payload, write_buf) = &mut *guard;
+        header_payload.clear();
+        write_buf.clear();
+        encode_qpack_response(status, headers, header_payload);
+        encode_varint(frame_id::HEADERS, write_buf);
+        encode_varint(header_payload.len() as u64, write_buf);
+        write_buf.extend_from_slice(header_payload);
 
-    let mut write_buf = BytesMut::with_capacity(INITIAL_RESPONSE_HEADER_CAPACITY);
-    encode_frame(&header_frame, &mut write_buf);
-
-    let mut written = 0;
-    while written < write_buf.len() {
-        match conn.send_stream(stream_id).write(&write_buf[written..]) {
-            Ok(n) if n > 0 => written += n,
-            Ok(_) => break,
-            Err(e) => return Err(Http3Outcome::H3(e.to_string())),
+        let mut written = 0;
+        while written < write_buf.len() {
+            match conn.send_stream(stream_id).write(&write_buf[written..]) {
+                Ok(n) if n > 0 => written += n,
+                Ok(_) => break,
+                Err(e) => return Err(Http3Outcome::H3(e.to_string())),
+            }
         }
-    }
-    if written < write_buf.len() {
-        return Err(Http3Outcome::H3(format!(
-            "Failed to write complete response headers: stream flow control window exhausted ({written}/{} bytes written)",
-            write_buf.len()
-        )));
-    }
+        let total = write_buf.len();
+        if header_payload.capacity() > SCRATCH_SHRINK_THRESHOLD {
+            *header_payload = BytesMut::with_capacity(INITIAL_RESPONSE_HEADER_CAPACITY);
+        }
+        if write_buf.capacity() > SCRATCH_SHRINK_THRESHOLD {
+            *write_buf = BytesMut::with_capacity(INITIAL_RESPONSE_HEADER_CAPACITY + 16);
+        }
+        if written < total {
+            return Err(Http3Outcome::H3(format!(
+                "Failed to write complete response headers: stream flow control window exhausted ({written}/{total} bytes written)"
+            )));
+        }
+        Ok(())
+    })?;
 
     let mut outgoing = Vec::new();
     drain_transmits(conn, now, transmit_buf, &mut outgoing);

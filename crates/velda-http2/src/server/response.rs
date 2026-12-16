@@ -9,7 +9,7 @@ use velda_core::memory::header::{HeaderWorkspace, X_REQUEST_ID};
 use velda_core::{Body, L7Response};
 
 use super::connection::ServerCmd;
-use crate::headers::sanitize_workspace_headers;
+use crate::headers::{sanitize_workspace_headers, sanitize_workspace_headers_owned};
 use crate::outcome::Http2Outcome;
 use crate::proto::frame::H2ErrorCode;
 
@@ -67,7 +67,33 @@ impl Http2Responder {
     }
 
     pub fn send_response_owned(&mut self, response: L7Response) -> Result<(), Http2Outcome> {
-        self.send_parts(response.status, &response.headers, &response.body)
+        self.last_status = response.status.as_u16();
+        let is_no_body = response.status.is_informational()
+            || response.status == StatusCode::NO_CONTENT
+            || response.status == StatusCode::NOT_MODIFIED;
+        let body_bytes = if is_no_body || response.body.is_empty() {
+            Bytes::new()
+        } else {
+            self.last_bytes_tx += response.body.len() as u64;
+            match response.body {
+                Body::Bytes(b) => b,
+                other => other.to_bytes(),
+            }
+        };
+
+        let mut ws = sanitize_workspace_headers_owned(response.headers);
+        self.inject_metadata_headers(&mut ws);
+
+        self.cmd_tx
+            .send(ServerCmd::SendResponse {
+                stream_id: self.stream_id,
+                status: response.status,
+                headers: ws,
+                body: body_bytes,
+                end_stream: true,
+                cancel_upload: false,
+            })
+            .map_err(|_| Http2Outcome::ConnectionClosed)
     }
 
     pub fn send_response_and_cancel_upload(

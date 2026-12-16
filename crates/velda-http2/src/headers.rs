@@ -137,6 +137,15 @@ pub fn sanitize_workspace_headers(headers: &HeaderWorkspace) -> HeaderWorkspace 
     out
 }
 
+#[inline]
+pub fn sanitize_workspace_headers_owned(headers: HeaderWorkspace) -> HeaderWorkspace {
+    let mask = headers.proto_mask();
+    if h2_is_indexed(mask) && (mask & H2_DISALLOWED_MASK) == 0 {
+        return headers;
+    }
+    sanitize_workspace_headers(&headers)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -180,9 +180,9 @@ pub(crate) async fn serve_h1(
             velda_http1::server::request::Http1BodyFraming::ContentLength(body_len) => {
                 if body_len > upstream.config.max_body_size {
                     lease.mark_closed();
-                    let err_resp = L7Response::from_bytes(
+                    let err_resp = L7Response::from_static(
                         StatusCode::PAYLOAD_TOO_LARGE,
-                        b"413 Payload Too Large\n".to_vec(),
+                        b"413 Payload Too Large\n",
                     );
                     let _ = responder.send_response(&err_resp);
                     return PipeOutcome::http(
@@ -256,9 +256,9 @@ pub(crate) async fn serve_h1(
                 }
                 if failed {
                     lease.mark_closed();
-                    let err_resp = L7Response::from_bytes(
+                    let err_resp = L7Response::from_static(
                         StatusCode::BAD_GATEWAY,
-                        b"502 Bad Gateway: upstream chunked read failed\n".to_vec(),
+                        b"502 Bad Gateway: upstream chunked read failed\n",
                     );
                     let _ = responder.send_response(&err_resp);
                     return PipeOutcome::http(
@@ -321,20 +321,15 @@ async fn forward_buffered(
     plan: &velda_plugin::RoutePluginPlan,
 ) -> Result<(), Http2Outcome> {
     let is_head = req_head.method == velda_core::HttpMethod::Head;
-    let has_body = !body.is_empty();
-    let (response_fut, mut send_stream) = client
-        .send_request_reusable(
+    let body_opt = (!body.is_empty()).then(|| body.to_bytes());
+    let mut response = client
+        .send_buffered_reusable(
             req_head.method,
             &mut req_head.uri,
             &mut req_head.headers,
-            !has_body,
+            body_opt,
         )
         .await?;
-    if has_body {
-        send_stream.send_data(body.to_bytes(), true)?;
-    }
-
-    let mut response = response_fut.await?;
 
     if velda_http2::headers::h2_has_bit(
         response.headers.proto_mask(),
@@ -357,7 +352,14 @@ async fn forward_buffered(
         || response.status == StatusCode::NO_CONTENT
         || response.status == StatusCode::NOT_MODIFIED;
 
-    let resp_body = if is_head || is_no_body_status || response.body.is_end_stream() {
+    let resp_body = if is_head || is_no_body_status {
+        Body::Empty
+    } else if let Some(inline) = response.body.take_inline_eof() {
+        if inline.len() > config.max_body_size {
+            return Err(Http2Outcome::PayloadTooLarge(inline.len()));
+        }
+        Body::Bytes(inline)
+    } else if response.body.is_end_stream() {
         Body::Empty
     } else if let Some(first_chunk) = response.body.recv_chunk().await? {
         let len = first_chunk.len();

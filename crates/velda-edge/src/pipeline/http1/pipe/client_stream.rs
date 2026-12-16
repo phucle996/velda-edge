@@ -628,9 +628,9 @@ where
         .and_then(|v| velda_http1::wire::parse_ascii_digits(v.as_bytes()).ok())
         .unwrap_or(0);
     if expected_len > max_body_size {
-        let err_resp = Http1ServerResponse::from_bytes(
+        let err_resp = Http1ServerResponse::from_static(
             StatusCode::PAYLOAD_TOO_LARGE,
-            b"413 Payload Too Large\n".to_vec(),
+            b"413 Payload Too Large\n",
         );
         conn.close_requested = true;
         conn.send_response(&err_resp).await?;
@@ -644,9 +644,9 @@ where
         .map_err(|_| Http1Outcome::ConnectionClosed)?
     {
         if resp_body.len() + chunk.len() > max_body_size {
-            let err_resp = Http1ServerResponse::from_bytes(
+            let err_resp = Http1ServerResponse::from_static(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                b"413 Payload Too Large\n".to_vec(),
+                b"413 Payload Too Large\n",
             );
             conn.close_requested = true;
             conn.send_response(&err_resp).await?;

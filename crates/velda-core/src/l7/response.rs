@@ -48,6 +48,16 @@ impl L7Response {
     }
 
     #[inline]
+    pub fn from_static(status: StatusCode, body: &'static [u8]) -> Self {
+        Self {
+            status,
+            version: Version::HTTP_11,
+            headers: HeaderWorkspace::default(),
+            body: Body::Bytes(bytes::Bytes::from_static(body)),
+        }
+    }
+
+    #[inline]
     pub fn from_region(status: StatusCode, region: crate::memory::ArenaRegion, len: usize) -> Self {
         Self {
             status,

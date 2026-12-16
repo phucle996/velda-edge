@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use velda_container::{MAX_ETP_REQUEST_BYTES, decode_etp_request, encode_etp_response};
+use velda_container::{MAX_ETP_REQUEST_BYTES, decode_etp_request, encode_etp_response_into};
 use velda_etp::EtpInvokeReq;
 use velda_sock::Connection;
 
@@ -73,6 +73,7 @@ async fn serve_vetp_stream<S>(
     let mut hdr = [0u8; REQ_HDR_LEN];
     let mut key_buf = [0u8; MAX_KEY_LEN];
     let mut payload = Vec::with_capacity(1024);
+    let mut resp_buf = Vec::with_capacity(1024);
 
     loop {
         match tokio::time::timeout(idle_timeout, stream.read_exact(&mut hdr)).await {
@@ -147,16 +148,21 @@ async fn serve_vetp_stream<S>(
         };
 
         if (flags & VETP_FLAG_PING) != 0 {
-            let etp_id_bytes = target.etp_id.as_bytes().to_vec();
+            let etp_id_len = target.etp_id.len();
+            resp_buf.clear();
+            resp_buf.reserve(RESP_HDR_LEN + etp_id_len);
+            resp_buf.extend_from_slice(&VETP_MAGIC);
+            resp_buf.push(VETP_VERSION);
+            resp_buf.push(VETP_GW_OK);
+            resp_buf.extend_from_slice(&0u16.to_le_bytes());
+            resp_buf.extend_from_slice(&(etp_id_len as u32).to_le_bytes());
+            resp_buf.extend_from_slice(target.etp_id.as_bytes());
             drop(rt);
             if payload.capacity() > 65_536 {
                 payload.clear();
                 payload.shrink_to(4096);
             }
-            if write_vetp_resp(&mut stream, VETP_GW_OK, &etp_id_bytes)
-                .await
-                .is_err()
-            {
+            if stream.write_all(&resp_buf).await.is_err() || stream.flush().await.is_err() {
                 return;
             }
             continue;
@@ -181,17 +187,27 @@ async fn serve_vetp_stream<S>(
             payload.clear();
             payload.shrink_to(4096);
         }
-        let meta_refs: Vec<(&[u8], &[u8])> = resp
-            .meta
-            .iter()
-            .map(|(k, v)| (k.as_slice(), v.as_slice()))
-            .collect();
-        let encoded = encode_etp_response(resp.status, resp.flags, &meta_refs, &resp.body);
-        if write_vetp_resp(&mut stream, VETP_GW_OK, &encoded)
-            .await
-            .is_err()
-        {
+        resp_buf.clear();
+        resp_buf.resize(RESP_HDR_LEN, 0);
+        encode_etp_response_into(
+            resp.status,
+            resp.flags,
+            &resp.meta,
+            &resp.body,
+            &mut resp_buf,
+        );
+        let body_len = (resp_buf.len() - RESP_HDR_LEN) as u32;
+        resp_buf[0..4].copy_from_slice(&VETP_MAGIC);
+        resp_buf[4] = VETP_VERSION;
+        resp_buf[5] = VETP_GW_OK;
+        resp_buf[6..8].copy_from_slice(&0u16.to_le_bytes());
+        resp_buf[8..12].copy_from_slice(&body_len.to_le_bytes());
+        if stream.write_all(&resp_buf).await.is_err() || stream.flush().await.is_err() {
             return;
+        }
+        if resp_buf.capacity() > 65_536 {
+            resp_buf.clear();
+            resp_buf.shrink_to(4096);
         }
     }
 }

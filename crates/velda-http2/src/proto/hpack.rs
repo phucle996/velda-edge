@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use bytes::{BufMut, Bytes, BytesMut};
@@ -9,9 +8,10 @@ use velda_core::memory::header::{
 };
 
 use crate::proto::frame::H2ErrorCode;
-use crate::proto::huffman::{decode_huffman_bytes, encode_huffman, encoded_huffman_len};
+use crate::proto::huffman::{decode_huffman_into, encode_huffman, encoded_huffman_len};
 
 pub(crate) const DEFAULT_HEADER_TABLE_SIZE: usize = 4096;
+const HPACK_SLAB_BYTES: usize = 16 * 1024;
 
 #[rustfmt::skip]
 static STATIC_TABLE: [(&str, &str); 61] = [
@@ -183,6 +183,7 @@ struct DynamicEntry {
     name: Bytes,
     value: Bytes,
     hname: Option<HeaderName>,
+    hval: Option<HeaderValue>,
     wire_size: usize,
 }
 
@@ -213,7 +214,14 @@ impl HpackDynamicTable {
         }
     }
 
-    fn insert(&mut self, name: Bytes, value: Bytes, hname: Option<HeaderName>, key_hash: u64) {
+    fn insert(
+        &mut self,
+        name: Bytes,
+        value: Bytes,
+        hname: Option<HeaderName>,
+        hval: Option<HeaderValue>,
+        key_hash: u64,
+    ) {
         let entry_size = name.len().saturating_add(value.len()).saturating_add(32);
         if entry_size > self.max_size {
             self.entries.clear();
@@ -233,6 +241,7 @@ impl HpackDynamicTable {
             name,
             value,
             hname,
+            hval,
             wire_size: entry_size,
         });
         self.size += entry_size;
@@ -261,6 +270,7 @@ pub struct HpackDecoder {
     table: HpackDynamicTable,
     protocol_max_table_size: usize,
     max_header_list_size: usize,
+    slab: BytesMut,
 }
 
 impl Default for HpackDecoder {
@@ -275,7 +285,22 @@ impl HpackDecoder {
             table: HpackDynamicTable::new(max_table_size),
             protocol_max_table_size: max_table_size,
             max_header_list_size,
+            slab: BytesMut::with_capacity(HPACK_SLAB_BYTES),
         }
+    }
+
+    #[inline(always)]
+    fn ensure_slab(&mut self, needed: usize) {
+        if self.slab.capacity() < needed {
+            self.slab.reserve(needed.max(HPACK_SLAB_BYTES));
+        }
+    }
+
+    #[inline(always)]
+    fn slab_copy(&mut self, src: &[u8]) -> Bytes {
+        self.ensure_slab(src.len());
+        self.slab.extend_from_slice(src);
+        self.slab.split().freeze()
     }
 
     pub fn set_max_table_size(&mut self, max_table_size: usize) {
@@ -331,7 +356,9 @@ impl HpackDecoder {
                     HeaderValue::from_static("http")
                 };
 
-                if let Ok(ip_val) = HeaderValue::from_bytes(&peer_ip_buf[..len]) {
+                if let Ok(ip_val) =
+                    HeaderValue::from_maybe_shared(self.slab_copy(&peer_ip_buf[..len]))
+                {
                     decoded
                         .headers
                         .push_prehashed(KEY_X_REAL_IP, X_REAL_IP, ip_val.clone());
@@ -360,9 +387,9 @@ impl HpackDecoder {
         let mut pseudo_mask = 0u8;
         let mut pseudo_seq = [0u8; 4];
         let mut pseudo_seq_len = 0usize;
-        let mut raw_path: Option<String> = None;
-        let mut raw_authority: Option<String> = None;
-        let mut raw_scheme: Option<String> = None;
+        let mut raw_path: Option<Bytes> = None;
+        let mut raw_authority: Option<Bytes> = None;
+        let mut raw_scheme: Option<Bytes> = None;
 
         while !slice.is_empty() {
             let first = slice[0];
@@ -412,7 +439,7 @@ impl HpackDecoder {
 
                 let (name_bytes, name_key, h2_bit, pre_hname) =
                     self.decode_name_spec(name_idx, &mut slice)?;
-                let val_bytes = decode_hpack_string(&mut slice)?;
+                let val_bytes = self.decode_hpack_string(&mut slice)?;
                 let wire_size = name_bytes
                     .len()
                     .saturating_add(val_bytes.len())
@@ -420,10 +447,14 @@ impl HpackDecoder {
                 header_list_bytes =
                     account_header_size(header_list_bytes, wire_size, self.max_header_list_size)?;
 
+                let pre_hval = (!name_bytes.starts_with(b":"))
+                    .then(|| HeaderValue::from_maybe_shared(val_bytes.clone()).ok())
+                    .flatten();
                 self.table.insert(
                     name_bytes.clone(),
                     val_bytes.clone(),
                     pre_hname.clone(),
+                    pre_hval.clone(),
                     name_key,
                 );
 
@@ -433,6 +464,7 @@ impl HpackDecoder {
                     name_bytes,
                     val_bytes,
                     hname: pre_hname,
+                    hval: pre_hval,
                     wire_size,
                 };
                 apply_resolved_header(
@@ -485,7 +517,7 @@ impl HpackDecoder {
 
                 let (name_bytes, name_key, h2_bit, pre_hname) =
                     self.decode_name_spec(name_idx, &mut slice)?;
-                let val_bytes = decode_hpack_string(&mut slice)?;
+                let val_bytes = self.decode_hpack_string(&mut slice)?;
                 let wire_size = name_bytes
                     .len()
                     .saturating_add(val_bytes.len())
@@ -499,6 +531,7 @@ impl HpackDecoder {
                     name_bytes,
                     val_bytes,
                     hname: pre_hname,
+                    hval: None,
                     wire_size,
                 };
                 apply_resolved_header(
@@ -526,18 +559,24 @@ impl HpackDecoder {
         decoded.has_scheme = raw_scheme.is_some();
 
         if let Some(path) = raw_path {
-            let uri_str = if let (Some(scheme), Some(auth)) = (raw_scheme, raw_authority) {
-                Cow::Owned(format!("{scheme}://{auth}{path}"))
+            let uri_bytes = if let (Some(scheme), Some(auth)) = (raw_scheme, raw_authority) {
+                let total_len = scheme.len() + 3 + auth.len() + path.len();
+                self.ensure_slab(total_len);
+                self.slab.extend_from_slice(&scheme);
+                self.slab.extend_from_slice(b"://");
+                self.slab.extend_from_slice(&auth);
+                self.slab.extend_from_slice(&path);
+                self.slab.split().freeze()
             } else {
-                Cow::Borrowed(path.as_str())
+                path
             };
-            let u = uri_str.parse::<Uri>().map_err(|_| HpackError {
+            let u = Uri::from_maybe_shared(uri_bytes).map_err(|_| HpackError {
                 code: H2ErrorCode::PROTOCOL_ERROR,
                 msg: "invalid :path or authority URI in HTTP/2 headers",
             })?;
             decoded.uri = Some(u);
         } else if let Some(auth) = raw_authority {
-            let u = auth.parse::<Uri>().map_err(|_| HpackError {
+            let u = Uri::from_maybe_shared(auth).map_err(|_| HpackError {
                 code: H2ErrorCode::PROTOCOL_ERROR,
                 msg: "invalid :authority URI in HTTP/2 headers",
             })?;
@@ -571,12 +610,17 @@ impl HpackDecoder {
                     .and_then(|u| u.authority().map(|a| a.as_str()).or_else(|| u.host()))
             });
 
-            if let Some(h) = host_str
-                && let Ok(hv) = HeaderValue::from_str(h)
-            {
-                decoded
-                    .headers
-                    .push_prehashed(KEY_X_FORWARDED_HOST, X_FORWARDED_HOST, hv);
+            if let Some(h) = host_str {
+                let hv = if let Some(ref existing) = host_hdr {
+                    Ok(existing.clone())
+                } else {
+                    HeaderValue::from_maybe_shared(self.slab_copy(h.as_bytes()))
+                };
+                if let Ok(hv) = hv {
+                    decoded
+                        .headers
+                        .push_prehashed(KEY_X_FORWARDED_HOST, X_FORWARDED_HOST, hv);
+                }
             }
 
             let mut fwd_buf = [0u8; 256];
@@ -627,7 +671,7 @@ impl HpackDecoder {
 
             let written = 256 - rem.len();
             if let Some(fwd_bytes) = fwd_buf.get(..written)
-                && let Ok(val) = HeaderValue::from_bytes(fwd_bytes)
+                && let Ok(val) = HeaderValue::from_maybe_shared(self.slab_copy(fwd_bytes))
             {
                 decoded
                     .headers
@@ -649,7 +693,9 @@ impl HpackDecoder {
         if idx <= STATIC_TABLE.len() {
             let t_idx = idx - 1;
             let (name, val) = STATIC_TABLE[t_idx];
-            let hname = (!name.starts_with(':')).then(|| HeaderName::from_static(name));
+            let is_pseudo = name.starts_with(':');
+            let hname = (!is_pseudo).then(|| HeaderName::from_static(name));
+            let hval = (!is_pseudo).then(|| HeaderValue::from_static(val));
             let wire_size = name.len() + val.len() + 32;
             return Ok(ResolvedHeader {
                 key_hash: STATIC_TABLE_KEYS[t_idx],
@@ -657,6 +703,7 @@ impl HpackDecoder {
                 name_bytes: Bytes::from_static(name.as_bytes()),
                 val_bytes: Bytes::from_static(val.as_bytes()),
                 hname,
+                hval,
                 wire_size,
             });
         }
@@ -671,17 +718,18 @@ impl HpackDecoder {
             name_bytes: entry.name.clone(),
             val_bytes: entry.value.clone(),
             hname: entry.hname.clone(),
+            hval: entry.hval.clone(),
             wire_size: entry.wire_size,
         })
     }
 
     fn decode_name_spec(
-        &self,
+        &mut self,
         name_idx: u64,
         slice: &mut &[u8],
     ) -> Result<(Bytes, u64, u32, Option<HeaderName>), HpackError> {
         if name_idx == 0 {
-            let name_bytes = decode_hpack_string(slice)?;
+            let name_bytes = self.decode_hpack_string(slice)?;
             if name_bytes.iter().any(|b| b.is_ascii_uppercase()) {
                 return Err(HpackError {
                     code: H2ErrorCode::PROTOCOL_ERROR,
@@ -729,6 +777,43 @@ impl HpackDecoder {
             entry.hname.clone(),
         ))
     }
+
+    #[inline]
+    fn decode_hpack_string(&mut self, slice: &mut &[u8]) -> Result<Bytes, HpackError> {
+        let &first = slice.first().ok_or(HpackError {
+            code: H2ErrorCode::COMPRESSION_ERROR,
+            msg: "truncated HPACK string length",
+        })?;
+        let is_huffman = (first & 0x80) != 0;
+        let (str_len_u64, consumed) = decode_prefixed_int(slice, 7).ok_or(HpackError {
+            code: H2ErrorCode::COMPRESSION_ERROR,
+            msg: "malformed HPACK string length",
+        })?;
+        let len = usize::try_from(str_len_u64).map_err(|_| HpackError {
+            code: H2ErrorCode::COMPRESSION_ERROR,
+            msg: "HPACK string length overflow",
+        })?;
+        let rest = &slice[consumed..];
+        let Some((raw, tail)) = rest.split_at_checked(len) else {
+            return Err(HpackError {
+                code: H2ErrorCode::COMPRESSION_ERROR,
+                msg: "truncated HPACK string payload",
+            });
+        };
+        *slice = tail;
+
+        if is_huffman {
+            let max_out = raw.len().saturating_mul(2);
+            self.ensure_slab(max_out);
+            decode_huffman_into(raw, &mut self.slab).ok_or(HpackError {
+                code: H2ErrorCode::COMPRESSION_ERROR,
+                msg: "invalid HPACK Huffman string",
+            })?;
+            Ok(self.slab.split().freeze())
+        } else {
+            Ok(self.slab_copy(raw))
+        }
+    }
 }
 
 struct ResolvedHeader {
@@ -737,6 +822,7 @@ struct ResolvedHeader {
     name_bytes: Bytes,
     val_bytes: Bytes,
     hname: Option<HeaderName>,
+    hval: Option<HeaderValue>,
     wire_size: usize,
 }
 
@@ -766,9 +852,9 @@ fn apply_resolved_header(
     rem_slots: &mut usize,
     decoded: &mut DecodedH2Headers,
     xff_chain: &mut Vec<u8>,
-    raw_path: &mut Option<String>,
-    raw_authority: &mut Option<String>,
-    raw_scheme: &mut Option<String>,
+    raw_path: &mut Option<Bytes>,
+    raw_authority: &mut Option<Bytes>,
+    raw_scheme: &mut Option<Bytes>,
 ) -> Result<(), HpackError> {
     if resolved.name_bytes.starts_with(b":") {
         if *saw_regular_header {
@@ -811,11 +897,13 @@ fn apply_resolved_header(
                     pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_PATH;
                     *pseudo_seq_len += 1;
                 }
-                let s = std::str::from_utf8(&resolved.val_bytes).map_err(|_| HpackError {
-                    code: H2ErrorCode::PROTOCOL_ERROR,
-                    msg: "non-UTF8 :path pseudo-header",
-                })?;
-                *raw_path = Some(s.to_owned());
+                if std::str::from_utf8(&resolved.val_bytes).is_err() {
+                    return Err(HpackError {
+                        code: H2ErrorCode::PROTOCOL_ERROR,
+                        msg: "non-UTF8 :path pseudo-header",
+                    });
+                }
+                *raw_path = Some(resolved.val_bytes);
             }
             b":scheme" => {
                 if (*pseudo_mask & 0x04) != 0 {
@@ -829,11 +917,13 @@ fn apply_resolved_header(
                     pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_SCHEME;
                     *pseudo_seq_len += 1;
                 }
-                let s = std::str::from_utf8(&resolved.val_bytes).map_err(|_| HpackError {
-                    code: H2ErrorCode::PROTOCOL_ERROR,
-                    msg: "non-UTF8 :scheme pseudo-header",
-                })?;
-                *raw_scheme = Some(s.to_owned());
+                if std::str::from_utf8(&resolved.val_bytes).is_err() {
+                    return Err(HpackError {
+                        code: H2ErrorCode::PROTOCOL_ERROR,
+                        msg: "non-UTF8 :scheme pseudo-header",
+                    });
+                }
+                *raw_scheme = Some(resolved.val_bytes);
             }
             b":authority" => {
                 if (*pseudo_mask & 0x08) != 0 {
@@ -847,11 +937,13 @@ fn apply_resolved_header(
                     pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_AUTHORITY;
                     *pseudo_seq_len += 1;
                 }
-                let s = std::str::from_utf8(&resolved.val_bytes).map_err(|_| HpackError {
-                    code: H2ErrorCode::PROTOCOL_ERROR,
-                    msg: "non-UTF8 :authority pseudo-header",
-                })?;
-                *raw_authority = Some(s.to_owned());
+                if std::str::from_utf8(&resolved.val_bytes).is_err() {
+                    return Err(HpackError {
+                        code: H2ErrorCode::PROTOCOL_ERROR,
+                        msg: "non-UTF8 :authority pseudo-header",
+                    });
+                }
+                *raw_authority = Some(resolved.val_bytes.clone());
                 if let Ok(hv) = HeaderValue::from_maybe_shared(resolved.val_bytes)
                     && (*h2_mask & crate::headers::H2_BIT_HOST) == 0
                 {
@@ -941,10 +1033,13 @@ fn apply_resolved_header(
         }
     }
 
-    let hval = HeaderValue::from_maybe_shared(resolved.val_bytes).map_err(|_| HpackError {
-        code: H2ErrorCode::PROTOCOL_ERROR,
-        msg: "invalid HTTP/2 header value bytes",
-    })?;
+    let hval = match resolved.hval {
+        Some(v) => v,
+        None => HeaderValue::from_maybe_shared(resolved.val_bytes).map_err(|_| HpackError {
+            code: H2ErrorCode::PROTOCOL_ERROR,
+            msg: "invalid HTTP/2 header value bytes",
+        })?,
+    };
 
     if resolved.key_hash == KEY_TE
         && hname == http::header::TE
@@ -963,8 +1058,8 @@ fn apply_resolved_header(
             code: H2ErrorCode::PROTOCOL_ERROR,
             msg: "non-ASCII Host header in HTTP/2",
         })?;
-        if let Some(auth) = raw_authority.as_deref() {
-            if !host_str.eq_ignore_ascii_case(auth) {
+        if let Some(auth_bytes) = raw_authority.as_deref() {
+            if !host_str.as_bytes().eq_ignore_ascii_case(auth_bytes) {
                 return Err(HpackError {
                     code: H2ErrorCode::PROTOCOL_ERROR,
                     msg: "HTTP/2 Host header mismatches :authority",
@@ -1023,6 +1118,7 @@ fn apply_resolved_header(
 #[derive(Debug, Clone)]
 pub struct HpackEncoder {
     table: HpackDynamicTable,
+    slab: BytesMut,
 }
 
 impl Default for HpackEncoder {
@@ -1035,6 +1131,7 @@ impl HpackEncoder {
     pub fn new(peer_max_table_size: usize) -> Self {
         Self {
             table: HpackDynamicTable::new(peer_max_table_size),
+            slab: BytesMut::with_capacity(4096),
         }
     }
 
@@ -1176,12 +1273,15 @@ impl HpackEncoder {
                 .then(|| HeaderName::from_bytes(name).ok())
                 .flatten();
             let key_hash = header_key(name);
-            self.table.insert(
-                Bytes::copy_from_slice(name),
-                Bytes::copy_from_slice(value),
-                hname,
-                key_hash,
-            );
+            let need = name.len().saturating_add(value.len());
+            if self.slab.capacity() < need {
+                self.slab.reserve(need.max(4096));
+            }
+            self.slab.extend_from_slice(name);
+            let name_b = self.slab.split().freeze();
+            self.slab.extend_from_slice(value);
+            let val_b = self.slab.split().freeze();
+            self.table.insert(name_b, val_b, hname, None, key_hash);
         }
     }
 }
@@ -1278,41 +1378,6 @@ fn encode_prefixed_int(val: u64, prefix_bits: u8, first_byte_prefix: u8, dst: &m
             rem >>= 7;
         }
         dst.put_u8(rem as u8);
-    }
-}
-
-#[inline]
-fn decode_hpack_string(slice: &mut &[u8]) -> Result<Bytes, HpackError> {
-    let &first = slice.first().ok_or(HpackError {
-        code: H2ErrorCode::COMPRESSION_ERROR,
-        msg: "truncated HPACK string length",
-    })?;
-    let is_huffman = (first & 0x80) != 0;
-    let (str_len_u64, consumed) = decode_prefixed_int(slice, 7).ok_or(HpackError {
-        code: H2ErrorCode::COMPRESSION_ERROR,
-        msg: "malformed HPACK string length",
-    })?;
-    let len = usize::try_from(str_len_u64).map_err(|_| HpackError {
-        code: H2ErrorCode::COMPRESSION_ERROR,
-        msg: "HPACK string length overflow",
-    })?;
-    let rest = &slice[consumed..];
-    let Some((raw, tail)) = rest.split_at_checked(len) else {
-        return Err(HpackError {
-            code: H2ErrorCode::COMPRESSION_ERROR,
-            msg: "truncated HPACK string payload",
-        });
-    };
-    *slice = tail;
-
-    if is_huffman {
-        let decoded = decode_huffman_bytes(raw).ok_or(HpackError {
-            code: H2ErrorCode::COMPRESSION_ERROR,
-            msg: "invalid HPACK Huffman string",
-        })?;
-        Ok(Bytes::from(decoded))
-    } else {
-        Ok(Bytes::copy_from_slice(raw))
     }
 }
 

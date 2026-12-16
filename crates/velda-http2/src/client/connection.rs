@@ -29,6 +29,41 @@ type ClientHeadAck = (
     HeaderWorkspace,
 );
 type ClientHeadReply = Result<ClientHeadAck, (Http2Outcome, Uri, HeaderWorkspace)>;
+type ClientBufferedReply =
+    Result<(Http2ClientResponse, Uri, HeaderWorkspace), (Http2Outcome, Uri, HeaderWorkspace)>;
+
+enum ClientResponseTx {
+    Streaming(oneshot::Sender<Result<Http2ClientResponse, Http2Outcome>>),
+    Buffered {
+        tx: oneshot::Sender<ClientBufferedReply>,
+        uri: Uri,
+        headers: HeaderWorkspace,
+    },
+}
+
+impl ClientResponseTx {
+    fn send_ok(self, resp: Http2ClientResponse) {
+        match self {
+            Self::Streaming(tx) => {
+                let _ = tx.send(Ok(resp));
+            }
+            Self::Buffered { tx, uri, headers } => {
+                let _ = tx.send(Ok((resp, uri, headers)));
+            }
+        }
+    }
+
+    fn send_err(self, err: Http2Outcome) {
+        match self {
+            Self::Streaming(tx) => {
+                let _ = tx.send(Err(err));
+            }
+            Self::Buffered { tx, uri, headers } => {
+                let _ = tx.send(Err((err, uri, headers)));
+            }
+        }
+    }
+}
 
 enum ClientCmd {
     SendRequest {
@@ -37,8 +72,16 @@ enum ClientCmd {
         headers: HeaderWorkspace,
         end_stream: bool,
         sid_tx: oneshot::Sender<ClientHeadReply>,
-        queued_send_bytes: Arc<AtomicUsize>,
-        send_notify: Arc<Notify>,
+        queued_send_bytes: Option<Arc<AtomicUsize>>,
+        send_notify: Option<Arc<Notify>>,
+        stream_max_body: usize,
+    },
+    SendBufferedRequest {
+        method: velda_core::HttpMethod,
+        uri: Uri,
+        headers: HeaderWorkspace,
+        body: Option<Bytes>,
+        resp_tx: oneshot::Sender<ClientBufferedReply>,
         stream_max_body: usize,
     },
     SendData {
@@ -61,12 +104,11 @@ enum ClientCmd {
 }
 
 struct ActiveClientStream {
-    head_tx: Option<oneshot::Sender<Result<Http2ClientResponse, Http2Outcome>>>,
-    body_rx: Option<mpsc::UnboundedReceiver<Result<BodyEvent, Http2Outcome>>>,
-    body_tx: mpsc::UnboundedSender<Result<BodyEvent, Http2Outcome>>,
+    head_tx: Option<ClientResponseTx>,
+    body_tx: Option<mpsc::UnboundedSender<Result<BodyEvent, Http2Outcome>>>,
     cmd_tx: mpsc::UnboundedSender<ClientCmd>,
-    queued_send_bytes: Arc<AtomicUsize>,
-    send_notify: Arc<Notify>,
+    queued_send_bytes: Option<Arc<AtomicUsize>>,
+    send_notify: Option<Arc<Notify>>,
     max_body_size: usize,
 }
 
@@ -136,6 +178,52 @@ impl Http2Client {
             .await
     }
 
+    pub async fn send_buffered_reusable(
+        &self,
+        method: impl Into<velda_core::HttpMethod>,
+        uri: &mut Uri,
+        headers: &mut HeaderWorkspace,
+        body: Option<Bytes>,
+    ) -> Result<Http2ClientResponse, Http2Outcome> {
+        let method = method.into();
+        if !self.is_healthy() {
+            return Err(Http2Outcome::ConnectionClosed);
+        }
+        let (resp_tx, resp_rx) = oneshot::channel();
+        let owned_uri = std::mem::take(uri);
+        let owned_headers = std::mem::replace(headers, HeaderWorkspace::detached());
+        if let Err(mpsc::error::SendError(ClientCmd::SendBufferedRequest {
+            uri: returned_uri,
+            headers: returned_headers,
+            ..
+        })) = self.cmd_tx.send(ClientCmd::SendBufferedRequest {
+            method,
+            uri: owned_uri,
+            headers: owned_headers,
+            body,
+            resp_tx,
+            stream_max_body: self.default_max_body_size,
+        }) {
+            *uri = returned_uri;
+            *headers = returned_headers;
+            return Err(Http2Outcome::ConnectionClosed);
+        }
+
+        match resp_rx.await {
+            Ok(Ok((resp, returned_uri, returned_headers))) => {
+                *uri = returned_uri;
+                *headers = returned_headers;
+                Ok(resp)
+            }
+            Ok(Err((err, returned_uri, returned_headers))) => {
+                *uri = returned_uri;
+                *headers = returned_headers;
+                Err(err)
+            }
+            Err(_) => Err(Http2Outcome::ConnectionClosed),
+        }
+    }
+
     pub async fn send_request_reusable(
         &self,
         method: impl Into<velda_core::HttpMethod>,
@@ -148,8 +236,14 @@ impl Http2Client {
             return Err(Http2Outcome::ConnectionClosed);
         }
         let (sid_tx, sid_rx) = oneshot::channel();
-        let queued_send_bytes = Arc::new(AtomicUsize::new(0));
-        let send_notify = Arc::new(Notify::new());
+        let (queued_send_bytes, send_notify) = if end_stream {
+            (None, None)
+        } else {
+            (
+                Some(Arc::new(AtomicUsize::new(0))),
+                Some(Arc::new(Notify::new())),
+            )
+        };
         let owned_uri = std::mem::take(uri);
         let owned_headers = std::mem::replace(headers, HeaderWorkspace::detached());
         if let Err(mpsc::error::SendError(ClientCmd::SendRequest {
@@ -162,8 +256,8 @@ impl Http2Client {
             headers: owned_headers,
             end_stream,
             sid_tx,
-            queued_send_bytes: Arc::clone(&queued_send_bytes),
-            send_notify: Arc::clone(&send_notify),
+            queued_send_bytes: queued_send_bytes.clone(),
+            send_notify: send_notify.clone(),
             stream_max_body: self.default_max_body_size,
         }) {
             *uri = returned_uri;
@@ -223,7 +317,8 @@ pub struct Http2ClientResponse {
 #[derive(Debug)]
 pub struct Http2ClientRecvStream {
     stream_id: u32,
-    body_rx: mpsc::UnboundedReceiver<Result<BodyEvent, Http2Outcome>>,
+    body_rx: Option<mpsc::UnboundedReceiver<Result<BodyEvent, Http2Outcome>>>,
+    inline_body: Option<Bytes>,
     cmd_tx: mpsc::UnboundedSender<ClientCmd>,
     trailers: Option<Box<HeaderWorkspace>>,
     eof: bool,
@@ -232,12 +327,32 @@ pub struct Http2ClientRecvStream {
 }
 
 impl Http2ClientRecvStream {
+    #[inline]
+    pub fn take_inline_eof(&mut self) -> Option<Bytes> {
+        if self.eof {
+            self.inline_body.take()
+        } else {
+            None
+        }
+    }
+
     pub async fn recv_chunk(&mut self) -> Result<Option<Bytes>, Http2Outcome> {
+        if let Some(inline) = self.inline_body.take() {
+            if inline.len() > self.max_body_size {
+                self.eof = true;
+                return Err(Http2Outcome::PayloadTooLarge(inline.len()));
+            }
+            return Ok(Some(inline));
+        }
         if self.eof {
             return Ok(None);
         }
+        let Some(body_rx) = self.body_rx.as_mut() else {
+            self.eof = true;
+            return Ok(None);
+        };
         loop {
-            match self.body_rx.recv().await {
+            match body_rx.recv().await {
                 Some(Ok(BodyEvent::Data(chunk))) => {
                     let len = chunk.len();
                     if len > 0 {
@@ -272,11 +387,22 @@ impl Http2ClientRecvStream {
 
     #[inline]
     pub fn try_recv_chunk(&mut self) -> Result<Option<Option<Bytes>>, Http2Outcome> {
+        if let Some(inline) = self.inline_body.take() {
+            if inline.len() > self.max_body_size {
+                self.eof = true;
+                return Err(Http2Outcome::PayloadTooLarge(inline.len()));
+            }
+            return Ok(Some(Some(inline)));
+        }
         if self.eof {
             return Ok(Some(None));
         }
+        let Some(body_rx) = self.body_rx.as_mut() else {
+            self.eof = true;
+            return Ok(Some(None));
+        };
         loop {
-            match self.body_rx.try_recv() {
+            match body_rx.try_recv() {
                 Ok(Ok(BodyEvent::Data(chunk))) => {
                     let len = chunk.len();
                     if len > 0 {
@@ -312,6 +438,12 @@ impl Http2ClientRecvStream {
 
     pub async fn consume_all(&mut self, max_bytes: usize) -> Result<Bytes, Http2Outcome> {
         self.max_body_size = max_bytes;
+        if let Some(inline) = self.take_inline_eof() {
+            if inline.len() > max_bytes {
+                return Err(Http2Outcome::PayloadTooLarge(inline.len()));
+            }
+            return Ok(inline);
+        }
         let mut out = BytesMut::new();
         while let Some(chunk) = self.recv_chunk().await? {
             out.extend_from_slice(&chunk);
@@ -331,7 +463,11 @@ impl Http2ClientRecvStream {
         if self.eof {
             return Ok(None);
         }
-        while let Some(ev) = self.body_rx.recv().await {
+        let Some(body_rx) = self.body_rx.as_mut() else {
+            self.eof = true;
+            return Ok(None);
+        };
+        while let Some(ev) = body_rx.recv().await {
             match ev? {
                 BodyEvent::Data(_) => {}
                 BodyEvent::Trailers(tr) => {
@@ -346,7 +482,7 @@ impl Http2ClientRecvStream {
 
     #[inline]
     pub fn is_end_stream(&self) -> bool {
-        self.eof
+        self.eof && self.inline_body.is_none()
     }
 }
 
@@ -354,8 +490,8 @@ impl Http2ClientRecvStream {
 pub struct Http2ClientSendStream {
     stream_id: u32,
     cmd_tx: mpsc::UnboundedSender<ClientCmd>,
-    queued_send_bytes: Arc<AtomicUsize>,
-    send_notify: Arc<Notify>,
+    queued_send_bytes: Option<Arc<AtomicUsize>>,
+    send_notify: Option<Arc<Notify>>,
     max_send_buffer_size: usize,
     finished: bool,
 }
@@ -367,8 +503,9 @@ impl Http2ClientSendStream {
             return Ok(());
         }
         self.finished = end_stream;
-        self.queued_send_bytes
-            .fetch_add(data.len(), Ordering::Release);
+        if let Some(ref q) = self.queued_send_bytes {
+            q.fetch_add(data.len(), Ordering::Release);
+        }
         self.cmd_tx
             .send(ClientCmd::SendData {
                 stream_id: self.stream_id,
@@ -382,11 +519,13 @@ impl Http2ClientSendStream {
         if self.finished {
             return Ok(());
         }
-        while self.queued_send_bytes.load(Ordering::Acquire) >= self.max_send_buffer_size {
-            if self.cmd_tx.is_closed() {
-                return Err(Http2Outcome::ConnectionClosed);
+        if let (Some(q), Some(notify)) = (&self.queued_send_bytes, &self.send_notify) {
+            while q.load(Ordering::Acquire) >= self.max_send_buffer_size {
+                if self.cmd_tx.is_closed() {
+                    return Err(Http2Outcome::ConnectionClosed);
+                }
+                notify.notified().await;
             }
-            self.send_notify.notified().await;
         }
         self.send_data(data, end_stream)
     }
@@ -428,12 +567,10 @@ async fn run_client_driver<IO>(
     let mut streams: HashMap<u32, ActiveClientStream> = HashMap::new();
     let mut read_buf = vec![0u8; 32 * 1024];
     let mut write_buf = BytesMut::with_capacity(16 * 1024);
+    let mut events: Vec<H2Event> = Vec::with_capacity(32);
 
     loop {
-        let out = conn.take_outbound();
-        if !out.is_empty() {
-            write_buf.extend_from_slice(&out);
-        }
+        conn.drain_outbound_into(&mut write_buf);
 
         if write_buf.is_empty() && conn.is_draining() && streams.is_empty() {
             break;
@@ -452,19 +589,19 @@ async fn run_client_driver<IO>(
                 match read_res {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        match conn.feed_bytes(&read_buf[..n]) {
-                            Ok(events) => {
+                        match conn.feed_bytes_into(&read_buf[..n], &mut events) {
+                            Ok(()) => {
                                 dispatch_client_events(
-                                    events,
+                                    &mut events,
+                                    &mut conn,
                                     &mut streams,
                                     &healthy,
                                 );
                             }
                             Err(proto_err) => {
                                 healthy.store(false, Ordering::Release);
-                                let err_out = conn.take_outbound();
-                                if !err_out.is_empty() {
-                                    write_buf.extend_from_slice(&err_out);
+                                conn.drain_outbound_into(&mut write_buf);
+                                if !write_buf.is_empty() {
                                     let _ = wr.write_all(&write_buf).await;
                                 }
                                 fail_all_client_streams(
@@ -472,21 +609,7 @@ async fn run_client_driver<IO>(
                                     Http2Outcome::Protocol(proto_err),
                                 );
                                 cmd_rx.close();
-                                while let Ok(cmd) = cmd_rx.try_recv() {
-                                    if let ClientCmd::SendRequest {
-                                        uri,
-                                        headers,
-                                        sid_tx,
-                                        ..
-                                    } = cmd
-                                    {
-                                        let _ = sid_tx.send(Err((
-                                            Http2Outcome::ConnectionClosed,
-                                            uri,
-                                            headers,
-                                        )));
-                                    }
-                                }
+                                drain_failed_client_cmds(&mut cmd_rx);
                                 return;
                             }
                         }
@@ -516,15 +639,29 @@ async fn run_client_driver<IO>(
     }
     fail_all_client_streams(&mut streams, Http2Outcome::ConnectionClosed);
     cmd_rx.close();
+    drain_failed_client_cmds(&mut cmd_rx);
+}
+
+fn drain_failed_client_cmds(cmd_rx: &mut mpsc::UnboundedReceiver<ClientCmd>) {
     while let Ok(cmd) = cmd_rx.try_recv() {
-        if let ClientCmd::SendRequest {
-            uri,
-            headers,
-            sid_tx,
-            ..
-        } = cmd
-        {
-            let _ = sid_tx.send(Err((Http2Outcome::ConnectionClosed, uri, headers)));
+        match cmd {
+            ClientCmd::SendRequest {
+                uri,
+                headers,
+                sid_tx,
+                ..
+            } => {
+                let _ = sid_tx.send(Err((Http2Outcome::ConnectionClosed, uri, headers)));
+            }
+            ClientCmd::SendBufferedRequest {
+                uri,
+                headers,
+                resp_tx,
+                ..
+            } => {
+                let _ = resp_tx.send(Err((Http2Outcome::ConnectionClosed, uri, headers)));
+            }
+            _ => {}
         }
     }
 }
@@ -550,13 +687,11 @@ fn handle_client_cmd(
             match res {
                 Ok(stream_id) => {
                     let (head_tx, head_rx) = oneshot::channel();
-                    let (body_tx, body_rx) = mpsc::unbounded_channel();
                     streams.insert(
                         stream_id,
                         ActiveClientStream {
-                            head_tx: Some(head_tx),
-                            body_rx: Some(body_rx),
-                            body_tx,
+                            head_tx: Some(ClientResponseTx::Streaming(head_tx)),
+                            body_tx: None,
                             cmd_tx: cmd_tx.clone(),
                             queued_send_bytes,
                             send_notify,
@@ -566,19 +701,46 @@ fn handle_client_cmd(
                     let _ = sid_tx.send(Ok((stream_id, head_rx, uri, headers)));
                 }
                 Err(pe) => {
-                    let err = if pe.code == H2ErrorCode::REFUSED_STREAM {
-                        if let Some(last) = conn.peer_goaway_last_stream_id() {
-                            Http2Outcome::GoAway {
-                                last_stream_id: last,
-                                code: H2ErrorCode::NO_ERROR,
-                            }
-                        } else {
-                            Http2Outcome::StreamReset(H2ErrorCode::REFUSED_STREAM)
-                        }
-                    } else {
-                        Http2Outcome::Protocol(pe)
-                    };
+                    let err = map_send_request_err(conn, pe);
                     let _ = sid_tx.send(Err((err, uri, headers)));
+                }
+            }
+        }
+        ClientCmd::SendBufferedRequest {
+            method,
+            uri,
+            headers,
+            body,
+            resp_tx,
+            stream_max_body,
+        } => {
+            let has_body = body.as_ref().is_some_and(|b| !b.is_empty());
+            match conn.send_request(&method, &uri, &headers, !has_body) {
+                Ok(stream_id) => {
+                    if let Some(payload) = body
+                        && !payload.is_empty()
+                    {
+                        let _ = conn.send_data(stream_id, payload, true);
+                    }
+                    streams.insert(
+                        stream_id,
+                        ActiveClientStream {
+                            head_tx: Some(ClientResponseTx::Buffered {
+                                tx: resp_tx,
+                                uri,
+                                headers,
+                            }),
+                            body_tx: None,
+                            cmd_tx: cmd_tx.clone(),
+                            queued_send_bytes: None,
+                            send_notify: None,
+                            max_body_size: stream_max_body,
+                        },
+                    );
+                }
+                Err(pe) => {
+                    let err = map_send_request_err(conn, pe);
+                    let _ = resp_tx.send(Err((err, uri, headers)));
                 }
             }
         }
@@ -590,8 +752,12 @@ fn handle_client_cmd(
             let len = data.len();
             let _ = conn.send_data(stream_id, data, end_stream);
             if let Some(st) = streams.get(&stream_id) {
-                st.queued_send_bytes.fetch_sub(len, Ordering::AcqRel);
-                st.send_notify.notify_one();
+                if let Some(ref q) = st.queued_send_bytes {
+                    q.fetch_sub(len, Ordering::AcqRel);
+                }
+                if let Some(ref n) = st.send_notify {
+                    n.notify_one();
+                }
             }
         }
         ClientCmd::SendTrailers {
@@ -605,19 +771,39 @@ fn handle_client_cmd(
         }
         ClientCmd::ResetStream { stream_id, code } => {
             conn.send_reset(stream_id, code);
-            if let Some(st) = streams.remove(&stream_id) {
-                st.send_notify.notify_waiters();
+            if let Some(st) = streams.remove(&stream_id)
+                && let Some(n) = st.send_notify
+            {
+                n.notify_waiters();
             }
         }
     }
 }
 
+#[inline]
+fn map_send_request_err(conn: &H2Connection, pe: crate::proto::H2ProtocolError) -> Http2Outcome {
+    if pe.code == H2ErrorCode::REFUSED_STREAM {
+        if let Some(last) = conn.peer_goaway_last_stream_id() {
+            Http2Outcome::GoAway {
+                last_stream_id: last,
+                code: H2ErrorCode::NO_ERROR,
+            }
+        } else {
+            Http2Outcome::StreamReset(H2ErrorCode::REFUSED_STREAM)
+        }
+    } else {
+        Http2Outcome::Protocol(pe)
+    }
+}
+
 fn dispatch_client_events(
-    events: Vec<H2Event>,
+    events: &mut Vec<H2Event>,
+    conn: &mut H2Connection,
     streams: &mut HashMap<u32, ActiveClientStream>,
     healthy: &Arc<AtomicBool>,
 ) {
-    for ev in events {
+    let mut iter = events.drain(..).peekable();
+    while let Some(ev) = iter.next() {
         match ev {
             H2Event::ResponseHeaders {
                 stream_id,
@@ -629,23 +815,53 @@ fn dispatch_client_events(
                     if status.is_informational() && !end_stream {
                         continue;
                     }
-                    if let (Some(head_tx), Some(body_rx)) = (st.head_tx.take(), st.body_rx.take()) {
+                    if let Some(head_tx) = st.head_tx.take() {
+                        let (body_rx, inline_body, eof, bytes_received, remove_now) = if end_stream
+                        {
+                            (None, None, true, 0, true)
+                        } else if matches!(
+                            iter.peek(),
+                            Some(H2Event::Data {
+                                stream_id: sid2,
+                                end_stream: true,
+                                ..
+                            }) if *sid2 == stream_id
+                        ) {
+                            if let Some(H2Event::Data { payload, .. }) = iter.next() {
+                                let plen = payload.len();
+                                if plen > 0 {
+                                    conn.release_recv_capacity(stream_id, plen as u32);
+                                }
+                                let inline = (!payload.is_empty()).then_some(payload);
+                                (None, inline, true, plen, true)
+                            } else {
+                                (None, None, true, 0, true)
+                            }
+                        } else {
+                            let (body_tx, body_rx) = mpsc::unbounded_channel();
+                            st.body_tx = Some(body_tx);
+                            (Some(body_rx), None, false, 0, false)
+                        };
+
                         let resp = Http2ClientResponse {
                             status,
                             headers: decoded.headers,
                             body: Http2ClientRecvStream {
                                 stream_id,
                                 body_rx,
+                                inline_body,
                                 cmd_tx: st.cmd_tx.clone(),
                                 trailers: None,
-                                eof: end_stream,
+                                eof,
                                 max_body_size: st.max_body_size,
-                                bytes_received: 0,
+                                bytes_received,
                             },
                         };
-                        let _ = head_tx.send(Ok(resp));
-                    }
-                    if end_stream {
+                        head_tx.send_ok(resp);
+                        if remove_now {
+                            streams.remove(&stream_id);
+                        }
+                    } else if end_stream {
                         streams.remove(&stream_id);
                     }
                 }
@@ -656,8 +872,10 @@ fn dispatch_client_events(
                 end_stream,
             } => {
                 if let Some(st) = streams.get(&stream_id) {
-                    if !payload.is_empty() {
-                        let _ = st.body_tx.send(Ok(BodyEvent::Data(payload)));
+                    if !payload.is_empty()
+                        && let Some(ref body_tx) = st.body_tx
+                    {
+                        let _ = body_tx.send(Ok(BodyEvent::Data(payload)));
                     }
                     if end_stream {
                         streams.remove(&stream_id);
@@ -668,8 +886,10 @@ fn dispatch_client_events(
                 stream_id,
                 trailers,
             } => {
-                if let Some(st) = streams.remove(&stream_id) {
-                    let _ = st.body_tx.send(Ok(BodyEvent::Trailers(trailers)));
+                if let Some(st) = streams.remove(&stream_id)
+                    && let Some(ref body_tx) = st.body_tx
+                {
+                    let _ = body_tx.send(Ok(BodyEvent::Trailers(trailers)));
                 }
             }
             H2Event::StreamReset {
@@ -677,11 +897,13 @@ fn dispatch_client_events(
                 error_code,
             } => {
                 if let Some(mut st) = streams.remove(&stream_id) {
-                    st.send_notify.notify_waiters();
+                    if let Some(ref n) = st.send_notify {
+                        n.notify_waiters();
+                    }
                     if let Some(head_tx) = st.head_tx.take() {
-                        let _ = head_tx.send(Err(Http2Outcome::StreamReset(error_code)));
-                    } else {
-                        let _ = st.body_tx.send(Err(Http2Outcome::StreamReset(error_code)));
+                        head_tx.send_err(Http2Outcome::StreamReset(error_code));
+                    } else if let Some(ref body_tx) = st.body_tx {
+                        let _ = body_tx.send(Err(Http2Outcome::StreamReset(error_code)));
                     }
                 }
             }
@@ -701,11 +923,13 @@ fn dispatch_client_events(
                             last_stream_id,
                             code: error_code,
                         };
-                        st.send_notify.notify_waiters();
+                        if let Some(ref n) = st.send_notify {
+                            n.notify_waiters();
+                        }
                         if let Some(head_tx) = st.head_tx.take() {
-                            let _ = head_tx.send(Err(err));
-                        } else {
-                            let _ = st.body_tx.send(Err(err));
+                            head_tx.send_err(err);
+                        } else if let Some(ref body_tx) = st.body_tx {
+                            let _ = body_tx.send(Err(err));
                         }
                     }
                 }
@@ -730,11 +954,13 @@ fn fail_all_client_streams(streams: &mut HashMap<u32, ActiveClientStream>, err: 
             Http2Outcome::Protocol(p) => Http2Outcome::Protocol(p.clone()),
             _ => Http2Outcome::Parse(msg.clone()),
         };
-        st.send_notify.notify_waiters();
+        if let Some(ref n) = st.send_notify {
+            n.notify_waiters();
+        }
         if let Some(head_tx) = st.head_tx.take() {
-            let _ = head_tx.send(Err(cloned));
-        } else {
-            let _ = st.body_tx.send(Err(cloned));
+            head_tx.send_err(cloned);
+        } else if let Some(ref body_tx) = st.body_tx {
+            let _ = body_tx.send(Err(cloned));
         }
     }
 }

@@ -414,6 +414,44 @@ fn get_huffman_automaton() -> &'static HuffmanDecoderAutomaton {
     })
 }
 
+pub fn decode_huffman_into(input: &[u8], out: &mut bytes::BytesMut) -> Option<()> {
+    let automaton = get_huffman_automaton();
+    let table = automaton.transitions.as_slice();
+    let start_len = out.len();
+    let mut state = 0usize;
+
+    for &byte in input {
+        let hi_nib = (byte >> 4) as usize;
+        let t_hi = *table.get(state * 16 + hi_nib)?;
+        if (t_hi.flags & NIBBLE_FLAG_FAIL) != 0 {
+            out.truncate(start_len);
+            return None;
+        }
+        if (t_hi.flags & NIBBLE_FLAG_EMIT) != 0 {
+            bytes::BufMut::put_u8(out, t_hi.sym);
+        }
+        state = t_hi.next_state as usize;
+
+        let lo_nib = (byte & 0x0f) as usize;
+        let t_lo = *table.get(state * 16 + lo_nib)?;
+        if (t_lo.flags & NIBBLE_FLAG_FAIL) != 0 {
+            out.truncate(start_len);
+            return None;
+        }
+        if (t_lo.flags & NIBBLE_FLAG_EMIT) != 0 {
+            bytes::BufMut::put_u8(out, t_lo.sym);
+        }
+        state = t_lo.next_state as usize;
+    }
+
+    if !*automaton.valid_eof.get(state)? {
+        out.truncate(start_len);
+        return None;
+    }
+
+    Some(())
+}
+
 pub fn decode_huffman_bytes(input: &[u8]) -> Option<Vec<u8>> {
     let automaton = get_huffman_automaton();
     let table = automaton.transitions.as_slice();

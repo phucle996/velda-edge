@@ -60,6 +60,21 @@ impl Http1ServerResponse {
     }
 
     #[inline]
+    pub fn from_static(status: StatusCode, body: &'static [u8]) -> Self {
+        let mut headers = HeaderWorkspace::empty(4);
+        headers.insert(
+            CONTENT_LENGTH,
+            velda_core::memory::header::resolve_u64_header_value(body.len() as u64),
+        );
+        Self {
+            status,
+            version: Version::HTTP_11,
+            headers,
+            body: Body::Bytes(bytes::Bytes::from_static(body)),
+        }
+    }
+
+    #[inline]
     pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
         self.headers.insert(name, value);
         self

@@ -14,8 +14,8 @@
 
 | Benchmark | p50 | p95 | p99 | Throughput (p50) | Allocs/op | Bytes/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| sanitize_workspace_headers (5 hdrs) | 96.84 ns | 100.93 ns | 105.19 ns | 10.33 M/s | 0.00 | 0 B |
-| HpackEncoder::encode_request (reused buf) | 317.81 ns | 325.61 ns | 334.90 ns | 3.15 M/s | 0.00 | 0 B |
-| HpackEncoder::encode_response (reused buf) | 205.05 ns | 213.96 ns | 220.31 ns | 4.88 M/s | 0.00 | 0 B |
-| HpackDecoder::decode (request block) | 1.05 µs | 1.08 µs | 1.09 µs | 950.63 K/s | 22.00 | 530 B |
-| HpackDecoder::decode (response block) | 228.49 ns | 231.78 ns | 256.94 ns | 4.38 M/s | 2.00 | 53 B |
+| sanitize_workspace_headers (5 hdrs) | 97.47 ns | 99.84 ns | 105.52 ns | 10.26 M/s | 0.00 | 0 B |
+| HpackEncoder::encode_request (reused buf) | 258.02 ns | 261.31 ns | 263.81 ns | 3.88 M/s | 0.00 | 0 B |
+| HpackEncoder::encode_response (reused buf) | 165.58 ns | 171.25 ns | 174.81 ns | 6.04 M/s | 0.00 | 0 B |
+| HpackDecoder::decode (request block) | 978.22 ns | 998.45 ns | 1.03 µs | 1.02 M/s | 0.02 | 148 B |
+| HpackDecoder::decode (response block) | 269.38 ns | 295.30 ns | 300.01 ns | 3.71 M/s | 0.00 | 0 B |

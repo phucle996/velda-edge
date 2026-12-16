@@ -59,9 +59,9 @@ where
     let body = match conn.read_body(framing).await {
         Ok(b) => b,
         Err(Http1Outcome::Timeout) => {
-            let err_resp = Http1ServerResponse::from_bytes(
+            let err_resp = Http1ServerResponse::from_static(
                 StatusCode::REQUEST_TIMEOUT,
-                b"408 Request Timeout: client body read idle timeout exceeded\n".to_vec(),
+                b"408 Request Timeout: client body read idle timeout exceeded\n",
             )
             .with_header(
                 CONTENT_TYPE,
@@ -565,9 +565,9 @@ where
     let body = match conn.read_body(framing).await {
         Ok(b) => b,
         Err(Http1Outcome::Timeout) => {
-            let err_resp = Http1ServerResponse::from_bytes(
+            let err_resp = Http1ServerResponse::from_static(
                 StatusCode::REQUEST_TIMEOUT,
-                b"408 Request Timeout: client body read idle timeout exceeded\n".to_vec(),
+                b"408 Request Timeout: client body read idle timeout exceeded\n",
             )
             .with_header(
                 CONTENT_TYPE,
@@ -667,9 +667,9 @@ where
 
     if has_body && let Err(e) = send_stream.send_data(body_bytes, true) {
         tracing::warn!(error = %e, "Failed to send request body data on HTTP/2 stream");
-        let err_resp = Http1ServerResponse::from_bytes(
+        let err_resp = Http1ServerResponse::from_static(
             StatusCode::BAD_GATEWAY,
-            b"502 Bad Gateway: failed to transmit body\n".to_vec(),
+            b"502 Bad Gateway: failed to transmit body\n",
         );
         conn.close_requested = true;
         let _ = conn.send_response(&err_resp).await;
@@ -824,9 +824,9 @@ where
     let body = match conn.read_body(framing).await {
         Ok(b) => b,
         Err(Http1Outcome::Timeout) => {
-            let err_resp = Http1ServerResponse::from_bytes(
+            let err_resp = Http1ServerResponse::from_static(
                 StatusCode::REQUEST_TIMEOUT,
-                b"408 Request Timeout: client body read idle timeout exceeded\n".to_vec(),
+                b"408 Request Timeout: client body read idle timeout exceeded\n",
             )
             .with_header(
                 CONTENT_TYPE,

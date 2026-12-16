@@ -662,9 +662,9 @@ pub(crate) async fn serve_h3(
                             let chunk_fin = receiver.is_end_stream();
                             if !chunk.is_empty() && sender.send_chunk_fin(chunk, chunk_fin).await.is_err() {
                                 tracing::warn!("Failed to stream DATA chunk to HTTP/3 upstream");
-                                let err_resp = L7Response::from_bytes(
+                                let err_resp = L7Response::from_static(
                                     StatusCode::BAD_GATEWAY,
-                                    b"502 Bad Gateway: upstream stream disconnected\n".to_vec(),
+                                    b"502 Bad Gateway: upstream stream disconnected\n",
                                 );
                                 let _ = responder.send_response(&err_resp);
                                 return PipeOutcome::http(
@@ -718,9 +718,9 @@ pub(crate) async fn serve_h3(
                 );
             }
             Err(_) => {
-                let err_resp = L7Response::from_bytes(
+                let err_resp = L7Response::from_static(
                     StatusCode::BAD_GATEWAY,
-                    b"502 Bad Gateway: upstream stream disconnected\n".to_vec(),
+                    b"502 Bad Gateway: upstream stream disconnected\n",
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
@@ -750,9 +750,9 @@ pub(crate) async fn serve_h3(
                 );
             }
             Err(_) => {
-                let err_resp = L7Response::from_bytes(
+                let err_resp = L7Response::from_static(
                     StatusCode::BAD_GATEWAY,
-                    b"502 Bad Gateway: upstream stream disconnected\n".to_vec(),
+                    b"502 Bad Gateway: upstream stream disconnected\n",
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
@@ -773,9 +773,9 @@ pub(crate) async fn serve_h3(
             Ok(chunk) => {
                 if resp_body.len() + chunk.len() > max_body {
                     tracing::warn!("HTTP/3 upstream response exceeded max_body_size");
-                    let err_resp = L7Response::from_bytes(
+                    let err_resp = L7Response::from_static(
                         StatusCode::PAYLOAD_TOO_LARGE,
-                        b"413 Payload Too Large\n".to_vec(),
+                        b"413 Payload Too Large\n",
                     );
                     let _ = responder.send_response(&err_resp);
                     return PipeOutcome::http(

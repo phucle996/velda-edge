@@ -185,9 +185,9 @@ pub(crate) async fn serve_h1(
             if body_len > upstream.config.max_body_size {
                 lease.mark_closed();
                 return (
-                    L7Response::from_bytes(
+                    L7Response::from_static(
                         StatusCode::PAYLOAD_TOO_LARGE,
-                        b"413 Payload Too Large\n".to_vec(),
+                        b"413 Payload Too Large\n",
                     ),
                     upstream_addr,
                     velda_core::Reason::UpstreamError,
@@ -202,9 +202,9 @@ pub(crate) async fn serve_h1(
                             Ok(0) => {
                                 lease.mark_closed();
                                 return (
-                                    L7Response::from_bytes(
+                                    L7Response::from_static(
                                         StatusCode::BAD_GATEWAY,
-                                        b"502 Bad Gateway: Premature connection EOF while reading body\n".to_vec(),
+                                        b"502 Bad Gateway: Premature connection EOF while reading body\n",
                                     ),
                                     upstream_addr,
                                     velda_core::Reason::UpstreamError,
@@ -245,9 +245,9 @@ pub(crate) async fn serve_h1(
                         if chunked_body.len() + chunk.len() > upstream.config.max_body_size {
                             lease.mark_closed();
                             return (
-                                L7Response::from_bytes(
+                                L7Response::from_static(
                                     StatusCode::PAYLOAD_TOO_LARGE,
-                                    b"413 Payload Too Large\n".to_vec(),
+                                    b"413 Payload Too Large\n",
                                 ),
                                 upstream_addr,
                                 velda_core::Reason::UpstreamError,

@@ -173,6 +173,7 @@ pub(crate) struct H2Connection {
     preface_verified: bool,
     recv_buf: BytesMut,
     outbound_buf: BytesMut,
+    hpack_scratch: BytesMut,
 
     decoder: HpackDecoder,
     encoder: HpackEncoder,
@@ -216,6 +217,7 @@ impl H2Connection {
             preface_verified: role == H2Role::Client,
             recv_buf: BytesMut::with_capacity(16 * 1024),
             outbound_buf: BytesMut::with_capacity(16 * 1024),
+            hpack_scratch: BytesMut::with_capacity(512),
             decoder: HpackDecoder::new(
                 DEFAULT_HEADER_TABLE_SIZE,
                 config.max_header_list_size as usize,
@@ -302,28 +304,149 @@ impl H2Connection {
         self.outbound_buf.split().freeze()
     }
 
-    pub fn feed_bytes(&mut self, data: &[u8]) -> Result<Vec<H2Event>, H2ProtocolError> {
-        self.feed_bytes_internal(data, &mut |_| None)
+    #[inline]
+    pub fn drain_outbound_into(&mut self, write_buf: &mut BytesMut) {
+        if self.outbound_buf.is_empty() {
+            return;
+        }
+        if write_buf.is_empty() {
+            std::mem::swap(write_buf, &mut self.outbound_buf);
+            if self.outbound_buf.capacity() < 4096 {
+                self.outbound_buf.reserve(16 * 1024);
+            }
+        } else {
+            write_buf.extend_from_slice(&self.outbound_buf);
+            self.outbound_buf.clear();
+        }
     }
 
+    #[cfg(test)]
+    pub fn feed_bytes(&mut self, data: &[u8]) -> Result<Vec<H2Event>, H2ProtocolError> {
+        let mut events = Vec::new();
+        self.feed_bytes_internal(data, &mut events, &mut |_| None)?;
+        Ok(events)
+    }
+
+    pub fn feed_bytes_into(
+        &mut self,
+        data: &[u8],
+        events: &mut Vec<H2Event>,
+    ) -> Result<(), H2ProtocolError> {
+        self.feed_bytes_internal(data, events, &mut |_| None)
+    }
+
+    pub fn feed_bytes_ingress_into(
+        &mut self,
+        data: &[u8],
+        events: &mut Vec<H2Event>,
+        mut make_enrich: impl FnMut(u32) -> H2IngressEnrich,
+    ) -> Result<(), H2ProtocolError> {
+        self.feed_bytes_internal(data, events, &mut |sid| Some(make_enrich(sid)))
+    }
+
+    #[cfg(test)]
     pub fn feed_bytes_ingress(
         &mut self,
         data: &[u8],
         mut make_enrich: impl FnMut(u32) -> H2IngressEnrich,
     ) -> Result<Vec<H2Event>, H2ProtocolError> {
-        self.feed_bytes_internal(data, &mut |sid| Some(make_enrich(sid)))
+        let mut events = Vec::new();
+        self.feed_bytes_internal(data, &mut events, &mut |sid| Some(make_enrich(sid)))?;
+        Ok(events)
+    }
+
+    fn dispatch_decoded_frame(
+        &mut self,
+        frame: H2Frame,
+        wire_payload_len: usize,
+        make_enrich: &mut dyn FnMut(u32) -> Option<H2IngressEnrich>,
+        events: &mut Vec<H2Event>,
+    ) -> Result<(), H2ProtocolError> {
+        if let Some(ref mut pending) = self.pending_headers {
+            match frame {
+                H2Frame::Continuation {
+                    stream_id,
+                    end_headers,
+                    header_block,
+                } if stream_id == pending.stream_id => {
+                    if let Err((code, msg)) = pending.push_continuation(
+                        &header_block,
+                        self.config.max_continuation_frames,
+                        self.config.max_header_list_size,
+                    ) {
+                        return Err(self.fail_connection(code, msg));
+                    }
+                    if end_headers {
+                        let finished = self.pending_headers.take().unwrap();
+                        self.finish_header_block(
+                            finished.stream_id,
+                            finished.end_stream,
+                            &finished.buf,
+                            make_enrich,
+                            events,
+                        )?;
+                    }
+                    return Ok(());
+                }
+                _ => {
+                    return Err(self.fail_connection(
+                        H2ErrorCode::PROTOCOL_ERROR,
+                        "expected CONTINUATION frame for in-flight header block",
+                    ));
+                }
+            }
+        }
+        self.handle_frame(frame, wire_payload_len, make_enrich, events)
     }
 
     fn feed_bytes_internal(
         &mut self,
         data: &[u8],
+        events: &mut Vec<H2Event>,
         make_enrich: &mut dyn FnMut(u32) -> Option<H2IngressEnrich>,
-    ) -> Result<Vec<H2Event>, H2ProtocolError> {
+    ) -> Result<(), H2ProtocolError> {
+        events.clear();
+
+        if self.recv_buf.is_empty() {
+            let mut slice = data;
+            if !self.preface_verified {
+                if slice.len() < CONNECTION_PREFACE.len() {
+                    self.recv_buf.extend_from_slice(slice);
+                    return Ok(());
+                }
+                if &slice[..CONNECTION_PREFACE.len()] != CONNECTION_PREFACE {
+                    return Err(self.fail_connection(
+                        H2ErrorCode::PROTOCOL_ERROR,
+                        "invalid HTTP/2 client connection preface",
+                    ));
+                }
+                slice = &slice[CONNECTION_PREFACE.len()..];
+                self.preface_verified = true;
+            }
+            loop {
+                let parsed = match decode_frame(slice, self.local_max_frame_size) {
+                    Ok(Some(v)) => v,
+                    Ok(None) => {
+                        if !slice.is_empty() {
+                            self.recv_buf.extend_from_slice(slice);
+                        }
+                        break;
+                    }
+                    Err(fe) => return Err(self.fail_connection(fe.code, fe.msg)),
+                };
+                let (frame, consumed) = parsed;
+                let wire_payload_len = consumed.saturating_sub(FRAME_HEADER_LEN);
+                slice = &slice[consumed..];
+                self.dispatch_decoded_frame(frame, wire_payload_len, make_enrich, events)?;
+            }
+            return Ok(());
+        }
+
         self.recv_buf.extend_from_slice(data);
 
         if !self.preface_verified {
             if self.recv_buf.len() < CONNECTION_PREFACE.len() {
-                return Ok(Vec::new());
+                return Ok(());
             }
             if &self.recv_buf[..CONNECTION_PREFACE.len()] != CONNECTION_PREFACE {
                 return Err(self.fail_connection(
@@ -335,7 +458,6 @@ impl H2Connection {
             self.preface_verified = true;
         }
 
-        let mut events = Vec::new();
         loop {
             let parsed = match decode_frame(&self.recv_buf, self.local_max_frame_size) {
                 Ok(Some(v)) => v,
@@ -345,46 +467,10 @@ impl H2Connection {
             let (frame, consumed) = parsed;
             let wire_payload_len = consumed.saturating_sub(FRAME_HEADER_LEN);
             self.recv_buf.advance(consumed);
-
-            if let Some(ref mut pending) = self.pending_headers {
-                match frame {
-                    H2Frame::Continuation {
-                        stream_id,
-                        end_headers,
-                        header_block,
-                    } if stream_id == pending.stream_id => {
-                        if let Err((code, msg)) = pending.push_continuation(
-                            &header_block,
-                            self.config.max_continuation_frames,
-                            self.config.max_header_list_size,
-                        ) {
-                            return Err(self.fail_connection(code, msg));
-                        }
-                        if end_headers {
-                            let finished = self.pending_headers.take().unwrap();
-                            self.finish_header_block(
-                                finished.stream_id,
-                                finished.end_stream,
-                                &finished.buf,
-                                make_enrich,
-                                &mut events,
-                            )?;
-                        }
-                        continue;
-                    }
-                    _ => {
-                        return Err(self.fail_connection(
-                            H2ErrorCode::PROTOCOL_ERROR,
-                            "expected CONTINUATION frame for in-flight header block",
-                        ));
-                    }
-                }
-            }
-
-            self.handle_frame(frame, wire_payload_len, make_enrich, &mut events)?;
+            self.dispatch_decoded_frame(frame, wire_payload_len, make_enrich, events)?;
         }
 
-        Ok(events)
+        Ok(())
     }
 
     pub fn send_request(
@@ -427,12 +513,12 @@ impl H2Connection {
         }
         self.active_streams.insert(stream_id, entry);
 
-        let mut block = BytesMut::with_capacity(512);
+        self.hpack_scratch.clear();
         self.encoder
-            .encode_request(method, uri, headers, &mut block);
+            .encode_request(method, uri, headers, &mut self.hpack_scratch);
         write_headers_frames(
             stream_id,
-            &block,
+            &self.hpack_scratch,
             end_stream,
             self.peer_max_frame_size as usize,
             &mut self.outbound_buf,
@@ -460,11 +546,12 @@ impl H2Connection {
             });
         }
 
-        let mut block = BytesMut::with_capacity(512);
-        self.encoder.encode_response(status, headers, &mut block);
+        self.hpack_scratch.clear();
+        self.encoder
+            .encode_response(status, headers, &mut self.hpack_scratch);
         write_headers_frames(
             stream_id,
-            &block,
+            &self.hpack_scratch,
             end_stream,
             self.peer_max_frame_size as usize,
             &mut self.outbound_buf,
@@ -603,11 +690,12 @@ impl H2Connection {
                 msg: "local stream side closed",
             });
         }
-        let mut block = BytesMut::with_capacity(256);
-        self.encoder.encode_trailers(trailers, &mut block);
+        self.hpack_scratch.clear();
+        self.encoder
+            .encode_trailers(trailers, &mut self.hpack_scratch);
         write_headers_frames(
             stream_id,
-            &block,
+            &self.hpack_scratch,
             true,
             self.peer_max_frame_size as usize,
             &mut self.outbound_buf,

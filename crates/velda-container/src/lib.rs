@@ -20,6 +20,7 @@ pub use abi::etp::{
     ETP_VERB_TX_BEGIN, ETP_VERB_TX_COMMIT, ETP_VERB_TX_ROLLBACK, EtpRequestView, EtpResponseView,
     MAX_ETP_BINDINGS, MAX_ETP_REQUEST_BYTES, MAX_ETP_RESPONSE_BYTES, PendingEtpCall,
     decode_etp_request, decode_etp_response, encode_etp_request, encode_etp_response,
+    encode_etp_response_into,
 };
 pub use abi::host::{ContainerHostCtx, ContainerTelemetry, HostDispatch};
 pub use abi::meta::{

@@ -180,13 +180,14 @@ pub enum StreamTeeEvent {
 #[derive(Debug)]
 pub struct Http2StreamReceiver {
     pub(crate) stream_id: u32,
-    pub(crate) body_rx: mpsc::UnboundedReceiver<Result<ServerBodyEvent, Http2Outcome>>,
+    pub(crate) body_rx: Option<mpsc::UnboundedReceiver<Result<ServerBodyEvent, Http2Outcome>>>,
     pub(crate) cmd_tx: mpsc::UnboundedSender<ServerCmd>,
     pub(crate) max_body_size: usize,
     pub bytes_received: usize,
     pub(crate) eof: bool,
     pub(crate) trailers: Option<Box<HeaderWorkspace>>,
     pub(crate) tee_tx: Option<mpsc::Sender<StreamTeeEvent>>,
+    pub(crate) inline_body: Option<Bytes>,
     pub(crate) prebuffered_body: Option<Box<Body>>,
 }
 
@@ -238,6 +239,12 @@ impl Http2StreamReceiver {
     }
 
     pub async fn recv_chunk(&mut self) -> Result<Option<Bytes>, Http2Outcome> {
+        if let Some(bytes) = self.inline_body.take()
+            && !bytes.is_empty()
+        {
+            self.push_tee_data(&bytes);
+            return Ok(Some(bytes));
+        }
         if let Some(body) = self.prebuffered_body.take() {
             let bytes = body.to_bytes();
             if !bytes.is_empty() {
@@ -249,8 +256,13 @@ impl Http2StreamReceiver {
             self.push_tee_end();
             return Ok(None);
         }
+        let Some(body_rx) = self.body_rx.as_mut() else {
+            self.eof = true;
+            self.push_tee_end();
+            return Ok(None);
+        };
         loop {
-            match self.body_rx.recv().await {
+            match body_rx.recv().await {
                 Some(Ok(ServerBodyEvent::Data {
                     payload,
                     end_stream,
@@ -304,7 +316,11 @@ impl Http2StreamReceiver {
 
         let mut buf: Option<BytesMut> = None;
         while buf.as_ref().map_or(first.len(), BytesMut::len) < max_coalesce_bytes && !self.eof {
-            match self.body_rx.try_recv() {
+            let Some(body_rx) = self.body_rx.as_mut() else {
+                self.eof = true;
+                break;
+            };
+            match body_rx.try_recv() {
                 Ok(Ok(ServerBodyEvent::Data {
                     payload,
                     end_stream,
@@ -356,7 +372,7 @@ impl Http2StreamReceiver {
 
     #[inline]
     pub fn is_end_stream(&self) -> bool {
-        self.eof && self.prebuffered_body.is_none()
+        self.eof && self.inline_body.is_none() && self.prebuffered_body.is_none()
     }
 
     #[inline]

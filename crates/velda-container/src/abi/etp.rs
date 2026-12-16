@@ -296,18 +296,35 @@ pub fn encode_etp_response(
 ) -> Vec<u8> {
     let meta_bytes: usize = meta.iter().map(|(k, v)| 6 + k.len() + v.len()).sum();
     let mut out = Vec::with_capacity(RESP_HEADER_LEN + meta_bytes + body.len());
+    encode_etp_response_into(status, flags, meta, body, &mut out);
+    out
+}
+
+pub fn encode_etp_response_into<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+    status: u16,
+    flags: u16,
+    meta: &[(K, V)],
+    body: &[u8],
+    out: &mut Vec<u8>,
+) {
+    let meta_bytes: usize = meta
+        .iter()
+        .map(|(k, v)| 6 + k.as_ref().len() + v.as_ref().len())
+        .sum();
+    out.reserve(RESP_HEADER_LEN + meta_bytes + body.len());
     out.extend_from_slice(&status.to_le_bytes());
     out.extend_from_slice(&flags.to_le_bytes());
     out.extend_from_slice(&(meta.len() as u32).to_le_bytes());
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    for &(k, v) in meta {
-        out.extend_from_slice(&(k.len() as u16).to_le_bytes());
-        out.extend_from_slice(&(v.len() as u32).to_le_bytes());
-        out.extend_from_slice(k);
-        out.extend_from_slice(v);
+    for (k, v) in meta {
+        let kb = k.as_ref();
+        let vb = v.as_ref();
+        out.extend_from_slice(&(kb.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(vb.len() as u32).to_le_bytes());
+        out.extend_from_slice(kb);
+        out.extend_from_slice(vb);
     }
     out.extend_from_slice(body);
-    out
 }
 
 pub fn decode_etp_response(buf: &[u8]) -> Result<EtpResponseView<'_>, &'static str> {

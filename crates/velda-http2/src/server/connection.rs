@@ -71,7 +71,7 @@ pub(crate) enum ServerCmd {
 }
 
 struct ActiveServerStream {
-    body_tx: mpsc::UnboundedSender<Result<ServerBodyEvent, Http2Outcome>>,
+    body_tx: Option<mpsc::UnboundedSender<Result<ServerBodyEvent, Http2Outcome>>>,
     queued_send_bytes: Option<Arc<AtomicUsize>>,
     send_notify: Option<Arc<Notify>>,
     stream_closed: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -209,6 +209,7 @@ async fn run_server_driver<IO>(
     let mut streams: HashMap<u32, ActiveServerStream> = HashMap::new();
     let mut read_buf = vec![0u8; 32 * 1024];
     let mut write_buf = BytesMut::with_capacity(16 * 1024);
+    let mut events: Vec<H2Event> = Vec::with_capacity(32);
     let max_write_buf = config
         .max_send_buffer_size
         .max(1024 * 1024)
@@ -216,12 +217,9 @@ async fn run_server_driver<IO>(
     let mut stream_ids_meta: HashMap<u32, (u128, u64, HeaderValue)> = HashMap::new();
 
     loop {
-        let out = conn.take_outbound();
-        if !out.is_empty() {
-            write_buf.extend_from_slice(&out);
-            if write_buf.len() > max_write_buf {
-                break;
-            }
+        conn.drain_outbound_into(&mut write_buf);
+        if write_buf.len() > max_write_buf {
+            break;
         }
 
         if write_buf.is_empty()
@@ -244,7 +242,7 @@ async fn run_server_driver<IO>(
                 match read_res {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let res = conn.feed_bytes_ingress(&read_buf[..n], |sid| {
+                        let res = conn.feed_bytes_ingress_into(&read_buf[..n], &mut events, |sid| {
                             let ingress_nanos = velda_core::clock::now_unix_nanos();
                             let (req_id, req_id_hdr) = velda_core::request_id::next_request_id(ingress_nanos);
                             stream_ids_meta.insert(sid, (req_id, ingress_nanos, req_id_hdr.clone()));
@@ -254,9 +252,10 @@ async fn run_server_driver<IO>(
                             }
                         });
                         match res {
-                            Ok(events) => {
+                            Ok(()) => {
                                 dispatch_server_events(
-                                    events,
+                                    &mut events,
+                                    &mut conn,
                                     &mut streams,
                                     &mut stream_ids_meta,
                                     &accept_tx,
@@ -265,9 +264,8 @@ async fn run_server_driver<IO>(
                                 );
                             }
                             Err(proto_err) => {
-                                let err_out = conn.take_outbound();
-                                if !err_out.is_empty() {
-                                    write_buf.extend_from_slice(&err_out);
+                                conn.drain_outbound_into(&mut write_buf);
+                                if !write_buf.is_empty() {
                                     let _ = wr.write_all(&write_buf).await;
                                 }
                                 let err = Http2Outcome::Protocol(proto_err);
@@ -303,7 +301,8 @@ async fn run_server_driver<IO>(
 }
 
 fn dispatch_server_events(
-    events: Vec<H2Event>,
+    events: &mut Vec<H2Event>,
+    conn: &mut H2Connection,
     streams: &mut HashMap<u32, ActiveServerStream>,
     meta_map: &mut HashMap<u32, (u128, u64, HeaderValue)>,
     accept_tx: &mpsc::UnboundedSender<Result<Http2StreamingParts, Http2Outcome>>,
@@ -311,7 +310,8 @@ fn dispatch_server_events(
     config: &Http2Config,
 ) {
     let max_send_buf = config.max_send_buffer_size.max(64 * 1024);
-    for ev in events {
+    let mut iter = events.drain(..).peekable();
+    while let Some(ev) = iter.next() {
         match ev {
             H2Event::RequestHeaders {
                 stream_id,
@@ -330,30 +330,56 @@ fn dispatch_server_events(
                     req_id_hdr = Some(hdr);
                 }
 
-                let (body_tx, body_rx) = mpsc::unbounded_channel();
-                if end_stream {
-                    drop(body_tx);
+                let (body_rx, eof, inline_body, bytes_received) = if end_stream {
+                    (None, true, None, 0)
+                } else if matches!(
+                    iter.peek(),
+                    Some(H2Event::Data {
+                        stream_id: sid2,
+                        end_stream: true,
+                        ..
+                    }) if *sid2 == stream_id
+                ) {
+                    if let Some(H2Event::Data { payload, .. }) = iter.next() {
+                        let plen = payload.len();
+                        if plen > 0 {
+                            conn.release_recv_capacity(stream_id, plen as u32);
+                        }
+                        if plen > config.max_body_size {
+                            let (body_tx, body_rx) = mpsc::unbounded_channel();
+                            let _ = body_tx.send(Err(Http2Outcome::PayloadTooLarge(plen)));
+                            (Some(body_rx), false, None, 0)
+                        } else {
+                            let inline = (!payload.is_empty()).then_some(payload);
+                            (None, true, inline, plen)
+                        }
+                    } else {
+                        (None, true, None, 0)
+                    }
                 } else {
+                    let (body_tx, body_rx) = mpsc::unbounded_channel();
                     streams.insert(
                         stream_id,
                         ActiveServerStream {
-                            body_tx,
+                            body_tx: Some(body_tx),
                             queued_send_bytes: None,
                             send_notify: None,
                             stream_closed: None,
                         },
                     );
-                }
+                    (Some(body_rx), false, None, 0)
+                };
 
                 let receiver = Http2StreamReceiver {
                     stream_id,
                     body_rx,
                     cmd_tx: cmd_tx.clone(),
                     max_body_size: config.max_body_size,
-                    bytes_received: 0,
-                    eof: end_stream,
+                    bytes_received,
+                    eof,
                     trailers: None,
                     tee_tx: None,
+                    inline_body,
                     prebuffered_body: None,
                 };
                 let responder = Http2Responder {
@@ -372,10 +398,12 @@ fn dispatch_server_events(
                 end_stream,
             } => {
                 if let Some(st) = streams.get(&stream_id) {
-                    let _ = st.body_tx.send(Ok(ServerBodyEvent::Data {
-                        payload,
-                        end_stream,
-                    }));
+                    if let Some(ref body_tx) = st.body_tx {
+                        let _ = body_tx.send(Ok(ServerBodyEvent::Data {
+                            payload,
+                            end_stream,
+                        }));
+                    }
                     if end_stream && st.queued_send_bytes.is_none() {
                         streams.remove(&stream_id);
                     }
@@ -386,7 +414,9 @@ fn dispatch_server_events(
                 trailers,
             } => {
                 if let Some(st) = streams.get(&stream_id) {
-                    let _ = st.body_tx.send(Ok(ServerBodyEvent::Trailers(trailers)));
+                    if let Some(ref body_tx) = st.body_tx {
+                        let _ = body_tx.send(Ok(ServerBodyEvent::Trailers(trailers)));
+                    }
                     if st.queued_send_bytes.is_none() {
                         streams.remove(&stream_id);
                     }
@@ -397,7 +427,9 @@ fn dispatch_server_events(
                 error_code,
             } => {
                 if let Some(st) = streams.remove(&stream_id) {
-                    let _ = st.body_tx.send(Err(Http2Outcome::StreamReset(error_code)));
+                    if let Some(ref body_tx) = st.body_tx {
+                        let _ = body_tx.send(Err(Http2Outcome::StreamReset(error_code)));
+                    }
                     if let Some(closed) = st.stream_closed {
                         closed.store(true, Ordering::Release);
                     }
@@ -480,11 +512,10 @@ fn handle_server_cmd(
                 st.send_notify = Some(send_notify);
                 st.stream_closed = Some(stream_closed);
             } else {
-                let (dead_tx, _) = mpsc::unbounded_channel();
                 streams.insert(
                     stream_id,
                     ActiveServerStream {
-                        body_tx: dead_tx,
+                        body_tx: None,
                         queued_send_bytes: Some(queued_send_bytes),
                         send_notify: Some(send_notify),
                         stream_closed: Some(stream_closed),
@@ -546,7 +577,9 @@ fn fail_all_server_streams(streams: &mut HashMap<u32, ActiveServerStream>, err: 
             Http2Outcome::Protocol(p) => Http2Outcome::Protocol(p.clone()),
             _ => Http2Outcome::Parse(msg.clone()),
         };
-        let _ = st.body_tx.send(Err(cloned));
+        if let Some(ref body_tx) = st.body_tx {
+            let _ = body_tx.send(Err(cloned));
+        }
         if let Some(closed) = st.stream_closed {
             closed.store(true, Ordering::Release);
         }

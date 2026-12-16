@@ -7,7 +7,8 @@ use velda_sync::domain::route::RouteConfig;
 
 use crate::error::EdgeError;
 
-const VETP_REPLAY_MAX_ENTRIES: usize = 16_384;
+const VETP_REPLAY_SHARDS: usize = 16;
+const VETP_REPLAY_MAX_PER_SHARD: usize = 1_024;
 const VETP_REPLAY_WINDOW_SECS: i64 = 125;
 const DUMMY_VETP_SECRET: [u8; 32] = [0xA5; 32];
 
@@ -42,8 +43,8 @@ pub struct VetpAuthFrame<'a> {
 
 #[derive(Debug, Default)]
 pub struct EtpRouter {
-    routes: FxHashMap<(u32, String), EtpRouteTarget>,
-    replay_seen: Mutex<FxHashMap<[u8; 32], i64>>,
+    routes: FxHashMap<u32, FxHashMap<Box<str>, EtpRouteTarget>>,
+    replay_shards: [Mutex<FxHashMap<[u8; 32], i64>>; VETP_REPLAY_SHARDS],
 }
 
 impl EtpRouter {
@@ -53,7 +54,7 @@ impl EtpRouter {
         etp_registry: &EtpRegistry,
         keyring: &velda_seal::SealKeyring,
     ) -> Result<Self, EdgeError> {
-        let mut table = FxHashMap::default();
+        let mut table: FxHashMap<u32, FxHashMap<Box<str>, EtpRouteTarget>> = FxHashMap::default();
         for route in routes {
             if route.etp.is_empty() {
                 continue;
@@ -97,8 +98,8 @@ impl EtpRouter {
                 });
             };
             let listener_hash = route.listener_id();
-            table.insert(
-                (listener_hash, conn_key.to_string()),
+            table.entry(listener_hash).or_default().insert(
+                conn_key.into(),
                 EtpRouteTarget {
                     etp_id: etp_cfg.id.trim().to_string(),
                     instance,
@@ -108,7 +109,7 @@ impl EtpRouter {
         }
         Ok(Self {
             routes: table,
-            replay_seen: Mutex::new(FxHashMap::default()),
+            replay_shards: std::array::from_fn(|_| Mutex::new(FxHashMap::default())),
         })
     }
 
@@ -120,7 +121,8 @@ impl EtpRouter {
     ) -> Option<&EtpRouteTarget> {
         let Some(target) = self
             .routes
-            .get(&(listener_hash, frame.conn_key.to_string()))
+            .get(&listener_hash)
+            .and_then(|by_key| by_key.get(frame.conn_key))
         else {
             let _ = velda_seal::verify_vetp_hmac(
                 &DUMMY_VETP_SECRET,
@@ -144,11 +146,12 @@ impl EtpRouter {
         ) {
             return None;
         }
-        let mut seen = self.replay_seen.lock().unwrap_or_else(|e| e.into_inner());
-        if seen.len() >= VETP_REPLAY_MAX_ENTRIES {
+        let shard = &self.replay_shards[(frame.sig[0] as usize) & (VETP_REPLAY_SHARDS - 1)];
+        let mut seen = shard.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= VETP_REPLAY_MAX_PER_SHARD {
             let cutoff = now_secs - VETP_REPLAY_WINDOW_SECS;
             seen.retain(|_, &mut t| t >= cutoff);
-            if seen.len() >= VETP_REPLAY_MAX_ENTRIES {
+            if seen.len() >= VETP_REPLAY_MAX_PER_SHARD {
                 seen.clear();
             }
         }
