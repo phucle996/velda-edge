@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   Check,
@@ -12,60 +13,16 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { AiKey, AiKeySecretResponse, ListResponse, LlmUpstream } from '../../api/types';
+import type { AiKey, AiKeySecretResponse, ListResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
   Button,
   ConfirmDialog,
-  Drawer,
   EmptyState,
-  Field,
-  Input,
   PageHeader,
   Panel,
-  Switch,
 } from '../../components/ui';
-
-interface KeyForm {
-  id: string;
-  name: string;
-  allow_all_models: boolean;
-  allowedModelsText: string;
-  tokens_5h_limit: number;
-  tokens_7d_limit: number;
-  max_inflight: number;
-  expires_at: string;
-  enabled: boolean;
-}
-
-function emptyForm(): KeyForm {
-  return {
-    id: '',
-    name: '',
-    allow_all_models: false,
-    allowedModelsText: '',
-    tokens_5h_limit: 0,
-    tokens_7d_limit: 0,
-    max_inflight: 0,
-    expires_at: '',
-    enabled: true,
-  };
-}
-
-function fromKey(k: AiKey): KeyForm {
-  return {
-    id: k.id,
-    name: k.name,
-    allow_all_models: k.allow_all_models,
-    allowedModelsText: (k.allowed_models ?? []).join(', '),
-    tokens_5h_limit: k.tokens_5h_limit,
-    tokens_7d_limit: k.tokens_7d_limit,
-    max_inflight: k.max_inflight,
-    expires_at: k.expires_at ? k.expires_at.slice(0, 16) : '',
-    enabled: k.enabled,
-  };
-}
 
 function formatLimit(n: number): string {
   if (!n || n <= 0) return 'Unlimited';
@@ -74,128 +31,50 @@ function formatLimit(n: number): string {
   return String(n);
 }
 
+interface AiKeysLocationState {
+  revealedSecret?: { id: string; token: string };
+}
+
 export function AiKeysPage() {
   const { can } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
   const canCreate = can('tokens:create');
   const canDelete = can('tokens:delete');
 
   const [items, setItems] = useState<AiKey[]>([]);
-  const [llmUpstreams, setLlmUpstreams] = useState<LlmUpstream[]>([]);
   const [loading, setLoading] = useState(true);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [editing, setEditing] = useState<AiKey | null>(null);
-  const [form, setForm] = useState<KeyForm>(emptyForm);
-  const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<AiKey | null>(null);
   const [rotateTarget, setRotateTarget] = useState<AiKey | null>(null);
-  const [revealedSecret, setRevealedSecret] = useState<{ id: string; token: string } | null>(null);
+  const [revealedSecret, setRevealedSecret] = useState<{ id: string; token: string } | null>(
+    () => (location.state as AiKeysLocationState | null)?.revealedSecret ?? null,
+  );
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const state = location.state as AiKeysLocationState | null;
+    if (state?.revealedSecret) {
+      setRevealedSecret(state.revealedSecret);
+      setCopied(false);
+      navigate('/ai/keys', { replace: true, state: null });
+    }
+  }, [location.state, navigate]);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [kRes, uRes] = await Promise.all([
-        apiRequest<ListResponse<AiKey>>('/api/v1/ai/keys'),
-        can('upstreams:read')
-          ? apiRequest<ListResponse<LlmUpstream>>('/api/v1/ai/upstreams').catch(() => ({
-              items: [] as LlmUpstream[],
-            }))
-          : Promise.resolve({ items: [] as LlmUpstream[] }),
-      ]);
+      const kRes = await apiRequest<ListResponse<AiKey>>('/api/v1/ai/keys');
       setItems(kRes.items ?? []);
-      setLlmUpstreams(uRes.items ?? []);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load AI keys');
     } finally {
       setLoading(false);
     }
-  }, [can]);
+  }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
-
-  const knownModels = useMemo(() => {
-    const s = new Set<string>();
-    for (const u of llmUpstreams) {
-      for (const m of u.models ?? []) s.add(m);
-    }
-    return Array.from(s).sort();
-  }, [llmUpstreams]);
-
-  const openCreate = () => {
-    setEditing(null);
-    setForm(emptyForm());
-    setDrawerOpen(true);
-  };
-
-  const openEdit = (k: AiKey) => {
-    setEditing(k);
-    setForm(fromKey(k));
-    setDrawerOpen(true);
-  };
-
-  const toggleSuggestedModel = (model: string) => {
-    const cur = form.allowedModelsText
-      .split(/[\n,]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const next = cur.includes(model) ? cur.filter((x) => x !== model) : [...cur, model];
-    setForm((f) => ({ ...f, allowedModelsText: next.join(', ') }));
-  };
-
-  const handleSave = async () => {
-    const id = (editing ? editing.id : form.id).trim();
-    if (!id) {
-      toast.error('AI Key ID is required');
-      return;
-    }
-    const allowed_models = form.allow_all_models
-      ? []
-      : form.allowedModelsText
-          .split(/[\n,]/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-
-    const body: Record<string, unknown> = {
-      id,
-      name: form.name.trim() || id,
-      allow_all_models: form.allow_all_models,
-      allowed_models,
-      tokens_5h_limit: Math.max(0, Number(form.tokens_5h_limit) || 0),
-      tokens_7d_limit: Math.max(0, Number(form.tokens_7d_limit) || 0),
-      max_inflight: Math.max(0, Number(form.max_inflight) || 0),
-      enabled: form.enabled,
-    };
-    if (form.expires_at.trim()) {
-      body.expires_at = new Date(form.expires_at).toISOString();
-    }
-
-    setSaving(true);
-    try {
-      if (editing) {
-        await apiRequest(`/api/v1/ai/keys/${encodeURIComponent(editing.id)}`, {
-          method: 'PUT',
-          body,
-        });
-        toast.success(`Updated AI key "${editing.id}"`);
-      } else {
-        const created = await apiRequest<AiKeySecretResponse>('/api/v1/ai/keys', {
-          method: 'POST',
-          body,
-        });
-        setRevealedSecret({ id: created.key.id, token: created.plaintext_key });
-        setCopied(false);
-        toast.success(`Created AI key "${created.key.id}" — copy the secret now`);
-      }
-      setDrawerOpen(false);
-      await load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to save AI key');
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const handleRotate = async () => {
     if (!rotateTarget) return;
@@ -222,6 +101,7 @@ export function AiKeysPage() {
       });
       toast.success(`Revoked AI key "${deleteTarget.id}"`);
       setDeleteTarget(null);
+      window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to revoke AI key');
@@ -246,7 +126,7 @@ export function AiKeysPage() {
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
             </Button>
             {canCreate && (
-              <Button size="sm" variant="primary" onClick={openCreate}>
+              <Button size="sm" variant="primary" onClick={() => navigate('/ai/keys/new')}>
                 <Plus className="w-3.5 h-3.5" /> New AI Key
               </Button>
             )}
@@ -289,7 +169,7 @@ export function AiKeysPage() {
           description="Issue a dedicated AI key (vda_...) with explicit model allowlists and 5h / 7d token budgets."
           action={
             canCreate ? (
-              <Button size="sm" variant="primary" onClick={openCreate}>
+              <Button size="sm" variant="primary" onClick={() => navigate('/ai/keys/new')}>
                 <Plus className="w-3.5 h-3.5" /> Create AI Key
               </Button>
             ) : undefined
@@ -312,7 +192,11 @@ export function AiKeysPage() {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-[#242830]">
                 {items.map((k) => (
-                  <tr key={k.id} className="hover:bg-slate-50/60 dark:hover:bg-[#191C22]">
+                  <tr
+                    key={k.id}
+                    onClick={() => navigate(`/ai/keys/${encodeURIComponent(k.id)}`)}
+                    className="hover:bg-slate-50/60 dark:hover:bg-[#191C22] cursor-pointer"
+                  >
                     <td className="py-2.5 pr-3">
                       <div className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">{k.id}</div>
                       {k.name && k.name !== k.id && (
@@ -342,11 +226,19 @@ export function AiKeysPage() {
                     <td className="py-2.5 px-3">
                       <Badge tone={k.enabled ? 'green' : 'red'}>{k.enabled ? 'active' : 'disabled'}</Badge>
                     </td>
-                    <td className="py-2.5 pl-3 text-right">
+                    <td
+                      className="py-2.5 pl-3 text-right"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <div className="inline-flex items-center gap-1">
                         {canCreate && (
                           <>
-                            <Button size="sm" variant="ghost" onClick={() => openEdit(k)} aria-label="Edit">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => navigate(`/ai/keys/${encodeURIComponent(k.id)}`)}
+                              aria-label="Edit"
+                            >
                               <Pencil className="w-3.5 h-3.5" />
                             </Button>
                             <Button
@@ -378,160 +270,6 @@ export function AiKeysPage() {
           </div>
         </Panel>
       )}
-
-      <Drawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title={editing ? `Edit AI Key · ${editing.id}` : 'Issue New AI Key'}
-        subtitle="Token quotas allow up to 5% in-flight overdraft and fail-closed if quota ETP storage is unreachable."
-        width="max-w-2xl"
-        footer={
-          <div className="flex items-center justify-end gap-2">
-            <Button size="sm" variant="secondary" onClick={() => setDrawerOpen(false)}>
-              Cancel
-            </Button>
-            <Button size="sm" variant="primary" onClick={() => void handleSave()} disabled={saving}>
-              {saving ? 'Saving…' : editing ? 'Save Changes' : 'Create AI Key'}
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Key ID" hint="slug" required>
-              <Input
-                className="mono"
-                disabled={Boolean(editing)}
-                placeholder="prod-agent-key"
-                value={form.id}
-                onChange={(e) => setForm((f) => ({ ...f, id: e.target.value }))}
-              />
-            </Field>
-            <Field label="Display Name">
-              <Input
-                placeholder="Production Coding Agent"
-                value={form.name}
-                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-              />
-            </Field>
-          </div>
-
-          <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] p-3 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                  Model Access Scope (Fail-Closed)
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
-                  Leave Full off & allowlist empty to block all models (403).
-                </div>
-              </div>
-              <label className="inline-flex items-center gap-2 text-xs cursor-pointer shrink-0">
-                <Switch
-                  checked={form.allow_all_models}
-                  onChange={(allow_all_models) => setForm((f) => ({ ...f, allow_all_models }))}
-                  label="Full Access"
-                />
-                <span>Full (All Models)</span>
-              </label>
-            </div>
-
-            {!form.allow_all_models && (
-              <div className="space-y-2">
-                <Field label="Allowed Models (Exact Names)" hint="empty = blocks all models">
-                  <Input
-                    className="mono"
-                    placeholder="llama-3.3-70b-instruct"
-                    value={form.allowedModelsText}
-                    onChange={(e) => setForm((f) => ({ ...f, allowedModelsText: e.target.value }))}
-                  />
-                </Field>
-                {knownModels.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {knownModels.map((m) => {
-                      const active = form.allowedModelsText
-                        .split(/[\n,]/)
-                        .map((s) => s.trim())
-                        .includes(m);
-                      return (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => toggleSuggestedModel(m)}
-                          className={`rounded px-2 py-0.5 text-[11px] mono border transition ${
-                            active
-                              ? 'border-[var(--velda-accent)] bg-[var(--velda-accent)]/15 text-[var(--velda-accent)]'
-                              : 'border-[#DCE1E7] dark:border-[#2C3235] text-slate-600 dark:text-[#8E95A5]'
-                          }`}
-                        >
-                          {active ? '✓ ' : '+ '}
-                          {m}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Field label="5-Hour Token Limit" hint="0 = Unlimited">
-              <Input
-                type="number"
-                className="mono"
-                min={0}
-                value={form.tokens_5h_limit}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, tokens_5h_limit: Number(e.target.value) || 0 }))
-                }
-              />
-            </Field>
-            <Field label="7-Day Token Limit" hint="0 = Unlimited">
-              <Input
-                type="number"
-                className="mono"
-                min={0}
-                value={form.tokens_7d_limit}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, tokens_7d_limit: Number(e.target.value) || 0 }))
-                }
-              />
-            </Field>
-            <Field label="Max In-Flight" hint="0 = Unlimited">
-              <Input
-                type="number"
-                className="mono"
-                min={0}
-                value={form.max_inflight}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, max_inflight: Number(e.target.value) || 0 }))
-                }
-              />
-            </Field>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-            <Field label="Expires At (Optional)" hint="UTC local datetime">
-              <Input
-                type="datetime-local"
-                value={form.expires_at}
-                onChange={(e) => setForm((f) => ({ ...f, expires_at: e.target.value }))}
-              />
-            </Field>
-            <div className="pb-1.5">
-              <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
-                <Switch
-                  checked={form.enabled}
-                  onChange={(enabled) => setForm((f) => ({ ...f, enabled }))}
-                  label="Enabled"
-                />
-                <span>Key Active</span>
-              </label>
-            </div>
-          </div>
-        </div>
-      </Drawer>
 
       <ConfirmDialog
         open={Boolean(rotateTarget)}

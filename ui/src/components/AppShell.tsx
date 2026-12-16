@@ -237,7 +237,15 @@ export function AppShell() {
       ? `${t('nav.etps')} / New`
       : location.pathname.startsWith('/etps/')
         ? `${t('nav.etps')} / Configure`
-        : location.pathname.startsWith('/obs/connections/new/')
+        : location.pathname === '/ai/upstreams/new'
+          ? `${t('nav.llmUpstreams')} / New`
+          : location.pathname.startsWith('/ai/upstreams/')
+            ? `${t('nav.llmUpstreams')} / Configure`
+            : location.pathname === '/ai/keys/new'
+              ? `${t('nav.aiKeys')} / New`
+              : location.pathname.startsWith('/ai/keys/')
+                ? `${t('nav.aiKeys')} / Configure`
+                : location.pathname.startsWith('/obs/connections/new/')
           ? `${t('nav.group.obs')} / ${t('nav.connections')} / New`
           : location.pathname.startsWith('/obs/connections/')
             ? `${t('nav.group.obs')} / ${t('nav.connections')} / Configure`
