@@ -191,7 +191,6 @@ export interface LlmUpstream {
   tls_insecure_skip_verify?: boolean;
   base_path?: string;
   endpoints: Endpoint[];
-  models: string[];
   kv_cache_affinity: boolean;
   max_inflight_per_endpoint: number;
   ttft_timeout_ms: number;
@@ -204,11 +203,36 @@ export interface LlmUpstream {
   updated_at: string;
 }
 
-export interface AiKey {
+export interface AiGuardrailConfig {
+  enabled: boolean;
+  action?: 'block' | 'redact';
+  scan_output: boolean;
+  detect_secrets: boolean;
+  detect_pii: boolean;
+  detect_prompt_injection: boolean;
+  blocked_terms?: string[];
+}
+
+export interface AiModel {
   id: string;
+  model_name: string;
+  llm_upstream_id: string;
+  guardrail?: AiGuardrailConfig | null;
+  tokens_5h_limit: number;
+  tokens_7d_limit: number;
+  max_inflight: number;
+  owner_id: string;
+  owner_level: number;
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiKey {
+  key_hash: string;
   name: string;
   key_prefix: string;
-  allow_all_models: boolean;
   allowed_models: string[];
   tokens_5h_limit: number;
   tokens_7d_limit: number;
@@ -216,10 +240,7 @@ export interface AiKey {
   expires_at?: string | null;
   owner_id: string;
   owner_level: number;
-  enabled: boolean;
-  version: number;
   created_at: string;
-  updated_at: string;
 }
 
 export interface AiKeySecretResponse {

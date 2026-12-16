@@ -17,6 +17,7 @@ const vi = {
     containers: 'Containers',
     etps: 'ETP Transports',
     tls: 'TLS / mTLS',
+    aiModels: 'Models',
     llmUpstreams: 'LLM Upstreams',
     aiKeys: 'AI Keys',
     metrics: 'Chỉ số (Metrics)',

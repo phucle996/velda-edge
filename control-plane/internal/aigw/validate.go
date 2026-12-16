@@ -65,20 +65,6 @@ func ValidateLlmUpstream(id string, req *LlmUpstreamUpsert) error {
 		}
 	}
 
-	seenModels := make(map[string]bool, len(req.Models))
-	cleanModels := make([]string, 0, len(req.Models))
-	for _, raw := range req.Models {
-		m := strings.TrimSpace(raw)
-		if m == "" {
-			continue
-		}
-		if !seenModels[m] {
-			seenModels[m] = true
-			cleanModels = append(cleanModels, m)
-		}
-	}
-	req.Models = cleanModels
-
 	if req.TTFTTimeoutMs == 0 {
 		req.TTFTTimeoutMs = 30000
 	}
@@ -88,14 +74,56 @@ func ValidateLlmUpstream(id string, req *LlmUpstreamUpsert) error {
 	return nil
 }
 
-func ValidateAiKey(id string, req *AiKeyUpsert) error {
+func ValidateAiModel(id string, req *AiModelUpsert) error {
 	if err := errx.ValidateSlugID(id); err != nil {
 		return err
 	}
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" {
-		req.Name = id
+	req.ModelName = strings.TrimSpace(req.ModelName)
+	if req.ModelName == "" {
+		return errx.Validation("missing_model_name", "model_name is required (exact OpenAI wire model ID)")
 	}
+	if len(req.ModelName) > 128 {
+		return errx.Validation("invalid_model_name", "model_name must be <= 128 characters")
+	}
+	req.LlmUpstreamID = strings.TrimSpace(req.LlmUpstreamID)
+	if req.LlmUpstreamID == "" {
+		return errx.Validation("missing_llm_upstream_id", "llm_upstream_id is required")
+	}
+	if req.Guardrail != nil {
+		action := strings.ToLower(strings.TrimSpace(req.Guardrail.Action))
+		if action == "" {
+			action = "block"
+		}
+		if action != "block" && action != "redact" {
+			return errx.Validation("invalid_guardrail_action", "guardrail.action must be 'block' or 'redact'")
+		}
+		req.Guardrail.Action = action
+		seen := make(map[string]bool, len(req.Guardrail.BlockedTerms))
+		clean := make([]string, 0, len(req.Guardrail.BlockedTerms))
+		for _, raw := range req.Guardrail.BlockedTerms {
+			t := strings.TrimSpace(raw)
+			if t == "" {
+				continue
+			}
+			if len(t) > 256 {
+				return errx.Validation("invalid_guardrail_term", "each guardrail blocked_term must be <= 256 bytes")
+			}
+			low := strings.ToLower(t)
+			if !seen[low] {
+				seen[low] = true
+				clean = append(clean, t)
+			}
+		}
+		if len(clean) > 256 {
+			return errx.Validation("too_many_guardrail_terms", "guardrail blocked_terms must contain <= 256 entries")
+		}
+		req.Guardrail.BlockedTerms = clean
+	}
+	return nil
+}
+
+func ValidateAiKey(req *AiKeyCreate) error {
+	req.Name = strings.TrimSpace(req.Name)
 	if len(req.Name) > 128 {
 		return errx.Validation("invalid_name", "name must be <= 128 characters")
 	}
@@ -105,6 +133,10 @@ func ValidateAiKey(id string, req *AiKeyUpsert) error {
 		m := strings.TrimSpace(raw)
 		if m == "" {
 			continue
+		}
+		if m == "*" {
+			req.AllowedModels = []string{"*"}
+			return nil
 		}
 		if !seen[m] {
 			seen[m] = true

@@ -17,6 +17,7 @@ const ko = {
     containers: '컨테이너',
     etps: 'ETP 전송',
     tls: 'TLS / mTLS',
+    aiModels: '모델',
     llmUpstreams: 'LLM 업스트림',
     aiKeys: 'AI 키',
     metrics: '메트릭',

@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use super::{DomainHeader, compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 use crate::domain::etp::EtpSyncConfig;
-use crate::domain::listener::ListenerConfig;
+use crate::domain::listener::{AiGuardrailConfig, ListenerConfig};
 
-pub const CURRENT_COMPILER_VERSION: u32 = 1;
+pub const CURRENT_COMPILER_VERSION: u32 = 2;
 const TAG_AI: [u8; 8] = *b"AIGATEWY";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +26,10 @@ const fn default_ttft_timeout_ms() -> u64 {
     30_000
 }
 
+fn default_transport() -> String {
+    "http1".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmUpstreamSyncConfig {
     pub id: String,
@@ -41,8 +45,6 @@ pub struct LlmUpstreamSyncConfig {
     pub base_path: String,
     pub endpoints: Vec<LlmEndpointSyncConfig>,
     #[serde(default)]
-    pub models: Vec<String>,
-    #[serde(default)]
     pub kv_cache_affinity: bool,
     #[serde(default)]
     pub max_inflight_per_endpoint: u32,
@@ -52,20 +54,26 @@ pub struct LlmUpstreamSyncConfig {
     pub provider_api_key_sealed: Option<String>,
 }
 
-fn default_transport() -> String {
-    "http1".into()
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiModelSyncConfig {
+    pub id: String,
+    pub model_name: String,
+    pub llm_upstream_id: String,
+    #[serde(default)]
+    pub guardrail: Option<AiGuardrailConfig>,
+    #[serde(default)]
+    pub tokens_5h_limit: u64,
+    #[serde(default)]
+    pub tokens_7d_limit: u64,
+    #[serde(default)]
+    pub max_inflight: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiKeySyncConfig {
-    pub id: String,
     pub key_hash_hex: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
     #[serde(default)]
-    pub expires_at_unix: u64,
-    #[serde(default)]
-    pub allow_all_models: bool,
+    pub expires_at_unix: u32,
     #[serde(default)]
     pub allowed_models: Vec<String>,
     #[serde(default)]
@@ -76,12 +84,10 @@ pub struct AiKeySyncConfig {
     pub max_inflight: u32,
 }
 
-const fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiGatewaySyncConfig {
+    #[serde(default)]
+    pub ai_models: Vec<AiModelSyncConfig>,
     #[serde(default)]
     pub llm_upstreams: Vec<LlmUpstreamSyncConfig>,
     #[serde(default)]
@@ -91,6 +97,8 @@ pub struct AiGatewaySyncConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiGatewaySyncFile {
     pub schema_version: u32,
+    #[serde(default)]
+    pub ai_models: Vec<AiModelSyncConfig>,
     #[serde(default)]
     pub llm_upstreams: Vec<LlmUpstreamSyncConfig>,
     #[serde(default)]
@@ -113,6 +121,7 @@ pub fn parse_ai(payload: &[u8]) -> Result<AiGatewaySyncConfig, SyncError> {
         });
     }
     Ok(AiGatewaySyncConfig {
+        ai_models: file.ai_models,
         llm_upstreams: file.llm_upstreams,
         ai_keys: file.ai_keys,
     })
@@ -163,50 +172,111 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
                 });
             }
         }
-        for m in &mut u.models {
-            trim_in_place(m);
-            if m.is_empty() {
-                return Err(SyncError::Validation {
-                    domain: "ai".into(),
-                    reason: format!("LLM upstream '{}' contains an empty model name", u.id),
-                });
-            }
-        }
         if u.ttft_timeout_ms == 0 {
             u.ttft_timeout_ms = default_ttft_timeout_ms();
         }
     }
 
-    let mut seen_keys = HashSet::with_capacity(cfg.ai_keys.len());
-    let mut seen_hashes = HashSet::with_capacity(cfg.ai_keys.len());
-    for k in &mut cfg.ai_keys {
-        trim_in_place(&mut k.id);
-        trim_in_place(&mut k.key_hash_hex);
-        if k.id.is_empty() {
+    if cfg.ai_models.len() > velda_ai::auth::MAX_AI_MODELS {
+        return Err(SyncError::Validation {
+            domain: "ai".into(),
+            reason: format!(
+                "AI Gateway declares {} models (max {})",
+                cfg.ai_models.len(),
+                velda_ai::auth::MAX_AI_MODELS
+            ),
+        });
+    }
+
+    let mut seen_models = HashSet::with_capacity(cfg.ai_models.len());
+    for m in &mut cfg.ai_models {
+        trim_in_place(&mut m.id);
+        trim_in_place(&mut m.model_name);
+        trim_in_place(&mut m.llm_upstream_id);
+        if m.id.is_empty() || m.model_name.is_empty() {
             return Err(SyncError::Validation {
                 domain: "ai".into(),
-                reason: "AI key has empty 'id'".into(),
+                reason: "AI model requires non-empty 'id' and 'model_name'".into(),
             });
         }
-        if !seen_keys.insert(k.id.clone()) {
+        if !seen_models.insert(m.id.clone()) {
             return Err(SyncError::Validation {
                 domain: "ai".into(),
-                reason: format!("Duplicate AI key ID '{}'", k.id),
+                reason: format!("Duplicate AI model ID '{}'", m.id),
             });
         }
-        if decode_hex_32(&k.key_hash_hex).is_none() {
+        if !seen_upstreams.contains(&m.llm_upstream_id) {
             return Err(SyncError::Validation {
                 domain: "ai".into(),
                 reason: format!(
-                    "AI key '{}' has invalid key_hash_hex (must be 64 hex chars)",
-                    k.id
+                    "AI model '{}' references unknown llm_upstream_id '{}'",
+                    m.id, m.llm_upstream_id
                 ),
             });
         }
-        if !seen_hashes.insert(k.key_hash_hex.to_ascii_lowercase()) {
+        if let Some(ref mut g) = m.guardrail {
+            g.action = g.action.trim().to_ascii_lowercase();
+            if g.action.is_empty() {
+                g.action = "block".into();
+            }
+            if velda_ai::guardrail::GuardrailAction::from_str_opt(&g.action).is_none() {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' guardrail.action '{}' must be 'block' or 'redact'",
+                        m.id, g.action
+                    ),
+                });
+            }
+            let mut clean_terms = Vec::with_capacity(g.blocked_terms.len());
+            let mut seen_terms = HashSet::with_capacity(g.blocked_terms.len());
+            for raw in &g.blocked_terms {
+                let t = raw.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                if t.len() > velda_ai::guardrail::GUARDRAIL_MAX_TERM_LEN {
+                    return Err(SyncError::Validation {
+                        domain: "ai".into(),
+                        reason: format!(
+                            "AI model '{}' guardrail blocked term exceeds {} bytes",
+                            m.id,
+                            velda_ai::guardrail::GUARDRAIL_MAX_TERM_LEN
+                        ),
+                    });
+                }
+                if seen_terms.insert(t.to_ascii_lowercase()) {
+                    clean_terms.push(t.to_string());
+                }
+            }
+            if clean_terms.len() > velda_ai::guardrail::GUARDRAIL_MAX_BLOCKED_TERMS {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "AI model '{}' guardrail exceeds max {} blocked terms",
+                        m.id,
+                        velda_ai::guardrail::GUARDRAIL_MAX_BLOCKED_TERMS
+                    ),
+                });
+            }
+            g.blocked_terms = clean_terms;
+        }
+    }
+
+    let mut seen_hashes = HashSet::with_capacity(cfg.ai_keys.len());
+    for k in &mut cfg.ai_keys {
+        trim_in_place(&mut k.key_hash_hex);
+        k.key_hash_hex.make_ascii_lowercase();
+        if decode_hex_32(&k.key_hash_hex).is_none() {
             return Err(SyncError::Validation {
                 domain: "ai".into(),
-                reason: format!("Duplicate AI key hash detected for '{}'", k.id),
+                reason: "AI key has invalid key_hash_hex (must be 64 hex chars)".into(),
+            });
+        }
+        if !seen_hashes.insert(k.key_hash_hex.clone()) {
+            return Err(SyncError::Validation {
+                domain: "ai".into(),
+                reason: format!("Duplicate AI key hash '{}'", &k.key_hash_hex[..12]),
             });
         }
         for m in &mut k.allowed_models {
@@ -231,6 +301,8 @@ pub fn validate_ai_listeners(
         .iter()
         .map(|u| (u.id.as_str(), u))
         .collect();
+    let models: HashMap<&str, &AiModelSyncConfig> =
+        ai.ai_models.iter().map(|m| (m.id.as_str(), m)).collect();
 
     for l in listeners {
         if l.application.protocol != "ai" {
@@ -263,22 +335,32 @@ pub fn validate_ai_listeners(
                 ),
             });
         }
-        for mapping in &ai_cfg.model_mappings {
-            let Some(u) = upstreams.get(mapping.llm_upstream_id.as_str()) else {
+        let mut seen_wire_names: HashSet<&str> = HashSet::with_capacity(ai_cfg.model_ids.len());
+        for model_id in &ai_cfg.model_ids {
+            let Some(m) = models.get(model_id.as_str()) else {
                 return Err(SyncError::Validation {
                     domain: "listeners".into(),
                     reason: format!(
-                        "AI listener '{}' maps model '{}' to unknown llm_upstream_id '{}'",
-                        l.id, mapping.model, mapping.llm_upstream_id
+                        "AI listener '{}' references unknown model_id '{}'",
+                        l.id, model_id
                     ),
                 });
             };
-            if !u.models.is_empty() && !u.models.iter().any(|m| m == &mapping.model) {
+            if !seen_wire_names.insert(m.model_name.as_str()) {
                 return Err(SyncError::Validation {
                     domain: "listeners".into(),
                     reason: format!(
-                        "AI listener '{}' maps model '{}' to llm_upstream '{}', which does not declare that model",
-                        l.id, mapping.model, mapping.llm_upstream_id
+                        "AI listener '{}' exposes duplicate model_name '{}' via model '{}'",
+                        l.id, m.model_name, m.id
+                    ),
+                });
+            }
+            if !upstreams.contains_key(m.llm_upstream_id.as_str()) {
+                return Err(SyncError::Validation {
+                    domain: "listeners".into(),
+                    reason: format!(
+                        "AI listener '{}' model '{}' references unknown llm_upstream_id '{}'",
+                        l.id, m.id, m.llm_upstream_id
                     ),
                 });
             }
@@ -357,7 +439,9 @@ pub fn compile_ai_to_binary(
         CURRENT_COMPILER_VERSION,
         revision,
         source_checksum,
-        cfg.llm_upstreams.len().saturating_mul(256) + cfg.ai_keys.len().saturating_mul(128),
+        cfg.ai_models.len().saturating_mul(128)
+            + cfg.llm_upstreams.len().saturating_mul(256)
+            + cfg.ai_keys.len().saturating_mul(96),
         cfg,
     )
 }

@@ -17,7 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { ETP, Listener, ListResponse, LlmUpstream, Route } from '../../api/types';
+import type { AiModel, ETP, Listener, ListResponse, LlmUpstream, Route } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
@@ -76,6 +76,7 @@ export function ListenerSetupPage() {
   const [editingListener, setEditingListener] = useState<Listener | null>(null);
   const [routes, setRoutes] = useState<Route[]>([]);
   const [etps, setEtps] = useState<ETP[]>([]);
+  const [aiModels, setAiModels] = useState<AiModel[]>([]);
   const [llmUpstreams, setLlmUpstreams] = useState<LlmUpstream[]>([]);
   const [form, setForm] = useState<ListenerFormState>(createDefaultListenerForm);
 
@@ -84,7 +85,7 @@ export function ListenerSetupPage() {
     const init = async () => {
       setLoading(true);
       try {
-        const [lRes, rRes, eRes, llmRes] = await Promise.all([
+        const [lRes, rRes, eRes, mRes, llmRes] = await Promise.all([
           apiRequest<ListResponse<Listener>>('/api/v1/listeners?limit=500'),
           can('routes:read')
             ? apiRequest<ListResponse<Route>>('/api/v1/routes?limit=500').catch(() => ({
@@ -97,6 +98,11 @@ export function ListenerSetupPage() {
               }))
             : Promise.resolve({ items: [] as ETP[] }),
           can('upstreams:read')
+            ? apiRequest<ListResponse<AiModel>>('/api/v1/ai/models').catch(() => ({
+                items: [] as AiModel[],
+              }))
+            : Promise.resolve({ items: [] as AiModel[] }),
+          can('upstreams:read')
             ? apiRequest<ListResponse<LlmUpstream>>('/api/v1/ai/upstreams').catch(() => ({
                 items: [] as LlmUpstream[],
               }))
@@ -107,6 +113,7 @@ export function ListenerSetupPage() {
         const lList = lRes.items ?? [];
         setRoutes(rRes.items ?? []);
         setEtps(eRes.items ?? []);
+        setAiModels(mRes.items ?? []);
         setLlmUpstreams(llmRes.items ?? []);
 
         if (editId) {
@@ -637,6 +644,7 @@ export function ListenerSetupPage() {
                 protocol={form.protocol}
                 form={form}
                 etps={etps}
+                aiModels={aiModels}
                 llmUpstreams={llmUpstreams}
                 disabled={!canWrite}
                 onChange={updateForm}

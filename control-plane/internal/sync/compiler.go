@@ -27,6 +27,7 @@ type WorkingDraft struct {
 	Listeners    []listener.Listener   `json:"listeners"`
 	Upstreams    []upstream.Upstream   `json:"upstreams"`
 	Containers   []container.Container `json:"containers"`
+	AiModels     []aigw.AiModel        `json:"ai_models,omitempty"`
 	LlmUpstreams []aigw.LlmUpstream    `json:"llm_upstreams,omitempty"`
 	AiKeys       []aigw.AiKey          `json:"ai_keys,omitempty"`
 	TLS          []tlspkg.Profile      `json:"tls"`
@@ -171,6 +172,20 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		}
 	}
 
+	aiModelMap := make(map[string]aigw.AiModel, len(draft.AiModels))
+	for _, m := range draft.AiModels {
+		if !m.Enabled {
+			continue
+		}
+		if _, exists := llmUpstreamMap[strings.TrimSpace(m.LlmUpstreamID)]; !exists {
+			return errx.Validation("unknown_llm_upstream", fmt.Sprintf("AI model %q references unknown or disabled llm_upstream %q", m.ID, m.LlmUpstreamID))
+		}
+		aiModelMap[m.ID] = m
+	}
+	if len(aiModelMap) > 256 {
+		return errx.Validation("ai_model_limit_exceeded", "gateway declares more than 256 enabled AI models")
+	}
+
 	for _, l := range enabledListeners {
 		if l.Protocol != "ai" {
 			continue
@@ -186,14 +201,17 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		if !aigw.AllowedQuotaETPKinds[strings.ToLower(strings.TrimSpace(qEtp.Kind))] {
 			return errx.Validation("unsupported_quota_etp_kind", fmt.Sprintf("AI listener %q quota_etp_id %q has unsupported kind %q (must be KV or SQL storage ETP)", l.ID, qEtp.ID, qEtp.Kind))
 		}
-		for _, m := range pc.Ai.ModelMappings {
-			u, exists := llmUpstreamMap[strings.TrimSpace(m.LlmUpstreamID)]
+		seenWireNames := make(map[string]string, len(pc.Ai.ModelIDs))
+		for _, rawMid := range pc.Ai.ModelIDs {
+			mid := strings.TrimSpace(rawMid)
+			m, exists := aiModelMap[mid]
 			if !exists {
-				return errx.Validation("unknown_llm_upstream", fmt.Sprintf("AI listener %q maps model %q to unknown or disabled llm_upstream %q", l.ID, m.Model, m.LlmUpstreamID))
+				return errx.Validation("unknown_ai_model", fmt.Sprintf("AI listener %q references unknown or disabled AI model %q", l.ID, mid))
 			}
-			if len(u.Models) > 0 && !slices.Contains(u.Models, m.Model) {
-				return errx.Validation("model_not_in_upstream", fmt.Sprintf("AI listener %q maps model %q to llm_upstream %q which does not declare that model", l.ID, m.Model, u.ID))
+			if prev, dup := seenWireNames[m.ModelName]; dup {
+				return errx.Validation("duplicate_wire_model_name", fmt.Sprintf("AI listener %q exposes duplicate model_name %q via models %q and %q", l.ID, m.ModelName, prev, m.ID))
 			}
+			seenWireNames[m.ModelName] = m.ID
 		}
 	}
 
@@ -419,7 +437,7 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 				return errx.Validation("unsupported_plugin_protocol", fmt.Sprintf("route %q on gRPC listener %q cannot attach HTTP-only plugin %q (kind %q)", rt.ID, lsn.ID, pid, plg.Kind))
 			}
 			if lsnProto == "ai" {
-				return errx.Validation("ai_listener_no_routes", fmt.Sprintf("route %q cannot attach to AI listener %q (AI listeners route directly via model_mappings)", rt.ID, lsn.ID))
+				return errx.Validation("ai_listener_no_routes", fmt.Sprintf("route %q cannot attach to AI listener %q (AI listeners route directly via model_ids)", rt.ID, lsn.ID))
 			}
 			if lsnProto == "tcp" || lsnProto == "udp" || lsnProto == "etp" {
 				return errx.Validation("unsupported_plugin_protocol", fmt.Sprintf("route %q on L4 %s listener %q cannot attach L7 plugin %q", rt.ID, lsnProto, lsn.ID, pid))
@@ -589,7 +607,7 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 	if err != nil {
 		return nil, errx.Internal("marshal containers domain", err)
 	}
-	aiDoc, err := buildAIDomain(draft.LlmUpstreams, draft.AiKeys)
+	aiDoc, err := buildAIDomain(draft.AiModels, draft.LlmUpstreams, draft.AiKeys)
 	if err != nil {
 		return nil, errx.Internal("marshal ai domain", err)
 	}
@@ -962,7 +980,26 @@ func countEnabledContainers(items []container.Container) int {
 	return n
 }
 
-func buildAIDomain(upstreams []aigw.LlmUpstream, keys []aigw.AiKey) (json.RawMessage, error) {
+func buildAIDomain(models []aigw.AiModel, upstreams []aigw.LlmUpstream, keys []aigw.AiKey) (json.RawMessage, error) {
+	outModels := make([]map[string]any, 0, len(models))
+	for _, m := range models {
+		if !m.Enabled {
+			continue
+		}
+		entry := map[string]any{
+			"id":              m.ID,
+			"model_name":      m.ModelName,
+			"llm_upstream_id": m.LlmUpstreamID,
+			"tokens_5h_limit": m.Tokens5hLimit,
+			"tokens_7d_limit": m.Tokens7dLimit,
+			"max_inflight":    m.MaxInflight,
+		}
+		if m.Guardrail != nil {
+			entry["guardrail"] = m.Guardrail
+		}
+		outModels = append(outModels, entry)
+	}
+
 	outUpstreams := make([]map[string]any, 0, len(upstreams))
 	for _, u := range upstreams {
 		if !u.Enabled {
@@ -975,7 +1012,6 @@ func buildAIDomain(upstreams []aigw.LlmUpstream, keys []aigw.AiKey) (json.RawMes
 			"tls_insecure_skip_verify":  u.TLSInsecureSkipVerify,
 			"base_path":                 u.BasePath,
 			"endpoints":                 u.Endpoints,
-			"models":                    u.Models,
 			"kv_cache_affinity":         u.KVCacheAffinity,
 			"max_inflight_per_endpoint": u.MaxInflightPerEndpoint,
 			"ttft_timeout_ms":           u.TTFTTimeoutMs,
@@ -991,29 +1027,27 @@ func buildAIDomain(upstreams []aigw.LlmUpstream, keys []aigw.AiKey) (json.RawMes
 
 	outKeys := make([]map[string]any, 0, len(keys))
 	for _, k := range keys {
-		var expUnix uint64
+		var expUnix uint32
 		if k.ExpiresAt != nil && !k.ExpiresAt.IsZero() && k.ExpiresAt.Unix() > 0 {
-			expUnix = uint64(k.ExpiresAt.Unix())
+			expUnix = uint32(k.ExpiresAt.Unix())
 		}
 		allowed := k.AllowedModels
 		if allowed == nil {
 			allowed = []string{}
 		}
 		outKeys = append(outKeys, map[string]any{
-			"id":               k.ID,
-			"key_hash_hex":     k.KeyHash,
-			"enabled":          k.Enabled,
-			"expires_at_unix":  expUnix,
-			"allow_all_models": k.AllowAllModels,
-			"allowed_models":   allowed,
-			"tokens_5h_limit":  k.Tokens5hLimit,
-			"tokens_7d_limit":  k.Tokens7dLimit,
-			"max_inflight":     k.MaxInflight,
+			"key_hash_hex":    k.KeyHash,
+			"expires_at_unix": expUnix,
+			"allowed_models":  allowed,
+			"tokens_5h_limit": k.Tokens5hLimit,
+			"tokens_7d_limit": k.Tokens7dLimit,
+			"max_inflight":    k.MaxInflight,
 		})
 	}
 
 	return json.Marshal(map[string]any{
 		"schema_version": 1,
+		"ai_models":      outModels,
 		"llm_upstreams":  outUpstreams,
 		"ai_keys":        outKeys,
 	})

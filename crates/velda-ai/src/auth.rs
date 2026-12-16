@@ -8,6 +8,13 @@ use crate::error::OpenAiErrorKind;
 const EMPTY_SLOT: u32 = u32::MAX;
 const MAX_BOUNDED_LIMIT: u64 = (i64::MAX / 4) as u64;
 
+pub const AI_TOKEN_PREFIX: &[u8; 4] = b"vda_";
+pub const AI_TOKEN_LEN: usize = 52;
+pub const ACL_DENY_ALL: u8 = 0;
+pub const ACL_ALLOW_ALL: u8 = u8::MAX;
+pub const MAX_AI_MODELS: usize = 256;
+pub const MAX_ACL_SETS: usize = 254;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TokenLimit(Option<NonZeroU64>);
 
@@ -48,29 +55,24 @@ impl TokenLimit {
 
 #[derive(Debug, Clone)]
 pub struct AiKeySpec {
-    pub id: String,
     pub key_hash: [u8; 32],
-    pub enabled: bool,
-    pub expires_at_unix: u64,
-    pub allow_all_models: bool,
+    pub expires_at_unix: u32,
     pub allowed_models: Vec<String>,
     pub tokens_5h_limit: u64,
     pub tokens_7d_limit: u64,
     pub max_inflight: u32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 #[repr(C, align(64))]
 pub struct AiKeyEntry {
     pub key_hash: [u8; 32],
-    pub expires_at_unix: u64,
-    pub allowed_models: Box<[Box<[u8]>]>,
-    pub enabled: bool,
-    pub allow_all_models: bool,
-    pub id: Box<str>,
-    pub tokens_5h_limit: TokenLimit,
-    pub tokens_7d_limit: TokenLimit,
+    pub tokens_5h_limit: u64,
+    pub tokens_7d_limit: u64,
+    pub expires_at_unix: u32,
     pub max_inflight: u32,
+    pub model_scope: u8,
+    _pad: [u8; 7],
 }
 
 #[derive(Debug)]
@@ -78,14 +80,19 @@ pub struct AiKeyEntry {
 pub struct AiKeyTable {
     slots: Box<[u32]>,
     entries: Box<[AiKeyEntry]>,
+    acl_sets: Box<[[u64; 4]]>,
     mask: usize,
 }
 
 const _: () = {
     assert!(std::mem::align_of::<AiKeyEntry>() == 64);
-    assert!(std::mem::size_of::<AiKeyEntry>() == 128);
+    assert!(std::mem::size_of::<AiKeyEntry>() == 64);
     assert!(std::mem::offset_of!(AiKeyEntry, key_hash) == 0);
-    assert!(std::mem::offset_of!(AiKeyEntry, allow_all_models) < 64);
+    assert!(std::mem::offset_of!(AiKeyEntry, tokens_5h_limit) == 32);
+    assert!(std::mem::offset_of!(AiKeyEntry, tokens_7d_limit) == 40);
+    assert!(std::mem::offset_of!(AiKeyEntry, expires_at_unix) == 48);
+    assert!(std::mem::offset_of!(AiKeyEntry, max_inflight) == 52);
+    assert!(std::mem::offset_of!(AiKeyEntry, model_scope) == 56);
     assert!(std::mem::align_of::<AiKeyTable>() == 64);
     assert!(std::mem::size_of::<AiKeyTable>() == 64);
 };
@@ -113,6 +120,13 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     (d0 | d1 | d2 | d3) == 0
 }
 
+#[inline(always)]
+pub fn is_valid_token_shape(token: &[u8]) -> bool {
+    token.len() == AI_TOKEN_LEN
+        && u32::from_ne_bytes([token[0], token[1], token[2], token[3]])
+            == u32::from_ne_bytes(*AI_TOKEN_PREFIX)
+}
+
 #[inline]
 pub fn sha256_token(token: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -121,6 +135,20 @@ pub fn sha256_token(token: &[u8]) -> [u8; 32] {
     let mut buf = [0u8; 32];
     buf.copy_from_slice(&out);
     buf
+}
+
+#[inline]
+pub fn format_key_hash_id<'a>(hash: &[u8; 32], out: &'a mut [u8; 32]) -> &'a str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut i = 0usize;
+    while i < 16 {
+        let b = hash[i];
+        out[i * 2] = HEX[(b >> 4) as usize];
+        out[i * 2 + 1] = HEX[(b & 0x0f) as usize];
+        i += 1;
+    }
+    // SAFETY: `out` contains only lowercase ASCII hex bytes from `HEX`.
+    unsafe { std::str::from_utf8_unchecked(out) }
 }
 
 #[inline]
@@ -149,13 +177,50 @@ pub fn extract_bearer(auth_header: &[u8]) -> Option<&[u8]> {
     if s.is_empty() { None } else { Some(s) }
 }
 
+fn resolve_model_scope(
+    allowed_models: &[String],
+    model_ids: &[&str],
+    acl_sets: &mut Vec<[u64; 4]>,
+) -> u8 {
+    if allowed_models.is_empty() {
+        return ACL_DENY_ALL;
+    }
+    if allowed_models.iter().any(|m| m.trim() == "*") {
+        return ACL_ALLOW_ALL;
+    }
+    let mut bits = [0u64; 4];
+    for raw in allowed_models {
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(pos) = model_ids.iter().position(|&id| id == name)
+            && pos < MAX_AI_MODELS
+        {
+            bits[pos >> 6] |= 1u64 << (pos & 63);
+        }
+    }
+    if bits == [0u64; 4] {
+        return ACL_DENY_ALL;
+    }
+    if let Some(existing) = acl_sets.iter().position(|&b| b == bits) {
+        return (existing + 1) as u8;
+    }
+    if acl_sets.len() >= MAX_ACL_SETS {
+        return ACL_DENY_ALL;
+    }
+    acl_sets.push(bits);
+    acl_sets.len() as u8
+}
+
 impl AiKeyTable {
-    pub fn build(specs: &[AiKeySpec]) -> Self {
+    pub fn build(specs: &[AiKeySpec], model_ids: &[&str]) -> Self {
         let count = specs.len();
         if count == 0 {
             return Self {
                 entries: Box::new([]),
                 slots: Box::new([EMPTY_SLOT]),
+                acl_sets: Box::new([]),
                 mask: 0,
             };
         }
@@ -163,28 +228,19 @@ impl AiKeyTable {
         let mask = cap - 1;
         let mut slots = vec![EMPTY_SLOT; cap];
         let mut entries = Vec::with_capacity(count);
+        let mut acl_sets: Vec<[u64; 4]> = Vec::new();
 
         for (idx, spec) in specs.iter().enumerate() {
-            let mut models: Vec<Box<[u8]>> = spec
-                .allowed_models
-                .iter()
-                .map(|m| m.trim())
-                .filter(|m| !m.is_empty())
-                .map(|m| m.as_bytes().to_vec().into_boxed_slice())
-                .collect();
-            models.sort_unstable();
-            models.dedup();
+            let model_scope = resolve_model_scope(&spec.allowed_models, model_ids, &mut acl_sets);
 
             entries.push(AiKeyEntry {
-                id: spec.id.clone().into_boxed_str(),
                 key_hash: spec.key_hash,
-                enabled: spec.enabled,
+                tokens_5h_limit: spec.tokens_5h_limit,
+                tokens_7d_limit: spec.tokens_7d_limit,
                 expires_at_unix: spec.expires_at_unix,
-                allow_all_models: spec.allow_all_models,
-                allowed_models: models.into_boxed_slice(),
-                tokens_5h_limit: TokenLimit::from_raw(spec.tokens_5h_limit),
-                tokens_7d_limit: TokenLimit::from_raw(spec.tokens_7d_limit),
                 max_inflight: spec.max_inflight,
+                model_scope,
+                _pad: [0u8; 7],
             });
 
             let h0 = u64::from_le_bytes([
@@ -207,6 +263,7 @@ impl AiKeyTable {
         Self {
             entries: entries.into_boxed_slice(),
             slots: slots.into_boxed_slice(),
+            acl_sets: acl_sets.into_boxed_slice(),
             mask,
         }
     }
@@ -258,10 +315,7 @@ impl AiKeyTable {
             }
             let entry = &self.entries[slot as usize];
             if ct_eq_32(&entry.key_hash, key_hash) {
-                if !entry.enabled {
-                    return Err(OpenAiErrorKind::KeyDisabled);
-                }
-                if entry.expires_at_unix != 0 && now_unix >= entry.expires_at_unix {
+                if entry.expires_at_unix != 0 && now_unix >= (entry.expires_at_unix as u64) {
                     return Err(OpenAiErrorKind::KeyExpired);
                 }
                 return Ok(slot);
@@ -274,25 +328,30 @@ impl AiKeyTable {
 
     #[inline]
     pub fn authenticate(&self, bearer_token: &[u8], now_unix: u64) -> Result<u32, OpenAiErrorKind> {
+        if !is_valid_token_shape(bearer_token) {
+            return Err(OpenAiErrorKind::Unauthorized);
+        }
         let digest = sha256_token(bearer_token);
         self.authenticate_hash(&digest, now_unix)
     }
 
-    #[inline]
-    pub fn is_model_allowed(&self, key_idx: u32, model: &[u8]) -> bool {
+    #[inline(always)]
+    pub fn is_model_id_allowed(&self, key_idx: u32, model_id: u8) -> bool {
         let Some(entry) = self.entries.get(key_idx as usize) else {
             return false;
         };
-        if entry.allow_all_models {
-            return true;
+        match entry.model_scope {
+            ACL_DENY_ALL => false,
+            ACL_ALLOW_ALL => true,
+            acl_id => {
+                let Some(bits) = self.acl_sets.get((acl_id - 1) as usize) else {
+                    return false;
+                };
+                let word = (model_id >> 6) as usize;
+                let bit = model_id & 63;
+                ((bits[word] >> bit) & 1) != 0
+            }
         }
-        if entry.allowed_models.is_empty() {
-            return false;
-        }
-        entry
-            .allowed_models
-            .binary_search_by(|m| m.as_ref().cmp(model))
-            .is_ok()
     }
 }
 
@@ -303,46 +362,68 @@ mod tests {
 
     #[test]
     fn auth_allowlist_fail_closed() {
-        let raw_a = b"vda_alpha000000000000";
-        let raw_b = b"vda_full0000000000000";
-        let table = AiKeyTable::build(&[
-            AiKeySpec {
-                id: "k-empty".into(),
-                key_hash: sha256_token(raw_a),
-                enabled: true,
-                expires_at_unix: 0,
-                allow_all_models: false,
-                allowed_models: vec![],
-                tokens_5h_limit: 0,
-                tokens_7d_limit: 1000,
-                max_inflight: 2,
-            },
-            AiKeySpec {
-                id: "k-full".into(),
-                key_hash: sha256_token(raw_b),
-                enabled: true,
-                expires_at_unix: 5000,
-                allow_all_models: true,
-                allowed_models: vec![],
-                tokens_5h_limit: 100_000,
-                tokens_7d_limit: 0,
-                max_inflight: 0,
-            },
-        ]);
+        let raw_a = b"vda_00000000000000000000000000000000000000000000000a";
+        let raw_b = b"vda_00000000000000000000000000000000000000000000000b";
+        let raw_c = b"vda_00000000000000000000000000000000000000000000000c";
+        let models = ["llama-70b", "qwen-72b"];
+        let table = AiKeyTable::build(
+            &[
+                AiKeySpec {
+                    key_hash: sha256_token(raw_a),
+                    expires_at_unix: 0,
+                    allowed_models: vec![],
+                    tokens_5h_limit: 0,
+                    tokens_7d_limit: 1000,
+                    max_inflight: 2,
+                },
+                AiKeySpec {
+                    key_hash: sha256_token(raw_b),
+                    expires_at_unix: 5000,
+                    allowed_models: vec!["*".into()],
+                    tokens_5h_limit: 100_000,
+                    tokens_7d_limit: 0,
+                    max_inflight: 0,
+                },
+                AiKeySpec {
+                    key_hash: sha256_token(raw_c),
+                    expires_at_unix: 0,
+                    allowed_models: vec!["qwen-72b".into()],
+                    tokens_5h_limit: 50_000,
+                    tokens_7d_limit: 0,
+                    max_inflight: 4,
+                },
+            ],
+            &models,
+        );
 
         assert_eq!(
-            extract_bearer(b"Bearer vda_alpha000000000000"),
+            extract_bearer(b"Bearer vda_00000000000000000000000000000000000000000000000a"),
             Some(&raw_a[..])
         );
+        assert_eq!(
+            table.authenticate(b"bad_short_token", 1000),
+            Err(OpenAiErrorKind::Unauthorized)
+        );
+
         let idx_a = table.authenticate(raw_a, 1000).unwrap();
-        assert!(!table.is_model_allowed(idx_a, b"gpt-4o"));
-        assert!(table.entry(idx_a).unwrap().tokens_5h_limit.is_unlimited());
+        assert!(!table.is_model_id_allowed(idx_a, 0));
+        assert!(!table.is_model_id_allowed(idx_a, 1));
+        assert_eq!(table.entry(idx_a).unwrap().tokens_5h_limit, 0);
 
         let idx_b = table.authenticate(raw_b, 1000).unwrap();
-        assert!(table.is_model_allowed(idx_b, b"any-model"));
+        assert!(table.is_model_id_allowed(idx_b, 0));
+        assert!(table.is_model_id_allowed(idx_b, 1));
         assert_eq!(
             table.authenticate(raw_b, 5000),
             Err(OpenAiErrorKind::KeyExpired)
         );
+
+        let idx_c = table.authenticate(raw_c, 1000).unwrap();
+        assert!(!table.is_model_id_allowed(idx_c, 0));
+        assert!(table.is_model_id_allowed(idx_c, 1));
+
+        let mut hex_buf = [0u8; 32];
+        let id = format_key_hash_id(&table.entry(idx_c).unwrap().key_hash, &mut hex_buf);
+        assert_eq!(id.len(), 32);
     }
 }

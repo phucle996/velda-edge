@@ -38,7 +38,6 @@ interface UpstreamForm {
   tls_insecure_skip_verify: boolean;
   base_path: string;
   endpoints: Endpoint[];
-  modelsText: string;
   kv_cache_affinity: boolean;
   max_inflight_per_endpoint: number;
   ttft_timeout_ms: number;
@@ -56,7 +55,6 @@ function emptyForm(): UpstreamForm {
     tls_insecure_skip_verify: false,
     base_path: '',
     endpoints: [{ address: '127.0.0.1:8000', weight: 1 }],
-    modelsText: '',
     kv_cache_affinity: true,
     max_inflight_per_endpoint: 0,
     ttft_timeout_ms: 30_000,
@@ -75,7 +73,6 @@ function fromUpstream(u: LlmUpstream): UpstreamForm {
     tls_insecure_skip_verify: Boolean(u.tls_insecure_skip_verify),
     base_path: u.base_path ?? '',
     endpoints: u.endpoints.length > 0 ? u.endpoints.map((e) => ({ ...e })) : [{ address: '', weight: 1 }],
-    modelsText: (u.models ?? []).join(', '),
     kv_cache_affinity: u.kv_cache_affinity,
     max_inflight_per_endpoint: u.max_inflight_per_endpoint,
     ttft_timeout_ms: u.ttft_timeout_ms || 30_000,
@@ -83,13 +80,6 @@ function fromUpstream(u: LlmUpstream): UpstreamForm {
     clear_provider_api_key: false,
     enabled: u.enabled,
   };
-}
-
-function parseModels(text: string): string[] {
-  return text
-    .split(/[\n,]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
 }
 
 export function LlmUpstreamSetupPage() {
@@ -164,8 +154,6 @@ export function LlmUpstreamSetupPage() {
     [form.endpoints],
   );
 
-  const models = useMemo(() => parseModels(form.modelsText), [form.modelsText]);
-
   const warnings = useMemo(() => {
     const w: string[] = [];
     if (!isEdit && !form.id.trim()) {
@@ -190,7 +178,6 @@ export function LlmUpstreamSetupPage() {
       tls_insecure_skip_verify: form.tls_insecure_skip_verify,
       base_path: form.base_path.trim(),
       endpoints: cleanEndpoints,
-      models,
       kv_cache_affinity: form.kv_cache_affinity,
       max_inflight_per_endpoint: Math.max(0, Number(form.max_inflight_per_endpoint) || 0),
       ttft_timeout_ms: Math.max(500, Number(form.ttft_timeout_ms) || 30_000),
@@ -201,7 +188,7 @@ export function LlmUpstreamSetupPage() {
       body.provider_api_key = form.provider_api_key.trim();
     }
     return body;
-  }, [editing, form, cleanEndpoints, models]);
+  }, [editing, form, cleanEndpoints]);
 
   const previewPayload = useMemo(() => {
     if (!payload.provider_api_key) return payload;
@@ -375,7 +362,7 @@ export function LlmUpstreamSetupPage() {
             <div className="space-y-4">
               <Panel
                 title="Core Identity & Transport"
-                subtitle="Declare exact model names served by this inference pool (no aliases)."
+                subtitle="Configure transport protocol, base path, and pool identity. Models are bound separately under AI Gateway → Models."
                 actions={
                   <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
                     <Switch
@@ -425,19 +412,6 @@ export function LlmUpstreamSetupPage() {
                       />
                     </Field>
                   </div>
-
-                  <Field
-                    label="Exact Model Names"
-                    hint="comma or newline separated (no aliases; leave empty to allow any mapped model)"
-                  >
-                    <Input
-                      className="mono"
-                      disabled={!canWrite}
-                      placeholder="llama-3.3-70b-instruct, qwen2.5-72b"
-                      value={form.modelsText}
-                      onChange={(e) => setForm((f) => ({ ...f, modelsText: e.target.value }))}
-                    />
-                  </Field>
                 </div>
               </Panel>
 
@@ -681,12 +655,6 @@ export function LlmUpstreamSetupPage() {
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-slate-500 dark:text-[#8E95A5]">Endpoints</dt>
                 <dd className="mono text-[#24292E] dark:text-[#F0F2F5]">{cleanEndpoints.length}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-slate-500 dark:text-[#8E95A5]">Declared Models</dt>
-                <dd className="mono text-[#24292E] dark:text-[#F0F2F5]">
-                  {models.length > 0 ? models.length : 'Any mapped'}
-                </dd>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-slate-500 dark:text-[#8E95A5]">TTFT Timeout</dt>

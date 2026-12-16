@@ -11,7 +11,7 @@ use velda_ai::guardrail::{
     AiGuardrailEngine, GUARDRAIL_SSE_TERMINATE_EVENT, GuardrailInputOutcome, SseGuardrailScanner,
 };
 use velda_ai::metrics::global_ai_metrics;
-use velda_ai::quota::AiQuotaLedger;
+use velda_ai::router::NO_MODEL_QUOTA;
 use velda_ai::scanner::{
     AiEndpointKind, SseUsageScanner, ensure_include_usage, match_openai_path, scan_openai_request,
     scan_usage,
@@ -21,10 +21,11 @@ use velda_http2::proto::frame::H2ErrorCode;
 
 use super::{
     CacheLookupState, KeyInflightGuard, MAX_EMBEDDING_RESP_BYTES, MAX_HEADER_BYTES,
-    SCRATCH_IDLE_CAP, SCRATCH_SHRINK_THRESHOLD, SseCaptureBuf, StreamChunkDecoder,
-    UpstreamForwardErr, build_h2_upstream_request, build_models_list_json, header_disables_cache,
-    header_has_chunked, header_has_close, lookup_ai_cache, parse_content_length, parse_status_code,
-    reason_phrase, shrink_scratch, store_ai_cache_miss, write_vectored_all,
+    ModelInflightGuard, QuotaChargeCtx, SCRATCH_IDLE_CAP, SCRATCH_SHRINK_THRESHOLD, SseCaptureBuf,
+    StreamChunkDecoder, UpstreamForwardErr, build_h2_upstream_request, build_models_list_json,
+    header_disables_cache, header_has_chunked, header_has_close, lookup_ai_cache,
+    parse_content_length, parse_status_code, reason_phrase, shrink_scratch, store_ai_cache_miss,
+    write_vectored_all,
 };
 use crate::app::gateway::drain::{enter_inflight_request, is_worker_draining};
 use crate::runtime::SharedRuntime;
@@ -468,35 +469,7 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             return;
         }
 
-        if let Some(ref guardrail) = listener.guardrail {
-            match guardrail.evaluate_json_input(&body_buf, &mut inject_buf) {
-                GuardrailInputOutcome::Pass => {}
-                GuardrailInputOutcome::Redacted => {
-                    global_ai_metrics().inc_guardrail_redacted();
-                    std::mem::swap(&mut body_buf, &mut inject_buf);
-                    inject_buf.clear();
-                }
-                GuardrailInputOutcome::Blocked(_) => {
-                    global_ai_metrics().inc_guardrail_blocked();
-                    if write_openai_error(
-                        &mut stream,
-                        &mut hdr_buf,
-                        OpenAiErrorKind::GuardrailBlocked,
-                        keep_alive,
-                    )
-                    .await
-                    .is_err()
-                        || !keep_alive
-                    {
-                        return;
-                    }
-                    shrink_scratch(&mut body_buf);
-                    continue;
-                }
-            }
-        }
-
-        let scan = match scan_openai_request(&body_buf) {
+        let mut scan = match scan_openai_request(&body_buf) {
             Ok(s) => s,
             Err(err) => {
                 if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
@@ -545,7 +518,22 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             continue;
         }
 
-        if !ai_rt.keys.is_model_allowed(key_idx, scan.model) {
+        let model_slot = match listener.models.resolve_model(scan.model) {
+            Ok(s) => s,
+            Err(err) => {
+                if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
+                    .await
+                    .is_err()
+                    || !keep_alive
+                {
+                    return;
+                }
+                shrink_scratch(&mut body_buf);
+                continue;
+            }
+        };
+
+        if !ai_rt.keys.is_model_id_allowed(key_idx, model_slot.model_id) {
             if write_openai_error(
                 &mut stream,
                 &mut hdr_buf,
@@ -562,22 +550,50 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             continue;
         }
 
-        let upstream_idx = match listener.models.resolve_model(scan.model) {
-            Ok(u) => u,
-            Err(err) => {
-                if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
+        let guardrail_ref = listener.guardrail_for(model_slot.guardrail_idx);
+        if let Some(guardrail) = guardrail_ref {
+            match guardrail.evaluate_json_input(&body_buf, &mut inject_buf) {
+                GuardrailInputOutcome::Pass => {}
+                GuardrailInputOutcome::Redacted => {
+                    global_ai_metrics().inc_guardrail_redacted();
+                    std::mem::swap(&mut body_buf, &mut inject_buf);
+                    inject_buf.clear();
+                    scan = match scan_openai_request(&body_buf) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
+                                .await
+                                .is_err()
+                                || !keep_alive
+                            {
+                                return;
+                            }
+                            shrink_scratch(&mut body_buf);
+                            continue;
+                        }
+                    };
+                }
+                GuardrailInputOutcome::Blocked(_) => {
+                    global_ai_metrics().inc_guardrail_blocked();
+                    if write_openai_error(
+                        &mut stream,
+                        &mut hdr_buf,
+                        OpenAiErrorKind::GuardrailBlocked,
+                        keep_alive,
+                    )
                     .await
                     .is_err()
-                    || !keep_alive
-                {
-                    return;
+                        || !keep_alive
+                    {
+                        return;
+                    }
+                    shrink_scratch(&mut body_buf);
+                    continue;
                 }
-                shrink_scratch(&mut body_buf);
-                continue;
             }
-        };
+        }
 
-        let Some(upstream) = listener.upstreams.get(upstream_idx as usize) else {
+        let Some(upstream) = listener.upstreams.get(model_slot.upstream_idx as usize) else {
             let _ = write_openai_error(
                 &mut stream,
                 &mut hdr_buf,
@@ -608,6 +624,27 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             key_idx,
         };
 
+        if model_slot.quota_idx != NO_MODEL_QUOTA
+            && let Err(err) = listener
+                .model_ledger
+                .try_acquire_inflight(model_slot.quota_idx)
+        {
+            global_ai_metrics().inc_quota_rejected();
+            if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
+                .await
+                .is_err()
+                || !keep_alive
+            {
+                return;
+            }
+            shrink_scratch(&mut body_buf);
+            continue;
+        }
+        let _model_guard = ModelInflightGuard {
+            ledger: &listener.model_ledger,
+            quota_idx: model_slot.quota_idx,
+        };
+
         if let Err(err) = listener.ledger.check_quota(core_lane, key_idx, now_unix) {
             if matches!(err, OpenAiErrorKind::QuotaStoreUnavailable) {
                 global_ai_metrics().inc_quota_store_fail_closed();
@@ -624,6 +661,35 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             shrink_scratch(&mut body_buf);
             continue;
         }
+
+        if model_slot.quota_idx != NO_MODEL_QUOTA
+            && let Err(err) =
+                listener
+                    .model_ledger
+                    .check_quota(core_lane, model_slot.quota_idx, now_unix)
+        {
+            if matches!(err, OpenAiErrorKind::QuotaStoreUnavailable) {
+                global_ai_metrics().inc_quota_store_fail_closed();
+            } else {
+                global_ai_metrics().inc_quota_rejected();
+            }
+            if write_openai_error(&mut stream, &mut hdr_buf, err, keep_alive)
+                .await
+                .is_err()
+                || !keep_alive
+            {
+                return;
+            }
+            shrink_scratch(&mut body_buf);
+            continue;
+        }
+
+        let quota_ctx = QuotaChargeCtx {
+            key_ledger: &listener.ledger,
+            key_idx,
+            model_ledger: &listener.model_ledger,
+            model_quota_idx: model_slot.quota_idx,
+        };
 
         let mut cache_state: Option<CacheLookupState> = None;
         let mut cache_hdr: Option<&'static str> = None;
@@ -646,9 +712,7 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
                 global_ai_metrics()
                     .record_cache_hit(hit.tier == CacheHitTier::L2Semantic, hit.total_tokens);
                 if cache_rt.cache.charge_quota_on_hit && hit.total_tokens > 0 {
-                    listener
-                        .ledger
-                        .charge_tokens(core_lane, key_idx, hit.total_tokens, now_unix);
+                    quota_ctx.charge(core_lane, hit.total_tokens, now_unix);
                 }
                 let wrote_ok = write_cached_sse(&mut stream, &mut hdr_buf, &hit, keep_alive)
                     .await
@@ -672,7 +736,6 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
             &body_buf
         };
 
-        let guardrail_ref = listener.guardrail.as_deref();
         let cache_rt_ref = listener.cache.as_ref();
         let upstream_res = if upstream.is_http2() {
             forward_to_llm_h2(
@@ -684,9 +747,8 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
                 forward_body,
                 endpoint_kind,
                 keep_alive,
-                &listener.ledger,
+                quota_ctx,
                 core_lane,
-                key_idx,
                 now_unix,
                 guardrail_ref,
                 cache_rt_ref,
@@ -706,9 +768,8 @@ pub(super) async fn serve_ai_http1<S: AsyncRead + AsyncWrite + Unpin>(
                 forward_body,
                 endpoint_kind,
                 keep_alive,
-                &listener.ledger,
+                quota_ctx,
                 core_lane,
-                key_idx,
                 now_unix,
                 guardrail_ref,
                 cache_rt_ref,
@@ -779,9 +840,8 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
     body: &[u8],
     endpoint_kind: AiEndpointKind,
     keep_alive: bool,
-    ledger: &AiQuotaLedger,
+    quota_ctx: QuotaChargeCtx<'_>,
     core_lane: usize,
-    key_idx: u32,
     now_unix: u64,
     guardrail: Option<&AiGuardrailEngine>,
     cache_rt: Option<&Arc<AiCacheRuntime>>,
@@ -898,7 +958,7 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
             };
             global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
             global_ai_metrics().observe_ttft_ms(ttft_ms);
-            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            quota_ctx.charge(core_lane, usage.total_tokens, now_unix);
         }
 
         global_ai_metrics().record_request(status);
@@ -1036,7 +1096,7 @@ async fn forward_to_llm_h2<S: AsyncRead + AsyncWrite + Unpin>(
             {
                 global_ai_metrics().observe_tpot_ms(tpot);
             }
-            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            quota_ctx.charge(core_lane, usage.total_tokens, now_unix);
             if let (Some(crt), Some(st), Some(payload)) =
                 (cache_rt, cache_state, capture.and_then(|c| c.finish()))
             {
@@ -1064,9 +1124,8 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
     body: &[u8],
     endpoint_kind: AiEndpointKind,
     keep_alive: bool,
-    ledger: &AiQuotaLedger,
+    quota_ctx: QuotaChargeCtx<'_>,
     core_lane: usize,
-    key_idx: u32,
     now_unix: u64,
     guardrail: Option<&AiGuardrailEngine>,
     cache_rt: Option<&Arc<AiCacheRuntime>>,
@@ -1257,7 +1316,7 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
             };
             global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
             global_ai_metrics().observe_ttft_ms(ttft_ms);
-            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            quota_ctx.charge(core_lane, usage.total_tokens, now_unix);
         }
 
         global_ai_metrics().record_request(status);
@@ -1528,7 +1587,7 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
             {
                 global_ai_metrics().observe_tpot_ms(tpot);
             }
-            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            quota_ctx.charge(core_lane, usage.total_tokens, now_unix);
             if let (Some(crt), Some(st), Some(payload)) =
                 (cache_rt, cache_state, capture.and_then(|c| c.finish()))
             {

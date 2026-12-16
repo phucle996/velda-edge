@@ -63,9 +63,13 @@ const _: () = {
     assert!(auth::TokenLimit::from_raw(100_000).overdraft_cap() == 5_000);
     assert!(auth::TokenLimit::from_raw(19).overdraft_cap() == 0);
     assert!(auth::TokenLimit::from_raw(u64::MAX).overdraft_cap() <= i64::MAX / 80);
-    assert!(std::mem::align_of::<quota::CoreWindowSlot>() == 64);
-    assert!(std::mem::size_of::<quota::CoreWindowSlot>() == 64);
-    assert!(std::mem::align_of::<quota::NodeWindowBatch>() == 64);
+    assert!(std::mem::align_of::<auth::AiKeyEntry>() == 64);
+    assert!(std::mem::size_of::<auth::AiKeyEntry>() == 64);
+    assert!(std::mem::align_of::<quota::CoreKeySlot>() == 32);
+    assert!(std::mem::size_of::<quota::CoreKeySlot>() == 32);
+    assert!(std::mem::size_of::<quota::NodeWindowBatch>() == 32);
+    assert!(std::mem::align_of::<quota::KeyQuotaState>() == 64);
+    assert!(std::mem::size_of::<quota::KeyQuotaState>() == 128);
     assert!(std::mem::align_of::<router::LlmEndpointSlot>() == 64);
     assert!(router::AI_MAGLEV_M * std::mem::size_of::<u16>() <= 8192);
 };

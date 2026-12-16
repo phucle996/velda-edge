@@ -85,7 +85,7 @@ export function LlmUpstreamsPage() {
         <EmptyState
           icon={<Cpu className="w-5 h-5" />}
           title="No LLM upstreams configured"
-          description="Create an LLM upstream pointing to your GPU cluster or OpenAI-compatible inference provider, then map exact model names on an AI Gateway listener."
+          description="Create a pure-infrastructure LLM upstream pointing to your GPU cluster or OpenAI-compatible provider, then bind Models to it under AI Gateway → Models."
           action={
             canWrite ? (
               <Button size="sm" variant="primary" onClick={() => navigate('/ai/upstreams/new')}>
@@ -102,7 +102,6 @@ export function LlmUpstreamsPage() {
                 <tr className="border-b border-[#DCE1E7] dark:border-[#2C3235] text-slate-500 dark:text-[#8E95A5]">
                   <th className="py-2 pr-3 font-medium">ID</th>
                   <th className="py-2 px-3 font-medium">Transport</th>
-                  <th className="py-2 px-3 font-medium">Models (Exact)</th>
                   <th className="py-2 px-3 font-medium">Endpoints</th>
                   <th className="py-2 px-3 font-medium">Routing / Limits</th>
                   <th className="py-2 px-3 font-medium">Status</th>
@@ -133,19 +132,6 @@ export function LlmUpstreamsPage() {
                           <Badge tone="green">
                             <ShieldCheck className="w-3 h-3" /> TLS
                           </Badge>
-                        )}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex flex-wrap gap-1 max-w-xs">
-                        {u.models.length > 0 ? (
-                          u.models.map((m) => (
-                            <Badge key={m} tone="neutral" className="mono">
-                              {m}
-                            </Badge>
-                          ))
-                        ) : (
-                          <span className="text-slate-400">Any mapped</span>
                         )}
                       </div>
                     </td>

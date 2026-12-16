@@ -17,6 +17,7 @@ const ja = {
     containers: 'コンテナ',
     etps: 'ETP トランスポート',
     tls: 'TLS / mTLS',
+    aiModels: 'モデル',
     llmUpstreams: 'LLM アップストリーム',
     aiKeys: 'AI キー',
     metrics: 'メトリクス',

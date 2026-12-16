@@ -138,12 +138,6 @@ pub struct TcpListenerConfig {
     pub idle_timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AiModelMappingConfig {
-    pub model: String,
-    pub llm_upstream_id: String,
-}
-
 fn default_guardrail_action() -> String {
     "block".into()
 }
@@ -227,7 +221,7 @@ impl Default for AiCacheConfig {
 pub struct AiListenerConfig {
     pub quota_etp_id: String,
     #[serde(default)]
-    pub model_mappings: Vec<AiModelMappingConfig>,
+    pub model_ids: Vec<String>,
     #[serde(default)]
     pub max_body_bytes: Option<usize>,
     #[serde(default)]

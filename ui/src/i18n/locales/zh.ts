@@ -17,6 +17,7 @@ const zh = {
     containers: '容器',
     etps: 'ETP 传输',
     tls: 'TLS / mTLS',
+    aiModels: '模型 (Models)',
     llmUpstreams: 'LLM 上游',
     aiKeys: 'AI 密钥',
     metrics: '指标',

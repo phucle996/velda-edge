@@ -15,7 +15,6 @@ type LlmUpstream struct {
 	TLSInsecureSkipVerify  bool          `json:"tls_insecure_skip_verify,omitempty"`
 	BasePath               string        `json:"base_path,omitempty"`
 	Endpoints              []LlmEndpoint `json:"endpoints"`
-	Models                 []string      `json:"models"`
 	KVCacheAffinity        bool          `json:"kv_cache_affinity"`
 	MaxInflightPerEndpoint uint32        `json:"max_inflight_per_endpoint"`
 	TTFTTimeoutMs          uint64        `json:"ttft_timeout_ms"`
@@ -37,7 +36,6 @@ type LlmUpstreamUpsert struct {
 	TLSInsecureSkipVerify  bool          `json:"tls_insecure_skip_verify,omitempty"`
 	BasePath               string        `json:"base_path,omitempty"`
 	Endpoints              []LlmEndpoint `json:"endpoints"`
-	Models                 []string      `json:"models"`
 	KVCacheAffinity        *bool         `json:"kv_cache_affinity,omitempty"`
 	MaxInflightPerEndpoint uint32        `json:"max_inflight_per_endpoint"`
 	TTFTTimeoutMs          uint64        `json:"ttft_timeout_ms"`
@@ -46,35 +44,64 @@ type LlmUpstreamUpsert struct {
 	Enabled                *bool         `json:"enabled,omitempty"`
 }
 
-type AiKey struct {
-	ID             string     `json:"id"`
-	Name           string     `json:"name"`
-	KeyPrefix      string     `json:"key_prefix"`
-	KeyHash        string     `json:"-"`
-	AllowAllModels bool       `json:"allow_all_models"`
-	AllowedModels  []string   `json:"allowed_models"`
-	Tokens5hLimit  uint64     `json:"tokens_5h_limit"`
-	Tokens7dLimit  uint64     `json:"tokens_7d_limit"`
-	MaxInflight    uint32     `json:"max_inflight"`
-	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
-	OwnerID        string     `json:"owner_id"`
-	OwnerLevel     int        `json:"owner_level"`
-	Enabled        bool       `json:"enabled"`
-	Version        int64      `json:"version"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+type AiGuardrailConfig struct {
+	Enabled               bool     `json:"enabled"`
+	Action                string   `json:"action,omitempty"`
+	ScanOutput            bool     `json:"scan_output"`
+	DetectSecrets         bool     `json:"detect_secrets"`
+	DetectPII             bool     `json:"detect_pii"`
+	DetectPromptInjection bool     `json:"detect_prompt_injection"`
+	BlockedTerms          []string `json:"blocked_terms,omitempty"`
 }
 
-type AiKeyUpsert struct {
-	ID             string     `json:"id,omitempty"`
-	Name           string     `json:"name"`
-	AllowAllModels bool       `json:"allow_all_models"`
-	AllowedModels  []string   `json:"allowed_models"`
-	Tokens5hLimit  uint64     `json:"tokens_5h_limit"`
-	Tokens7dLimit  uint64     `json:"tokens_7d_limit"`
-	MaxInflight    uint32     `json:"max_inflight"`
-	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
-	Enabled        *bool      `json:"enabled,omitempty"`
+type AiModel struct {
+	ID            string             `json:"id"`
+	ModelName     string             `json:"model_name"`
+	LlmUpstreamID string             `json:"llm_upstream_id"`
+	Guardrail     *AiGuardrailConfig `json:"guardrail,omitempty"`
+	Tokens5hLimit uint64             `json:"tokens_5h_limit"`
+	Tokens7dLimit uint64             `json:"tokens_7d_limit"`
+	MaxInflight   uint32             `json:"max_inflight"`
+	OwnerID       string             `json:"owner_id"`
+	OwnerLevel    int                `json:"owner_level"`
+	Enabled       bool               `json:"enabled"`
+	Version       int64              `json:"version"`
+	CreatedAt     time.Time          `json:"created_at"`
+	UpdatedAt     time.Time          `json:"updated_at"`
+}
+
+type AiModelUpsert struct {
+	ID            string             `json:"id,omitempty"`
+	ModelName     string             `json:"model_name"`
+	LlmUpstreamID string             `json:"llm_upstream_id"`
+	Guardrail     *AiGuardrailConfig `json:"guardrail,omitempty"`
+	Tokens5hLimit uint64             `json:"tokens_5h_limit"`
+	Tokens7dLimit uint64             `json:"tokens_7d_limit"`
+	MaxInflight   uint32             `json:"max_inflight"`
+	Enabled       *bool              `json:"enabled,omitempty"`
+}
+
+type AiKey struct {
+	KeyHash       string     `json:"key_hash"`
+	Name          string     `json:"name"`
+	KeyPrefix     string     `json:"key_prefix"`
+	AllowedModels []string   `json:"allowed_models"`
+	Tokens5hLimit uint64     `json:"tokens_5h_limit"`
+	Tokens7dLimit uint64     `json:"tokens_7d_limit"`
+	MaxInflight   uint32     `json:"max_inflight"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	OwnerID       string     `json:"owner_id"`
+	OwnerLevel    int        `json:"owner_level"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+type AiKeyCreate struct {
+	Name          string     `json:"name"`
+	AllowedModels []string   `json:"allowed_models"`
+	Tokens5hLimit uint64     `json:"tokens_5h_limit"`
+	Tokens7dLimit uint64     `json:"tokens_7d_limit"`
+	MaxInflight   uint32     `json:"max_inflight"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 }
 
 type AiKeySecretResponse struct {

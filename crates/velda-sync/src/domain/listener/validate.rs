@@ -571,25 +571,24 @@ pub fn validate_listeners_with_lkg(
                     });
                 }
                 let mut seen_models =
-                    std::collections::HashSet::with_capacity(ai_cfg.model_mappings.len());
-                for m in &mut ai_cfg.model_mappings {
-                    m.model = m.model.trim().to_string();
-                    m.llm_upstream_id = m.llm_upstream_id.trim().to_string();
-                    if m.model.is_empty() || m.llm_upstream_id.is_empty() {
+                    std::collections::HashSet::with_capacity(ai_cfg.model_ids.len());
+                for m_id in &mut ai_cfg.model_ids {
+                    *m_id = m_id.trim().to_string();
+                    if m_id.is_empty() {
                         return Err(SyncError::Validation {
                             domain: "listeners".into(),
                             reason: format!(
-                                "AI listener '{}' model_mappings entries require non-empty 'model' and 'llm_upstream_id'",
+                                "AI listener '{}' model_ids entries must be non-empty",
                                 listener.id
                             ),
                         });
                     }
-                    if !seen_models.insert(m.model.clone()) {
+                    if !seen_models.insert(m_id.clone()) {
                         return Err(SyncError::Validation {
                             domain: "listeners".into(),
                             reason: format!(
-                                "AI listener '{}' declares duplicate model mapping '{}'",
-                                listener.id, m.model
+                                "AI listener '{}' references duplicate model_id '{}'",
+                                listener.id, m_id
                             ),
                         });
                     }

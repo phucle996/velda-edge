@@ -17,6 +17,7 @@ const de = {
     containers: 'Container',
     etps: 'ETP-Transporte',
     tls: 'TLS / mTLS',
+    aiModels: 'Modelle',
     llmUpstreams: 'LLM-Upstreams',
     aiKeys: 'AI-Schlüssel',
     metrics: 'Metriken',

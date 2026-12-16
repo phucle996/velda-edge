@@ -43,7 +43,7 @@ func GenerateAiKeyToken() (plaintext, prefix, hashHex string, err error) {
 func (r *Repository) ListAllLlmUpstreamsForSync(ctx context.Context) ([]LlmUpstream, error) {
 	rows, err := r.store.Query(ctx, `
 		SELECT id, transport, tls_enabled, tls_sni, tls_insecure_skip_verify, base_path,
-		       endpoints_json, models_json, kv_cache_affinity, max_inflight_per_endpoint,
+		       endpoints_json, kv_cache_affinity, max_inflight_per_endpoint,
 		       ttft_timeout_ms, provider_api_key_enc, owner_id, owner_level, enabled, version,
 		       created_at, updated_at
 		FROM llm_upstreams
@@ -60,7 +60,7 @@ func (r *Repository) ListLlmUpstreams(ctx context.Context, actor user.Actor) ([]
 	eff := actor.EffectiveLevel()
 	rows, err := r.store.Query(ctx, `
 		SELECT id, transport, tls_enabled, tls_sni, tls_insecure_skip_verify, base_path,
-		       endpoints_json, models_json, kv_cache_affinity, max_inflight_per_endpoint,
+		       endpoints_json, kv_cache_affinity, max_inflight_per_endpoint,
 		       ttft_timeout_ms, provider_api_key_enc, owner_id, owner_level, enabled, version,
 		       created_at, updated_at
 		FROM llm_upstreams
@@ -78,7 +78,7 @@ func (r *Repository) GetLlmUpstream(ctx context.Context, actor user.Actor, id st
 	eff := actor.EffectiveLevel()
 	row := r.store.QueryRow(ctx, `
 		SELECT id, transport, tls_enabled, tls_sni, tls_insecure_skip_verify, base_path,
-		       endpoints_json, models_json, kv_cache_affinity, max_inflight_per_endpoint,
+		       endpoints_json, kv_cache_affinity, max_inflight_per_endpoint,
 		       ttft_timeout_ms, provider_api_key_enc, owner_id, owner_level, enabled, version,
 		       created_at, updated_at
 		FROM llm_upstreams
@@ -100,7 +100,6 @@ func (r *Repository) CreateLlmUpstream(ctx context.Context, actor user.Actor, id
 		return nil, err
 	}
 	epJSON, _ := json.Marshal(req.Endpoints)
-	modelsJSON, _ := json.Marshal(req.Models)
 	kvAff := true
 	if req.KVCacheAffinity != nil {
 		kvAff = *req.KVCacheAffinity
@@ -121,12 +120,12 @@ func (r *Repository) CreateLlmUpstream(ctx context.Context, actor user.Actor, id
 	_, err := r.store.Exec(ctx, `
 		INSERT INTO llm_upstreams (
 			id, transport, tls_enabled, tls_sni, tls_insecure_skip_verify, base_path,
-			endpoints_json, models_json, kv_cache_affinity, max_inflight_per_endpoint,
+			endpoints_json, kv_cache_affinity, max_inflight_per_endpoint,
 			ttft_timeout_ms, provider_api_key_enc, owner_id, owner_level, enabled, version,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
 	`, id, req.Transport, req.TLSEnabled, req.TLSSNI, req.TLSInsecureSkipVerify, req.BasePath,
-		string(epJSON), string(modelsJSON), kvAff, req.MaxInflightPerEndpoint,
+		string(epJSON), kvAff, req.MaxInflightPerEndpoint,
 		req.TTFTTimeoutMs, encKey, actor.ID, actor.EffectiveLevel(), enabled, now, now)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
@@ -146,7 +145,6 @@ func (r *Repository) UpdateLlmUpstream(ctx context.Context, actor user.Actor, id
 		return nil, err
 	}
 	epJSON, _ := json.Marshal(req.Endpoints)
-	modelsJSON, _ := json.Marshal(req.Models)
 	kvAff := existing.KVCacheAffinity
 	if req.KVCacheAffinity != nil {
 		kvAff = *req.KVCacheAffinity
@@ -174,13 +172,13 @@ func (r *Repository) UpdateLlmUpstream(ctx context.Context, actor user.Actor, id
 		)
 		UPDATE llm_upstreams
 		SET transport = ?, tls_enabled = ?, tls_sni = ?, tls_insecure_skip_verify = ?,
-		    base_path = ?, endpoints_json = ?, models_json = ?, kv_cache_affinity = ?,
+		    base_path = ?, endpoints_json = ?, kv_cache_affinity = ?,
 		    max_inflight_per_endpoint = ?, ttft_timeout_ms = ?, provider_api_key_enc = ?,
 		    enabled = ?, version = version + 1, updated_at = ?
 		WHERE id IN (SELECT id FROM authorized)
 	`, id, eff, eff, actor.ID, eff,
 		req.Transport, req.TLSEnabled, req.TLSSNI, req.TLSInsecureSkipVerify,
-		req.BasePath, string(epJSON), string(modelsJSON), kvAff,
+		req.BasePath, string(epJSON), kvAff,
 		req.MaxInflightPerEndpoint, req.TTFTTimeoutMs, encKey,
 		enabled, r.store.NowArg())
 	if err != nil {
@@ -211,13 +209,158 @@ func (r *Repository) DeleteLlmUpstream(ctx context.Context, actor user.Actor, id
 	return nil
 }
 
+func (r *Repository) ListAllAiModelsForSync(ctx context.Context) ([]AiModel, error) {
+	rows, err := r.store.Query(ctx, `
+		SELECT id, model_name, llm_upstream_id, guardrail_json,
+		       tokens_5h_limit, tokens_7d_limit, max_inflight,
+		       owner_id, owner_level, enabled, version, created_at, updated_at
+		FROM ai_models
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return nil, errx.Internal("list ai models for sync", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanAiModels(rows)
+}
+
+func (r *Repository) ListAiModels(ctx context.Context, actor user.Actor) ([]AiModel, error) {
+	eff := actor.EffectiveLevel()
+	rows, err := r.store.Query(ctx, `
+		SELECT id, model_name, llm_upstream_id, guardrail_json,
+		       tokens_5h_limit, tokens_7d_limit, max_inflight,
+		       owner_id, owner_level, enabled, version, created_at, updated_at
+		FROM ai_models
+		WHERE (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
+		ORDER BY id ASC
+	`, eff, eff, actor.ID, eff)
+	if err != nil {
+		return nil, errx.Internal("list ai models", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanAiModels(rows)
+}
+
+func (r *Repository) GetAiModel(ctx context.Context, actor user.Actor, id string) (*AiModel, error) {
+	eff := actor.EffectiveLevel()
+	row := r.store.QueryRow(ctx, `
+		SELECT id, model_name, llm_upstream_id, guardrail_json,
+		       tokens_5h_limit, tokens_7d_limit, max_inflight,
+		       owner_id, owner_level, enabled, version, created_at, updated_at
+		FROM ai_models
+		WHERE id = ?
+		  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
+	`, strings.TrimSpace(id), eff, eff, actor.ID, eff)
+	m, err := scanOneAiModel(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errx.NotFound("ai_model_not_found", "ai model "+id+" not found")
+	}
+	if err != nil {
+		return nil, errx.Internal("get ai model", err)
+	}
+	return m, nil
+}
+
+func (r *Repository) CreateAiModel(ctx context.Context, actor user.Actor, id string, req AiModelUpsert) (*AiModel, error) {
+	if err := ValidateAiModel(id, &req); err != nil {
+		return nil, err
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	var guardArg any
+	if req.Guardrail != nil {
+		raw, _ := json.Marshal(req.Guardrail)
+		guardArg = string(raw)
+	}
+	now := r.store.NowArg()
+	_, err := r.store.Exec(ctx, `
+		INSERT INTO ai_models (
+			id, model_name, llm_upstream_id, guardrail_json,
+			tokens_5h_limit, tokens_7d_limit, max_inflight,
+			owner_id, owner_level, enabled, version, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+	`, id, req.ModelName, req.LlmUpstreamID, guardArg,
+		req.Tokens5hLimit, req.Tokens7dLimit, req.MaxInflight,
+		actor.ID, actor.EffectiveLevel(), enabled, now, now)
+	if err != nil {
+		if db.IsUniqueViolation(err) {
+			return nil, errx.Conflict("ai_model_exists", "ai model "+id+" already exists", nil)
+		}
+		return nil, errx.Internal("create ai model", err)
+	}
+	return r.GetAiModel(ctx, actor, id)
+}
+
+func (r *Repository) UpdateAiModel(ctx context.Context, actor user.Actor, id string, req AiModelUpsert) (*AiModel, error) {
+	if err := ValidateAiModel(id, &req); err != nil {
+		return nil, err
+	}
+	existing, err := r.GetAiModel(ctx, actor, id)
+	if err != nil {
+		return nil, err
+	}
+	enabled := existing.Enabled
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	var guardArg any
+	if req.Guardrail != nil {
+		raw, _ := json.Marshal(req.Guardrail)
+		guardArg = string(raw)
+	}
+	eff := actor.EffectiveLevel()
+	res, err := r.store.Exec(ctx, `
+		WITH authorized AS (
+			SELECT id FROM ai_models
+			WHERE id = ?
+			  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
+		)
+		UPDATE ai_models
+		SET model_name = ?, llm_upstream_id = ?, guardrail_json = ?,
+		    tokens_5h_limit = ?, tokens_7d_limit = ?, max_inflight = ?,
+		    enabled = ?, version = version + 1, updated_at = ?
+		WHERE id IN (SELECT id FROM authorized)
+	`, id, eff, eff, actor.ID, eff,
+		req.ModelName, req.LlmUpstreamID, guardArg,
+		req.Tokens5hLimit, req.Tokens7dLimit, req.MaxInflight,
+		enabled, r.store.NowArg())
+	if err != nil {
+		return nil, errx.Internal("update ai model", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, errx.NotFound("ai_model_not_found", "ai model "+id+" not found")
+	}
+	return r.GetAiModel(ctx, actor, id)
+}
+
+func (r *Repository) DeleteAiModel(ctx context.Context, actor user.Actor, id string) error {
+	eff := actor.EffectiveLevel()
+	res, err := r.store.Exec(ctx, `
+		WITH authorized AS (
+			SELECT id FROM ai_models
+			WHERE id = ?
+			  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
+		)
+		DELETE FROM ai_models WHERE id IN (SELECT id FROM authorized)
+	`, strings.TrimSpace(id), eff, eff, actor.ID, eff)
+	if err != nil {
+		return errx.Internal("delete ai model", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errx.NotFound("ai_model_not_found", "ai model "+id+" not found")
+	}
+	return nil
+}
+
 func (r *Repository) ListAllAiKeysForSync(ctx context.Context) ([]AiKey, error) {
 	rows, err := r.store.Query(ctx, `
-		SELECT id, name, key_prefix, key_hash, allow_all_models, allowed_models_json,
+		SELECT key_hash, name, key_prefix, allowed_models_json,
 		       tokens_5h_limit, tokens_7d_limit, max_inflight, expires_at,
-		       owner_id, owner_level, enabled, version, created_at, updated_at
+		       owner_id, owner_level, created_at
 		FROM ai_keys
-		ORDER BY id ASC
+		ORDER BY key_hash ASC
 	`)
 	if err != nil {
 		return nil, errx.Internal("list ai keys for sync", err)
@@ -229,12 +372,12 @@ func (r *Repository) ListAllAiKeysForSync(ctx context.Context) ([]AiKey, error) 
 func (r *Repository) ListAiKeys(ctx context.Context, actor user.Actor) ([]AiKey, error) {
 	eff := actor.EffectiveLevel()
 	rows, err := r.store.Query(ctx, `
-		SELECT id, name, key_prefix, key_hash, allow_all_models, allowed_models_json,
+		SELECT key_hash, name, key_prefix, allowed_models_json,
 		       tokens_5h_limit, tokens_7d_limit, max_inflight, expires_at,
-		       owner_id, owner_level, enabled, version, created_at, updated_at
+		       owner_id, owner_level, created_at
 		FROM ai_keys
 		WHERE (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
-		ORDER BY id ASC
+		ORDER BY created_at DESC, key_hash ASC
 	`, eff, eff, actor.ID, eff)
 	if err != nil {
 		return nil, errx.Internal("list ai keys", err)
@@ -243,28 +386,8 @@ func (r *Repository) ListAiKeys(ctx context.Context, actor user.Actor) ([]AiKey,
 	return scanAiKeys(rows)
 }
 
-func (r *Repository) GetAiKey(ctx context.Context, actor user.Actor, id string) (*AiKey, error) {
-	eff := actor.EffectiveLevel()
-	row := r.store.QueryRow(ctx, `
-		SELECT id, name, key_prefix, key_hash, allow_all_models, allowed_models_json,
-		       tokens_5h_limit, tokens_7d_limit, max_inflight, expires_at,
-		       owner_id, owner_level, enabled, version, created_at, updated_at
-		FROM ai_keys
-		WHERE id = ?
-		  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
-	`, strings.TrimSpace(id), eff, eff, actor.ID, eff)
-	k, err := scanOneAiKey(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errx.NotFound("ai_key_not_found", "ai key "+id+" not found")
-	}
-	if err != nil {
-		return nil, errx.Internal("get ai key", err)
-	}
-	return k, nil
-}
-
-func (r *Repository) CreateAiKey(ctx context.Context, actor user.Actor, id string, req AiKeyUpsert) (*AiKeySecretResponse, error) {
-	if err := ValidateAiKey(id, &req); err != nil {
+func (r *Repository) CreateAiKey(ctx context.Context, actor user.Actor, req AiKeyCreate) (*AiKeySecretResponse, error) {
+	if err := ValidateAiKey(&req); err != nil {
 		return nil, err
 	}
 	plaintext, prefix, hashHex, err := GenerateAiKeyToken()
@@ -272,10 +395,6 @@ func (r *Repository) CreateAiKey(ctx context.Context, actor user.Actor, id strin
 		return nil, errx.Internal("generate ai key", err)
 	}
 	modelsJSON, _ := json.Marshal(req.AllowedModels)
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
 	var expArg any
 	if req.ExpiresAt != nil {
 		expArg = r.store.TimeArg(req.ExpiresAt.UTC())
@@ -283,112 +402,47 @@ func (r *Repository) CreateAiKey(ctx context.Context, actor user.Actor, id strin
 	now := r.store.NowArg()
 	_, err = r.store.Exec(ctx, `
 		INSERT INTO ai_keys (
-			id, name, key_prefix, key_hash, allow_all_models, allowed_models_json,
+			key_hash, name, key_prefix, allowed_models_json,
 			tokens_5h_limit, tokens_7d_limit, max_inflight, expires_at,
-			owner_id, owner_level, enabled, version, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-	`, id, req.Name, prefix, hashHex, req.AllowAllModels, string(modelsJSON),
+			owner_id, owner_level, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, hashHex, req.Name, prefix, string(modelsJSON),
 		req.Tokens5hLimit, req.Tokens7dLimit, req.MaxInflight, expArg,
-		actor.ID, actor.EffectiveLevel(), enabled, now, now)
+		actor.ID, actor.EffectiveLevel(), now)
 	if err != nil {
-		if db.IsUniqueViolation(err) {
-			return nil, errx.Conflict("ai_key_exists", "ai key "+id+" already exists", nil)
-		}
 		return nil, errx.Internal("create ai key", err)
 	}
-	created, err := r.GetAiKey(ctx, actor, id)
+	eff := actor.EffectiveLevel()
+	row := r.store.QueryRow(ctx, `
+		SELECT key_hash, name, key_prefix, allowed_models_json,
+		       tokens_5h_limit, tokens_7d_limit, max_inflight, expires_at,
+		       owner_id, owner_level, created_at
+		FROM ai_keys
+		WHERE key_hash = ?
+		  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
+	`, hashHex, eff, eff, actor.ID, eff)
+	created, err := scanOneAiKey(row)
 	if err != nil {
-		return nil, err
+		return nil, errx.Internal("read created ai key", err)
 	}
 	return &AiKeySecretResponse{Key: *created, PlaintextKey: plaintext}, nil
 }
 
-func (r *Repository) UpdateAiKey(ctx context.Context, actor user.Actor, id string, req AiKeyUpsert) (*AiKey, error) {
-	if err := ValidateAiKey(id, &req); err != nil {
-		return nil, err
-	}
-	existing, err := r.GetAiKey(ctx, actor, id)
-	if err != nil {
-		return nil, err
-	}
-	modelsJSON, _ := json.Marshal(req.AllowedModels)
-	enabled := existing.Enabled
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	var expArg any
-	if req.ExpiresAt != nil {
-		expArg = r.store.TimeArg(req.ExpiresAt.UTC())
-	}
+func (r *Repository) DeleteAiKey(ctx context.Context, actor user.Actor, keyHash string) error {
 	eff := actor.EffectiveLevel()
 	res, err := r.store.Exec(ctx, `
 		WITH authorized AS (
-			SELECT id FROM ai_keys
-			WHERE id = ?
+			SELECT key_hash FROM ai_keys
+			WHERE key_hash = ?
 			  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
 		)
-		UPDATE ai_keys
-		SET name = ?, allow_all_models = ?, allowed_models_json = ?,
-		    tokens_5h_limit = ?, tokens_7d_limit = ?, max_inflight = ?,
-		    expires_at = ?, enabled = ?, version = version + 1, updated_at = ?
-		WHERE id IN (SELECT id FROM authorized)
-	`, id, eff, eff, actor.ID, eff,
-		req.Name, req.AllowAllModels, string(modelsJSON),
-		req.Tokens5hLimit, req.Tokens7dLimit, req.MaxInflight,
-		expArg, enabled, r.store.NowArg())
-	if err != nil {
-		return nil, errx.Internal("update ai key", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, errx.NotFound("ai_key_not_found", "ai key "+id+" not found")
-	}
-	return r.GetAiKey(ctx, actor, id)
-}
-
-func (r *Repository) RotateAiKey(ctx context.Context, actor user.Actor, id string) (*AiKeySecretResponse, error) {
-	plaintext, prefix, hashHex, err := GenerateAiKeyToken()
-	if err != nil {
-		return nil, errx.Internal("generate rotated ai key", err)
-	}
-	eff := actor.EffectiveLevel()
-	res, err := r.store.Exec(ctx, `
-		WITH authorized AS (
-			SELECT id FROM ai_keys
-			WHERE id = ?
-			  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
-		)
-		UPDATE ai_keys
-		SET key_prefix = ?, key_hash = ?, version = version + 1, updated_at = ?
-		WHERE id IN (SELECT id FROM authorized)
-	`, strings.TrimSpace(id), eff, eff, actor.ID, eff, prefix, hashHex, r.store.NowArg())
-	if err != nil {
-		return nil, errx.Internal("rotate ai key", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, errx.NotFound("ai_key_not_found", "ai key "+id+" not found")
-	}
-	updated, err := r.GetAiKey(ctx, actor, id)
-	if err != nil {
-		return nil, err
-	}
-	return &AiKeySecretResponse{Key: *updated, PlaintextKey: plaintext}, nil
-}
-
-func (r *Repository) DeleteAiKey(ctx context.Context, actor user.Actor, id string) error {
-	eff := actor.EffectiveLevel()
-	res, err := r.store.Exec(ctx, `
-		WITH authorized AS (
-			SELECT id FROM ai_keys
-			WHERE id = ?
-			  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
-		)
-		DELETE FROM ai_keys WHERE id IN (SELECT id FROM authorized)
-	`, strings.TrimSpace(id), eff, eff, actor.ID, eff)
+		DELETE FROM ai_keys WHERE key_hash IN (SELECT key_hash FROM authorized)
+	`, strings.TrimSpace(keyHash), eff, eff, actor.ID, eff)
 	if err != nil {
 		return errx.Internal("delete ai key", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return errx.NotFound("ai_key_not_found", "ai key "+id+" not found")
+		return errx.NotFound("ai_key_not_found", "ai key not found")
 	}
 	return nil
 }
@@ -425,10 +479,10 @@ type rowScanner interface {
 
 func scanOneLlmUpstream(row rowScanner) (*LlmUpstream, error) {
 	var u LlmUpstream
-	var epRaw, modelsRaw json.RawMessage
+	var epRaw json.RawMessage
 	if err := row.Scan(
 		&u.ID, &u.Transport, &u.TLSEnabled, &u.TLSSNI, &u.TLSInsecureSkipVerify, &u.BasePath,
-		db.ScanJSON(&epRaw), db.ScanJSON(&modelsRaw), &u.KVCacheAffinity, &u.MaxInflightPerEndpoint,
+		db.ScanJSON(&epRaw), &u.KVCacheAffinity, &u.MaxInflightPerEndpoint,
 		&u.TTFTTimeoutMs, &u.ProviderAPIKeyEnc, &u.OwnerID, &u.OwnerLevel, &u.Enabled, &u.Version,
 		db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
 	); err != nil {
@@ -437,10 +491,6 @@ func scanOneLlmUpstream(row rowScanner) (*LlmUpstream, error) {
 	u.Endpoints = []LlmEndpoint{}
 	if len(epRaw) > 0 {
 		_ = json.Unmarshal(epRaw, &u.Endpoints)
-	}
-	u.Models = []string{}
-	if len(modelsRaw) > 0 {
-		_ = json.Unmarshal(modelsRaw, &u.Models)
 	}
 	u.HasProviderAPIKey = strings.TrimSpace(u.ProviderAPIKeyEnc) != ""
 	return &u, nil
@@ -461,15 +511,49 @@ func scanLlmUpstreams(rows *sql.Rows) ([]LlmUpstream, error) {
 	return out, nil
 }
 
+func scanOneAiModel(row rowScanner) (*AiModel, error) {
+	var m AiModel
+	var guardRaw sql.NullString
+	if err := row.Scan(
+		&m.ID, &m.ModelName, &m.LlmUpstreamID, &guardRaw,
+		&m.Tokens5hLimit, &m.Tokens7dLimit, &m.MaxInflight,
+		&m.OwnerID, &m.OwnerLevel, &m.Enabled, &m.Version,
+		db.ScanTime(&m.CreatedAt), db.ScanTime(&m.UpdatedAt),
+	); err != nil {
+		return nil, err
+	}
+	if guardRaw.Valid && strings.TrimSpace(guardRaw.String) != "" && strings.TrimSpace(guardRaw.String) != "null" {
+		var g AiGuardrailConfig
+		if err := json.Unmarshal([]byte(guardRaw.String), &g); err == nil {
+			m.Guardrail = &g
+		}
+	}
+	return &m, nil
+}
+
+func scanAiModels(rows *sql.Rows) ([]AiModel, error) {
+	out := []AiModel{}
+	for rows.Next() {
+		m, err := scanOneAiModel(rows)
+		if err != nil {
+			return nil, errx.Internal("scan ai model", err)
+		}
+		out = append(out, *m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errx.Internal("iterate ai models", err)
+	}
+	return out, nil
+}
+
 func scanOneAiKey(row rowScanner) (*AiKey, error) {
 	var k AiKey
 	var modelsRaw json.RawMessage
 	var expTime *time.Time
 	if err := row.Scan(
-		&k.ID, &k.Name, &k.KeyPrefix, &k.KeyHash, &k.AllowAllModels, db.ScanJSON(&modelsRaw),
+		&k.KeyHash, &k.Name, &k.KeyPrefix, db.ScanJSON(&modelsRaw),
 		&k.Tokens5hLimit, &k.Tokens7dLimit, &k.MaxInflight, db.ScanNullTime(&expTime),
-		&k.OwnerID, &k.OwnerLevel, &k.Enabled, &k.Version,
-		db.ScanTime(&k.CreatedAt), db.ScanTime(&k.UpdatedAt),
+		&k.OwnerID, &k.OwnerLevel, db.ScanTime(&k.CreatedAt),
 	); err != nil {
 		return nil, err
 	}

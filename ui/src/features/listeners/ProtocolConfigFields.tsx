@@ -1,6 +1,6 @@
-import { Plus, Trash2 } from 'lucide-react';
-import type { ETP, LlmUpstream } from '../../api/types';
-import { Button, Field, Input, Panel, Select, Switch } from '../../components/ui';
+import { Check } from 'lucide-react';
+import type { AiModel, ETP, LlmUpstream } from '../../api/types';
+import { Field, Input, Panel, Select, Switch } from '../../components/ui';
 import {
   formatBytes,
   formatDurationMs,
@@ -557,43 +557,50 @@ function TcpSection({
 function AiSection({
   value,
   etps,
+  aiModels,
   llmUpstreams,
   disabled,
   onChange,
 }: {
   value: AiForm;
   etps: ETP[];
+  aiModels: AiModel[];
   llmUpstreams: LlmUpstream[];
   disabled?: boolean;
   onChange: (next: AiForm) => void;
 }) {
   const quotaEtps = etps.filter((e) => e.enabled && ALLOWED_QUOTA_ETP_KINDS.has(e.kind));
+  const enabledModels = aiModels.filter((m) => m.enabled);
 
-  const addMapping = (model = '', llm_upstream_id = llmUpstreams[0]?.id ?? '') => {
+  const toggleModel = (modelId: string) => {
+    const exists = value.model_ids.includes(modelId);
     onChange({
       ...value,
-      model_mappings: [...value.model_mappings, { model, llm_upstream_id }],
+      model_ids: exists
+        ? value.model_ids.filter((id) => id !== modelId)
+        : [...value.model_ids, modelId],
     });
   };
 
-  const updateMapping = (idx: number, patch: Partial<{ model: string; llm_upstream_id: string }>) => {
-    onChange({
-      ...value,
-      model_mappings: value.model_mappings.map((m, i) => (i === idx ? { ...m, ...patch } : m)),
-    });
-  };
-
-  const removeMapping = (idx: number) => {
-    onChange({
-      ...value,
-      model_mappings: value.model_mappings.filter((_, i) => i !== idx),
-    });
-  };
+  const selectedWireDupes = (() => {
+    const seen = new Map<string, string>();
+    const dupes: string[] = [];
+    for (const id of value.model_ids) {
+      const m = enabledModels.find((x) => x.id === id);
+      if (!m) continue;
+      if (seen.has(m.model_name)) {
+        dupes.push(m.model_name);
+      } else {
+        seen.set(m.model_name, id);
+      }
+    }
+    return dupes;
+  })();
 
   return (
     <Panel
       title="Protocol Config · AI Gateway (OpenAI Wire)"
-      subtitle="Dedicated streaming-only AI Gateway listener. Bypasses HTTP Router; routes exact model names to LLM Upstreams with mandatory ETP quota storage (fail-closed)."
+      subtitle="Dedicated streaming-only AI Gateway listener. Select AI Models to expose on this port with mandatory ETP quota storage (fail-closed)."
     >
       <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -634,87 +641,59 @@ function AiSection({
         </div>
 
         <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-[#242830]">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                Explicit Model Mappings
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
-                Exact OpenAI model name → LLM Upstream (no aliases, no cross-model fallback). Empty serves nothing (404).
-              </div>
+          <div>
+            <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
+              Exposed AI Models ({value.model_ids.length} selected)
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              disabled={disabled}
-              onClick={() => addMapping()}
-            >
-              <Plus className="w-3.5 h-3.5" /> Add Model Mapping
-            </Button>
+            <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+              Select configured Models from AI Gateway → Models. Wire model_name must be unique within this listener.
+            </div>
           </div>
 
-          {value.model_mappings.length === 0 ? (
+          {selectedWireDupes.length > 0 && (
+            <div className="rounded-md border border-red-400/50 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
+              Duplicate wire model_name on this listener: {selectedWireDupes.join(', ')}
+            </div>
+          )}
+
+          {enabledModels.length === 0 ? (
             <div className="rounded-md border border-dashed border-[#DCE1E7] dark:border-[#2C3235] px-3 py-4 text-center text-xs text-slate-500 dark:text-[#8E95A5]">
-              No models mapped — this AI listener will return 404 model_not_found for all models until mapped.
+              No enabled AI Models configured yet. Create models under AI Gateway → Models first.
             </div>
           ) : (
-            <div className="space-y-2">
-              {value.model_mappings.map((m, idx) => {
-                const selectedUps = llmUpstreams.find((u) => u.id === m.llm_upstream_id);
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {enabledModels.map((m) => {
+                const checked = value.model_ids.includes(m.id);
                 return (
-                  <div
-                    key={idx}
-                    className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 items-center"
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => toggleModel(m.id)}
+                    className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition-colors cursor-pointer ${
+                      checked
+                        ? 'border-[var(--velda-accent)] bg-[var(--velda-accent)]/10 dark:bg-[var(--velda-accent-dark)]/20'
+                        : 'border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#101217] hover:bg-slate-50 dark:hover:bg-[#171A21]'
+                    }`}
                   >
-                    <Input
-                      className="mono"
-                      disabled={disabled}
-                      placeholder="llama-3.3-70b-instruct"
-                      value={m.model}
-                      list={`ai-models-${idx}`}
-                      onChange={(e) => updateMapping(idx, { model: e.target.value })}
-                    />
-                    {selectedUps && selectedUps.models.length > 0 && (
-                      <datalist id={`ai-models-${idx}`}>
-                        {selectedUps.models.map((mn) => (
-                          <option key={mn} value={mn} />
-                        ))}
-                      </datalist>
-                    )}
-                    <Select
-                      disabled={disabled}
-                      value={m.llm_upstream_id}
-                      onChange={(e) => {
-                        const nextUid = e.target.value;
-                        const nextU = llmUpstreams.find((u) => u.id === nextUid);
-                        updateMapping(idx, {
-                          llm_upstream_id: nextUid,
-                          ...(!m.model && nextU?.models?.[0] ? { model: nextU.models[0] } : {}),
-                        });
-                      }}
+                    <div className="min-w-0">
+                      <div className="mono text-xs font-medium text-[#24292E] dark:text-[#F0F2F5] truncate">
+                        {m.id}
+                      </div>
+                      <div className="mono text-[11px] text-slate-500 dark:text-[#8E95A5] truncate">
+                        {m.model_name} → {m.llm_upstream_id}
+                      </div>
+                    </div>
+                    <div
+                      className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                        checked
+                          ? 'bg-[var(--velda-accent)] border-[var(--velda-accent)] text-white'
+                          : 'border-slate-300 dark:border-[#3A4150]'
+                      }`}
                     >
-                      <option value="">Select LLM Upstream…</option>
-                      {llmUpstreams.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.id} ({u.models.length > 0 ? u.models.join(', ') : u.transport})
-                        </option>
-                      ))}
-                      {m.llm_upstream_id && !llmUpstreams.some((u) => u.id === m.llm_upstream_id) && (
-                        <option value={m.llm_upstream_id}>{m.llm_upstream_id} (saved)</option>
-                      )}
-                    </Select>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={disabled}
-                      onClick={() => removeMapping(idx)}
-                      aria-label="Remove mapping"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-red-500" />
-                    </Button>
-                  </div>
+                      {checked && <Check className="w-3 h-3" />}
+                    </div>
+                  </button>
                 );
               })}
             </div>
@@ -993,6 +972,7 @@ export function ProtocolConfigFields({
   protocol,
   form,
   etps = [],
+  aiModels = [],
   llmUpstreams = [],
   disabled,
   onChange,
@@ -1000,6 +980,7 @@ export function ProtocolConfigFields({
   protocol: AppProto;
   form: ListenerFormState;
   etps?: ETP[];
+  aiModels?: AiModel[];
   llmUpstreams?: LlmUpstream[];
   disabled?: boolean;
   onChange: (patch: Partial<ListenerFormState>) => void;
@@ -1045,6 +1026,7 @@ export function ProtocolConfigFields({
         <AiSection
           value={form.ai}
           etps={etps}
+          aiModels={aiModels}
           llmUpstreams={llmUpstreams}
           disabled={disabled}
           onChange={(ai) => onChange({ ai })}

@@ -10,6 +10,7 @@ import {
   Puzzle,
   Box,
   Cpu,
+  Layers,
   Cable,
   ShieldCheck,
   GitPullRequest,
@@ -86,6 +87,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     labelKey: 'nav.group.ai',
     items: [
+      { to: '/ai/models', labelKey: 'nav.aiModels', icon: Layers, perm: 'upstreams:read' },
       { to: '/ai/upstreams', labelKey: 'nav.llmUpstreams', icon: Cpu, perm: 'upstreams:read' },
       { to: '/ai/keys', labelKey: 'nav.aiKeys', icon: KeyRound, anyPerm: ['tokens:create', 'tokens:delete'] },
     ],
@@ -131,6 +133,7 @@ const ROUTE_TITLE_KEYS: Record<string, string> = {
   '/containers': 'nav.containers',
   '/etps': 'nav.etps',
   '/tls': 'nav.tls',
+  '/ai/models': 'nav.aiModels',
   '/ai/upstreams': 'nav.llmUpstreams',
   '/ai/keys': 'nav.aiKeys',
   '/changes': 'nav.changes',
@@ -237,15 +240,17 @@ export function AppShell() {
       ? `${t('nav.etps')} / New`
       : location.pathname.startsWith('/etps/')
         ? `${t('nav.etps')} / Configure`
-        : location.pathname === '/ai/upstreams/new'
-          ? `${t('nav.llmUpstreams')} / New`
-          : location.pathname.startsWith('/ai/upstreams/')
-            ? `${t('nav.llmUpstreams')} / Configure`
-            : location.pathname === '/ai/keys/new'
-              ? `${t('nav.aiKeys')} / New`
-              : location.pathname.startsWith('/ai/keys/')
-                ? `${t('nav.aiKeys')} / Configure`
-                : location.pathname.startsWith('/obs/connections/new/')
+        : location.pathname === '/ai/models/new'
+          ? `${t('nav.aiModels')} / New`
+          : location.pathname.startsWith('/ai/models/')
+            ? `${t('nav.aiModels')} / Configure`
+            : location.pathname === '/ai/upstreams/new'
+              ? `${t('nav.llmUpstreams')} / New`
+              : location.pathname.startsWith('/ai/upstreams/')
+                ? `${t('nav.llmUpstreams')} / Configure`
+                : location.pathname === '/ai/keys/new'
+                  ? `${t('nav.aiKeys')} / New`
+                  : location.pathname.startsWith('/obs/connections/new/')
           ? `${t('nav.group.obs')} / ${t('nav.connections')} / New`
           : location.pathname.startsWith('/obs/connections/')
             ? `${t('nav.group.obs')} / ${t('nav.connections')} / Configure`

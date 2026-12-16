@@ -173,9 +173,14 @@ func (s *Service) ReadWorkingDraft(ctx context.Context) (WorkingDraft, error) {
 	if err != nil {
 		return WorkingDraft{}, err
 	}
+	var aiModels []aigw.AiModel
 	var llmUps []aigw.LlmUpstream
 	var aiKeys []aigw.AiKey
 	if s.aigwRepo != nil {
+		aiModels, err = s.aigwRepo.ListAllAiModelsForSync(ctx)
+		if err != nil {
+			return WorkingDraft{}, err
+		}
 		llmUps, err = s.aigwRepo.ListAllLlmUpstreamsForSync(ctx)
 		if err != nil {
 			return WorkingDraft{}, err
@@ -189,6 +194,7 @@ func (s *Service) ReadWorkingDraft(ctx context.Context) (WorkingDraft, error) {
 		Listeners:    lsns,
 		Upstreams:    ups,
 		Containers:   ctrs,
+		AiModels:     aiModels,
 		LlmUpstreams: llmUps,
 		AiKeys:       aiKeys,
 		TLS:          tlsItems,

@@ -99,24 +99,23 @@ func validateAi(c *AiConfig) error {
 	if c.IdleTimeoutMs == 0 {
 		c.IdleTimeoutMs = 60000
 	}
-	if c.ModelMappings == nil {
-		c.ModelMappings = []AiModelMapping{}
+	if c.ModelIDs == nil {
+		c.ModelIDs = []string{}
 	}
-	seen := make(map[string]bool, len(c.ModelMappings))
-	clean := make([]AiModelMapping, 0, len(c.ModelMappings))
-	for _, m := range c.ModelMappings {
-		model := strings.TrimSpace(m.Model)
-		uid := strings.TrimSpace(m.LlmUpstreamID)
-		if model == "" || uid == "" {
-			return errx.Validation("invalid_model_mapping", "each ai model_mapping requires non-empty 'model' and 'llm_upstream_id'")
+	seen := make(map[string]bool, len(c.ModelIDs))
+	clean := make([]string, 0, len(c.ModelIDs))
+	for _, raw := range c.ModelIDs {
+		mid := strings.TrimSpace(raw)
+		if mid == "" {
+			return errx.Validation("invalid_model_id", "each ai model_ids entry must be non-empty")
 		}
-		if seen[model] {
-			return errx.Validation("duplicate_model_mapping", fmt.Sprintf("duplicate model mapping %q on AI listener", model))
+		if seen[mid] {
+			return errx.Validation("duplicate_model_id", fmt.Sprintf("duplicate model_id %q on AI listener", mid))
 		}
-		seen[model] = true
-		clean = append(clean, AiModelMapping{Model: model, LlmUpstreamID: uid})
+		seen[mid] = true
+		clean = append(clean, mid)
 	}
-	c.ModelMappings = clean
+	c.ModelIDs = clean
 	if c.Guardrail != nil {
 		action := strings.ToLower(strings.TrimSpace(c.Guardrail.Action))
 		if action == "" {

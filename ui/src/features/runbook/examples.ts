@@ -261,7 +261,7 @@ export const LISTENER_EXAMPLES: Record<
   },
   ai: {
     title: 'Dedicated AI Gateway Listener (OpenAI SSE Streaming)',
-    summary: 'Isolated protocol="ai" pipeline with mandatory streaming, exact model-to-upstream map, and mandatory Quota ETP ledger.',
+    summary: 'Isolated protocol="ai" pipeline referencing AI Models (model_ids) and mandatory Quota ETP ledger.',
     code: `{
   "id": "ai-gateway-443",
   "address": "0.0.0.0:443",
@@ -272,12 +272,7 @@ export const LISTENER_EXAMPLES: Record<
   "protocol_config": {
     "ai": {
       "quota_etp_id": "valkey-ai-quota",
-      "models": {
-        "llama-3.3-70b-instruct": "vllm-llama70b",
-        "qwen2.5-72b-instruct": "vllm-llama70b"
-      },
-      "require_streaming": true,
-      "overdraft_percent": 5
+      "model_ids": ["llama70b-prod", "qwen72b-prod"]
     }
   },
   "enabled": true
@@ -468,31 +463,27 @@ export const CONTAINER_EXAMPLE = `{
 
 export const LLM_UPSTREAM_EXAMPLE = `{
   "id": "vllm-llama70b",
-  "transport_protocol": "http1",
-  "models": ["llama-3.3-70b-instruct", "qwen2.5-72b-instruct"],
+  "transport": "http1",
   "endpoints": [
     { "address": "10.20.0.11:8000", "weight": 100 },
     { "address": "10.20.0.12:8000", "weight": 100 }
   ],
   "ttft_timeout_ms": 30000,
-  "max_in_flight_per_endpoint": 64,
+  "max_inflight_per_endpoint": 64,
   "kv_cache_affinity": true,
   "base_path": "/v1",
   "tls_enabled": false,
-  "api_key": "vseal:v1:•••••••• (optional write-only DP-sealed Bearer key)",
+  "provider_api_key": "vseal:v1:•••••••• (optional write-only DP-sealed Bearer key)",
   "enabled": true
 }`;
 
 export const AI_KEY_EXAMPLE = `{
-  "id": "prod-coding-agent",
-  "display_name": "Production Coding Agent",
-  "full_access": false,
-  "allowed_models": ["llama-3.3-70b-instruct"],
-  "limit_5h_tokens": 5000000,
-  "limit_7d_tokens": 50000000,
-  "max_in_flight": 16,
-  "expires_at": "2027-01-01T00:00:00Z",
-  "enabled": true
+  "name": "Production Coding Agent",
+  "allowed_models": ["llama70b-prod"],
+  "tokens_5h_limit": 5000000,
+  "tokens_7d_limit": 50000000,
+  "max_inflight": 16,
+  "expires_at": "2027-01-01T00:00:00Z"
 }`;
 
 export const OBS_CONNECTION_EXAMPLE = `{

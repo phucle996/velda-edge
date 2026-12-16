@@ -33,6 +33,13 @@ func RegisterRoutes(
 	h := NewHandler(repo, onChange)
 	g := v1.Group("/ai", middleware.WithTimeout(15*time.Second), mw.Admin)
 
+	m := g.Group("/models")
+	m.GET("", mw.Perm("upstreams:read"), h.ListModels)
+	m.GET("/:id", mw.Perm("upstreams:read"), h.GetModel)
+	m.POST("", mw.Perm("upstreams:write"), h.CreateModel)
+	m.PUT("/:id", mw.Perm("upstreams:write"), h.UpdateModel)
+	m.DELETE("/:id", mw.Perm("upstreams:write"), h.DeleteModel)
+
 	u := g.Group("/upstreams")
 	u.GET("", mw.Perm("upstreams:read"), h.ListUpstreams)
 	u.GET("/:id", mw.Perm("upstreams:read"), h.GetUpstream)
@@ -42,17 +49,72 @@ func RegisterRoutes(
 
 	k := g.Group("/keys")
 	k.GET("", requireAny("tokens:create", "tokens:delete"), h.ListKeys)
-	k.GET("/:id", requireAny("tokens:create", "tokens:delete"), h.GetKey)
 	k.POST("", mw.Perm("tokens:create"), h.CreateKey)
-	k.PUT("/:id", mw.Perm("tokens:create"), h.UpdateKey)
-	k.POST("/:id/rotate", mw.Perm("tokens:create"), h.RotateKey)
-	k.DELETE("/:id", mw.Perm("tokens:delete"), h.DeleteKey)
+	k.DELETE("/:hash", mw.Perm("tokens:delete"), h.DeleteKey)
 }
 
 func (h *Handler) notifyChange(ctx context.Context) {
 	if h.onChange != nil {
 		h.onChange(ctx)
 	}
+}
+
+func (h *Handler) ListModels(c *gin.Context) {
+	items, err := h.repo.ListAiModels(c.Request.Context(), user.ActorFromContext(c))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
+}
+
+func (h *Handler) GetModel(c *gin.Context) {
+	item, err := h.repo.GetAiModel(c.Request.Context(), user.ActorFromContext(c), c.Param("id"))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}
+
+func (h *Handler) CreateModel(c *gin.Context) {
+	var req AiModelUpsert
+	if err := errx.DecodeJSON(c, &req); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	item, err := h.repo.CreateAiModel(c.Request.Context(), user.ActorFromContext(c), id, req)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	h.notifyChange(c.Request.Context())
+	c.JSON(http.StatusCreated, item)
+}
+
+func (h *Handler) UpdateModel(c *gin.Context) {
+	var req AiModelUpsert
+	if err := errx.DecodeJSON(c, &req); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	item, err := h.repo.UpdateAiModel(c.Request.Context(), user.ActorFromContext(c), c.Param("id"), req)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	h.notifyChange(c.Request.Context())
+	c.JSON(http.StatusOK, item)
+}
+
+func (h *Handler) DeleteModel(c *gin.Context) {
+	if err := h.repo.DeleteAiModel(c.Request.Context(), user.ActorFromContext(c), c.Param("id")); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	h.notifyChange(c.Request.Context())
+	c.Status(http.StatusNoContent)
 }
 
 func (h *Handler) ListUpstreams(c *gin.Context) {
@@ -122,23 +184,13 @@ func (h *Handler) ListKeys(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
 
-func (h *Handler) GetKey(c *gin.Context) {
-	item, err := h.repo.GetAiKey(c.Request.Context(), user.ActorFromContext(c), c.Param("id"))
-	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, item)
-}
-
 func (h *Handler) CreateKey(c *gin.Context) {
-	var req AiKeyUpsert
+	var req AiKeyCreate
 	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
-	id := strings.TrimSpace(req.ID)
-	resp, err := h.repo.CreateAiKey(c.Request.Context(), user.ActorFromContext(c), id, req)
+	resp, err := h.repo.CreateAiKey(c.Request.Context(), user.ActorFromContext(c), req)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -147,33 +199,8 @@ func (h *Handler) CreateKey(c *gin.Context) {
 	c.JSON(http.StatusCreated, resp)
 }
 
-func (h *Handler) UpdateKey(c *gin.Context) {
-	var req AiKeyUpsert
-	if err := errx.DecodeJSON(c, &req); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	item, err := h.repo.UpdateAiKey(c.Request.Context(), user.ActorFromContext(c), c.Param("id"), req)
-	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	h.notifyChange(c.Request.Context())
-	c.JSON(http.StatusOK, item)
-}
-
-func (h *Handler) RotateKey(c *gin.Context) {
-	resp, err := h.repo.RotateAiKey(c.Request.Context(), user.ActorFromContext(c), c.Param("id"))
-	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	h.notifyChange(c.Request.Context())
-	c.JSON(http.StatusOK, resp)
-}
-
 func (h *Handler) DeleteKey(c *gin.Context) {
-	if err := h.repo.DeleteAiKey(c.Request.Context(), user.ActorFromContext(c), c.Param("id")); err != nil {
+	if err := h.repo.DeleteAiKey(c.Request.Context(), user.ActorFromContext(c), c.Param("hash")); err != nil {
 		errx.Write(c, err)
 		return
 	}

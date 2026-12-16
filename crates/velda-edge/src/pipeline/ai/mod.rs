@@ -43,6 +43,43 @@ impl Drop for KeyInflightGuard<'_> {
     }
 }
 
+pub(super) struct ModelInflightGuard<'a> {
+    pub(super) ledger: &'a AiQuotaLedger,
+    pub(super) quota_idx: u32,
+}
+
+impl Drop for ModelInflightGuard<'_> {
+    fn drop(&mut self) {
+        if self.quota_idx != velda_ai::router::NO_MODEL_QUOTA {
+            self.ledger.release_inflight(self.quota_idx);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct QuotaChargeCtx<'a> {
+    pub(super) key_ledger: &'a AiQuotaLedger,
+    pub(super) key_idx: u32,
+    pub(super) model_ledger: &'a AiQuotaLedger,
+    pub(super) model_quota_idx: u32,
+}
+
+impl QuotaChargeCtx<'_> {
+    #[inline(always)]
+    pub(super) fn charge(&self, core_lane: usize, total_tokens: u64, now_unix: u64) {
+        self.key_ledger
+            .charge_tokens(core_lane, self.key_idx, total_tokens, now_unix);
+        if self.model_quota_idx != velda_ai::router::NO_MODEL_QUOTA {
+            self.model_ledger.charge_tokens(
+                core_lane,
+                self.model_quota_idx,
+                total_tokens,
+                now_unix,
+            );
+        }
+    }
+}
+
 pub(super) enum UpstreamForwardErr {
     BeforeHeaders(OpenAiErrorKind),
     MidStreamIo,
@@ -117,8 +154,8 @@ pub(super) fn build_models_list_json(
     out.clear();
     out.extend_from_slice(b"{\"object\":\"list\",\"data\":[");
     let mut first = true;
-    for (model_bytes, _) in listener.models.mappings() {
-        if !ai_rt.keys.is_model_allowed(key_idx, model_bytes) {
+    for (model_bytes, slot) in listener.models.mappings() {
+        if !ai_rt.keys.is_model_id_allowed(key_idx, slot.model_id) {
             continue;
         }
         if !first {

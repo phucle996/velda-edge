@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/phucle/velda-edge/control-plane/internal/aigw"
@@ -37,7 +38,6 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 	u, err := repo.CreateLlmUpstream(ctx, devA, "vllm-cluster", aigw.LlmUpstreamUpsert{
 		Transport:      "http1",
 		Endpoints:      []aigw.LlmEndpoint{{Address: "10.0.0.10:8000", Weight: 1}},
-		Models:         []string{"llama-3.3-70b"},
 		ProviderAPIKey: &apiKey,
 	})
 	if err != nil {
@@ -47,7 +47,7 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 		t.Fatalf("expected has_provider_api_key=true")
 	}
 	rawJSON, _ := json.Marshal(u)
-	if string(rawJSON) == "" || contains(string(rawJSON), apiKey) {
+	if string(rawJSON) == "" || strings.Contains(string(rawJSON), apiKey) {
 		t.Fatalf("provider_api_key leaked in JSON response: %s", rawJSON)
 	}
 
@@ -58,58 +58,70 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 		t.Fatalf("expected superior lead to access subordinate resource: %v", err)
 	}
 
-	created, err := repo.CreateAiKey(ctx, devA, "team-key", aigw.AiKeyUpsert{
-		Name:           "Team Key",
-		AllowAllModels: false,
-		AllowedModels:  []string{},
-		Tokens5hLimit:  100_000,
-		Tokens7dLimit:  0,
+	m, err := repo.CreateAiModel(ctx, devA, "llama70b-prod", aigw.AiModelUpsert{
+		ModelName:     "llama-3.3-70b",
+		LlmUpstreamID: "vllm-cluster",
+		Tokens5hLimit: 1_000_000,
+		MaxInflight:   32,
+		Guardrail: &aigw.AiGuardrailConfig{
+			Enabled:       true,
+			Action:        "block",
+			DetectSecrets: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("create ai model: %v", err)
+	}
+	if _, err := repo.GetAiModel(ctx, devB, "llama70b-prod"); err == nil {
+		t.Fatalf("expected peer devB to be denied access to ai model")
+	}
+	if _, err := repo.GetAiModel(ctx, lead, "llama70b-prod"); err != nil {
+		t.Fatalf("expected superior lead to access ai model: %v", err)
+	}
+
+	created, err := repo.CreateAiKey(ctx, devA, aigw.AiKeyCreate{
+		Name:          "Team Key",
+		AllowedModels: []string{"llama70b-prod"},
+		Tokens5hLimit: 100_000,
+		Tokens7dLimit: 0,
 	})
 	if err != nil {
 		t.Fatalf("create ai key: %v", err)
+	}
+	if len(created.PlaintextKey) != 52 || !strings.HasPrefix(created.PlaintextKey, "vda_") {
+		t.Fatalf("expected 52-byte vda_ token, got len=%d", len(created.PlaintextKey))
 	}
 	sum := sha256.Sum256([]byte(created.PlaintextKey))
 	if created.Key.KeyHash != hex.EncodeToString(sum[:]) {
 		t.Fatalf("stored key hash mismatch")
 	}
-	if _, err := repo.GetAiKey(ctx, devB, "team-key"); err == nil {
-		t.Fatalf("expected peer devB to be denied access to ai key")
+	if err := repo.DeleteAiKey(ctx, devB, created.Key.KeyHash); err == nil {
+		t.Fatalf("expected peer devB to be denied deleting ai key")
 	}
 
 	badListener := listener.Listener{
 		ID:             "ai-gw",
 		Address:        "0.0.0.0:9090",
 		Protocol:       "ai",
-		ProtocolConfig: json.RawMessage(`{"ai":{"quota_etp_id":"missing-etp","model_mappings":[{"model":"llama-3.3-70b","llm_upstream_id":"vllm-cluster"}]}}`),
+		ProtocolConfig: json.RawMessage(`{"ai":{"quota_etp_id":"missing-etp","model_ids":["llama70b-prod"]}}`),
 		Enabled:        true,
 	}
 	if err := syncbranch.ValidateCrossDomain(syncbranch.WorkingDraft{
 		Listeners:    []listener.Listener{badListener},
+		AiModels:     []aigw.AiModel{*m},
 		LlmUpstreams: []aigw.LlmUpstream{*u},
 	}); err == nil {
 		t.Fatalf("expected missing quota_etp_id to fail cross-domain validation")
 	}
 
 	goodListener := badListener
-	goodListener.ProtocolConfig = json.RawMessage(`{"ai":{"quota_etp_id":"valkey-q","model_mappings":[{"model":"llama-3.3-70b","llm_upstream_id":"vllm-cluster"}]}}`)
+	goodListener.ProtocolConfig = json.RawMessage(`{"ai":{"quota_etp_id":"valkey-q","model_ids":["llama70b-prod"]}}`)
 	if err := syncbranch.ValidateCrossDomain(syncbranch.WorkingDraft{
 		Listeners:    []listener.Listener{goodListener},
+		AiModels:     []aigw.AiModel{*m},
 		LlmUpstreams: []aigw.LlmUpstream{*u},
 		ETPs:         []etp.ETP{{ID: "valkey-q", Kind: "valkey", Enabled: true}},
 	}); err != nil {
 		t.Fatalf("expected valid AI listener draft to pass: %v", err)
 	}
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (s == sub || len(sub) == 0 || indexStr(s, sub) >= 0)
-}
-
-func indexStr(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }

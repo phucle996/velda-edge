@@ -105,7 +105,7 @@ export interface AiCacheForm {
 
 export interface AiForm {
   quota_etp_id: string;
-  model_mappings: AiModelMappingForm[];
+  model_ids: string[];
   max_body_bytes: number;
   idle_timeout_ms: number;
   guardrail: AiGuardrailForm;
@@ -235,7 +235,7 @@ const DEFAULT_AI_CACHE: AiCacheForm = {
 
 const DEFAULT_AI: AiForm = {
   quota_etp_id: '',
-  model_mappings: [],
+  model_ids: [],
   max_body_bytes: 4 * 1024 * 1024,
   idle_timeout_ms: 60_000,
   guardrail: { ...DEFAULT_AI_GUARDRAIL, blocked_terms: [] },
@@ -399,23 +399,18 @@ function hydrateAi(raw: unknown): AiForm {
   if (!raw || typeof raw !== 'object') {
     return {
       ...DEFAULT_AI,
-      model_mappings: [],
+      model_ids: [],
       guardrail: { ...DEFAULT_AI_GUARDRAIL, blocked_terms: [] },
       cache: { ...DEFAULT_AI_CACHE },
     };
   }
   const r = raw as Record<string, unknown>;
-  const mappings: AiModelMappingForm[] = Array.isArray(r.model_mappings)
-    ? r.model_mappings
-        .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
-        .map((m) => ({
-          model: typeof m.model === 'string' ? m.model : '',
-          llm_upstream_id: typeof m.llm_upstream_id === 'string' ? m.llm_upstream_id : '',
-        }))
+  const model_ids: string[] = Array.isArray(r.model_ids)
+    ? r.model_ids.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
     : [];
   return {
     quota_etp_id: typeof r.quota_etp_id === 'string' ? r.quota_etp_id : '',
-    model_mappings: mappings,
+    model_ids,
     max_body_bytes: posNum(r.max_body_bytes, DEFAULT_AI.max_body_bytes),
     idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_AI.idle_timeout_ms),
     guardrail: hydrateAiGuardrail(r.guardrail),
@@ -442,7 +437,7 @@ export function createDefaultListenerForm(): ListenerFormState {
     tcp: { ...DEFAULT_TCP },
     ai: {
       ...DEFAULT_AI,
-      model_mappings: [],
+      model_ids: [],
       guardrail: { ...DEFAULT_AI_GUARDRAIL, blocked_terms: [] },
       cache: { ...DEFAULT_AI_CACHE },
     },
@@ -685,9 +680,7 @@ export function buildListenerPayload(form: ListenerFormState) {
     const cleanTerms = g.blocked_terms.map((t) => t.trim()).filter(Boolean);
     protocol_config.ai = {
       quota_etp_id: form.ai.quota_etp_id.trim(),
-      model_mappings: form.ai.model_mappings
-        .map((m) => ({ model: m.model.trim(), llm_upstream_id: m.llm_upstream_id.trim() }))
-        .filter((m) => m.model && m.llm_upstream_id),
+      model_ids: form.ai.model_ids.map((m) => m.trim()).filter(Boolean),
       max_body_bytes: form.ai.max_body_bytes,
       idle_timeout_ms: form.ai.idle_timeout_ms,
       ...(g.enabled

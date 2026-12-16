@@ -65,11 +65,6 @@ type TcpConfig struct {
 	IdleTimeoutMs  uint64 `json:"idle_timeout_ms"`
 }
 
-type AiModelMapping struct {
-	Model         string `json:"model"`
-	LlmUpstreamID string `json:"llm_upstream_id"`
-}
-
 type AiGuardrailConfig struct {
 	Enabled               bool     `json:"enabled"`
 	Action                string   `json:"action,omitempty"`
@@ -95,7 +90,7 @@ type AiCacheConfig struct {
 
 type AiConfig struct {
 	QuotaETPID    string             `json:"quota_etp_id"`
-	ModelMappings []AiModelMapping   `json:"model_mappings"`
+	ModelIDs      []string           `json:"model_ids"`
 	MaxBodyBytes  uint64             `json:"max_body_bytes,omitempty"`
 	IdleTimeoutMs uint64             `json:"idle_timeout_ms,omitempty"`
 	Guardrail     *AiGuardrailConfig `json:"guardrail,omitempty"`

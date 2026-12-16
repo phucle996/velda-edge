@@ -13,7 +13,7 @@ use velda_ai::guardrail::{
     AiGuardrailEngine, GUARDRAIL_SSE_TERMINATE_EVENT, GuardrailInputOutcome, SseGuardrailScanner,
 };
 use velda_ai::metrics::global_ai_metrics;
-use velda_ai::quota::AiQuotaLedger;
+use velda_ai::router::NO_MODEL_QUOTA;
 use velda_ai::scanner::{
     AiEndpointKind, SseUsageScanner, ensure_include_usage, match_openai_path, scan_openai_request,
     scan_usage,
@@ -28,11 +28,11 @@ use velda_http2::server::request::{Http2ServerRequestHead, Http2StreamReceiver};
 use velda_http2::server::response::Http2Responder;
 
 use super::{
-    CacheLookupState, KeyInflightGuard, MAX_EMBEDDING_RESP_BYTES, MAX_HEADER_BYTES, SseCaptureBuf,
-    StreamChunkDecoder, UpstreamForwardErr, build_h2_upstream_request, build_json_headers,
-    build_models_list_json, build_sse_headers, header_disables_cache, header_has_chunked,
-    header_has_close, lookup_ai_cache, parse_content_length, parse_status_code,
-    store_ai_cache_miss, write_vectored_all,
+    CacheLookupState, KeyInflightGuard, MAX_EMBEDDING_RESP_BYTES, MAX_HEADER_BYTES,
+    ModelInflightGuard, QuotaChargeCtx, SseCaptureBuf, StreamChunkDecoder, UpstreamForwardErr,
+    build_h2_upstream_request, build_json_headers, build_models_list_json, build_sse_headers,
+    header_disables_cache, header_has_chunked, header_has_close, lookup_ai_cache,
+    parse_content_length, parse_status_code, store_ai_cache_miss, write_vectored_all,
 };
 use crate::app::gateway::drain::enter_inflight_request;
 use crate::runtime::SharedRuntime;
@@ -201,24 +201,7 @@ async fn handle_ai_h2_stream(
         }
     }
 
-    let mut guard_buf = Vec::new();
-    if let Some(ref guardrail) = listener.guardrail {
-        match guardrail.evaluate_json_input(&body_buf, &mut guard_buf) {
-            GuardrailInputOutcome::Pass => {}
-            GuardrailInputOutcome::Redacted => {
-                global_ai_metrics().inc_guardrail_redacted();
-                std::mem::swap(&mut body_buf, &mut guard_buf);
-                guard_buf.clear();
-            }
-            GuardrailInputOutcome::Blocked(_) => {
-                global_ai_metrics().inc_guardrail_blocked();
-                send_h2_openai_error(&mut responder, OpenAiErrorKind::GuardrailBlocked);
-                return;
-            }
-        }
-    }
-
-    let scan = match scan_openai_request(&body_buf) {
+    let mut scan = match scan_openai_request(&body_buf) {
         Ok(s) => s,
         Err(err) => {
             send_h2_openai_error(&mut responder, err);
@@ -233,19 +216,45 @@ async fn handle_ai_h2_stream(
         send_h2_openai_error(&mut responder, OpenAiErrorKind::StreamingRequired);
         return;
     }
-    if !ai_rt.keys.is_model_allowed(key_idx, scan.model) {
-        send_h2_openai_error(&mut responder, OpenAiErrorKind::ModelNotAllowed);
-        return;
-    }
 
-    let upstream_idx = match listener.models.resolve_model(scan.model) {
-        Ok(u) => u,
+    let model_slot = match listener.models.resolve_model(scan.model) {
+        Ok(s) => s,
         Err(err) => {
             send_h2_openai_error(&mut responder, err);
             return;
         }
     };
-    let Some(upstream) = listener.upstreams.get(upstream_idx as usize) else {
+    if !ai_rt.keys.is_model_id_allowed(key_idx, model_slot.model_id) {
+        send_h2_openai_error(&mut responder, OpenAiErrorKind::ModelNotAllowed);
+        return;
+    }
+
+    let guardrail_ref = listener.guardrail_for(model_slot.guardrail_idx);
+    let mut guard_buf = Vec::new();
+    if let Some(guardrail) = guardrail_ref {
+        match guardrail.evaluate_json_input(&body_buf, &mut guard_buf) {
+            GuardrailInputOutcome::Pass => {}
+            GuardrailInputOutcome::Redacted => {
+                global_ai_metrics().inc_guardrail_redacted();
+                std::mem::swap(&mut body_buf, &mut guard_buf);
+                guard_buf.clear();
+                scan = match scan_openai_request(&body_buf) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        send_h2_openai_error(&mut responder, err);
+                        return;
+                    }
+                };
+            }
+            GuardrailInputOutcome::Blocked(_) => {
+                global_ai_metrics().inc_guardrail_blocked();
+                send_h2_openai_error(&mut responder, OpenAiErrorKind::GuardrailBlocked);
+                return;
+            }
+        }
+    }
+
+    let Some(upstream) = listener.upstreams.get(model_slot.upstream_idx as usize) else {
         send_h2_openai_error(&mut responder, OpenAiErrorKind::ModelUnavailable);
         return;
     };
@@ -262,6 +271,20 @@ async fn handle_ai_h2_stream(
         key_idx,
     };
 
+    if model_slot.quota_idx != NO_MODEL_QUOTA
+        && let Err(err) = listener
+            .model_ledger
+            .try_acquire_inflight(model_slot.quota_idx)
+    {
+        global_ai_metrics().inc_quota_rejected();
+        send_h2_openai_error(&mut responder, err);
+        return;
+    }
+    let _model_guard = ModelInflightGuard {
+        ledger: &listener.model_ledger,
+        quota_idx: model_slot.quota_idx,
+    };
+
     if let Err(err) = listener.ledger.check_quota(core_lane, key_idx, now_unix) {
         if matches!(err, OpenAiErrorKind::QuotaStoreUnavailable) {
             global_ai_metrics().inc_quota_store_fail_closed();
@@ -271,6 +294,28 @@ async fn handle_ai_h2_stream(
         send_h2_openai_error(&mut responder, err);
         return;
     }
+
+    if model_slot.quota_idx != NO_MODEL_QUOTA
+        && let Err(err) =
+            listener
+                .model_ledger
+                .check_quota(core_lane, model_slot.quota_idx, now_unix)
+    {
+        if matches!(err, OpenAiErrorKind::QuotaStoreUnavailable) {
+            global_ai_metrics().inc_quota_store_fail_closed();
+        } else {
+            global_ai_metrics().inc_quota_rejected();
+        }
+        send_h2_openai_error(&mut responder, err);
+        return;
+    }
+
+    let quota_ctx = QuotaChargeCtx {
+        key_ledger: &listener.ledger,
+        key_idx,
+        model_ledger: &listener.model_ledger,
+        model_quota_idx: model_slot.quota_idx,
+    };
 
     let cache_bypass = req_head
         .headers
@@ -297,9 +342,7 @@ async fn handle_ai_h2_stream(
             global_ai_metrics()
                 .record_cache_hit(hit.tier == CacheHitTier::L2Semantic, hit.total_tokens);
             if cache_rt.cache.charge_quota_on_hit && hit.total_tokens > 0 {
-                listener
-                    .ledger
-                    .charge_tokens(core_lane, key_idx, hit.total_tokens, now_unix);
+                quota_ctx.charge(core_lane, hit.total_tokens, now_unix);
             }
             let resp = L7Response::new(
                 StatusCode::OK,
@@ -323,7 +366,6 @@ async fn handle_ai_h2_stream(
         &body_buf
     };
 
-    let guardrail_ref = listener.guardrail.as_deref();
     let cache_rt_ref = listener.cache.as_ref();
     let res = if upstream.is_http2() {
         forward_h2_to_h2(
@@ -333,9 +375,8 @@ async fn handle_ai_h2_stream(
             raw_path.as_bytes(),
             forward_body,
             endpoint_kind,
-            &listener.ledger,
+            quota_ctx,
             core_lane,
-            key_idx,
             now_unix,
             guardrail_ref,
             cache_rt_ref,
@@ -351,9 +392,8 @@ async fn handle_ai_h2_stream(
             raw_path.as_bytes(),
             forward_body,
             endpoint_kind,
-            &listener.ledger,
+            quota_ctx,
             core_lane,
-            key_idx,
             now_unix,
             guardrail_ref,
             cache_rt_ref,
@@ -379,9 +419,8 @@ async fn forward_h2_to_h2(
     req_path: &[u8],
     body: &[u8],
     endpoint_kind: AiEndpointKind,
-    ledger: &AiQuotaLedger,
+    quota_ctx: QuotaChargeCtx<'_>,
     core_lane: usize,
-    key_idx: u32,
     now_unix: u64,
     guardrail: Option<&AiGuardrailEngine>,
     cache_rt: Option<&Arc<AiCacheRuntime>>,
@@ -488,7 +527,7 @@ async fn forward_h2_to_h2(
             };
             global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
             global_ai_metrics().observe_ttft_ms(ttft_ms);
-            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            quota_ctx.charge(core_lane, usage.total_tokens, now_unix);
         }
 
         global_ai_metrics().record_request(status);
@@ -578,7 +617,7 @@ async fn forward_h2_to_h2(
             {
                 global_ai_metrics().observe_tpot_ms(tpot);
             }
-            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            quota_ctx.charge(core_lane, usage.total_tokens, now_unix);
             if let (Some(crt), Some(st), Some(payload)) =
                 (cache_rt, cache_state, capture.and_then(|c| c.finish()))
             {
@@ -604,9 +643,8 @@ async fn forward_h2_to_h1(
     req_path: &[u8],
     body: &[u8],
     endpoint_kind: AiEndpointKind,
-    ledger: &AiQuotaLedger,
+    quota_ctx: QuotaChargeCtx<'_>,
     core_lane: usize,
-    key_idx: u32,
     now_unix: u64,
     guardrail: Option<&AiGuardrailEngine>,
     cache_rt: Option<&Arc<AiCacheRuntime>>,
@@ -787,7 +825,7 @@ async fn forward_h2_to_h1(
             };
             global_ai_metrics().add_tokens(usage.input_tokens, usage.output_tokens);
             global_ai_metrics().observe_ttft_ms(ttft_ms);
-            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            quota_ctx.charge(core_lane, usage.total_tokens, now_unix);
         }
 
         global_ai_metrics().record_request(status);
@@ -999,7 +1037,7 @@ async fn forward_h2_to_h1(
             {
                 global_ai_metrics().observe_tpot_ms(tpot);
             }
-            ledger.charge_tokens(core_lane, key_idx, usage.total_tokens, now_unix);
+            quota_ctx.charge(core_lane, usage.total_tokens, now_unix);
             if let (Some(crt), Some(st), Some(payload)) =
                 (cache_rt, cache_state, capture.and_then(|c| c.finish()))
             {

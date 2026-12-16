@@ -17,6 +17,7 @@ const en = {
     containers: 'Containers',
     etps: 'ETP Transports',
     tls: 'TLS / mTLS',
+    aiModels: 'Models',
     llmUpstreams: 'LLM Upstreams',
     aiKeys: 'AI Keys',
     metrics: 'Metrics',

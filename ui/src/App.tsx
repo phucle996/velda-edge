@@ -35,6 +35,12 @@ const PluginSetupPage = lazy(() =>
 const ContainersPage = lazy(() =>
   import('./features/containers/ContainersPage').then((m) => ({ default: m.ContainersPage })),
 );
+const AiModelsPage = lazy(() =>
+  import('./features/ai/AiModelsPage').then((m) => ({ default: m.AiModelsPage })),
+);
+const AiModelSetupPage = lazy(() =>
+  import('./features/ai/AiModelSetupPage').then((m) => ({ default: m.AiModelSetupPage })),
+);
 const LlmUpstreamsPage = lazy(() =>
   import('./features/ai/LlmUpstreamsPage').then((m) => ({ default: m.LlmUpstreamsPage })),
 );
@@ -184,12 +190,14 @@ function AppRoutes() {
         <Route path="plugins/new/:kind" element={<PluginSetupPage />} />
         <Route path="plugins/:id" element={<PluginSetupPage />} />
         <Route path="containers" element={<ContainersPage />} />
+        <Route path="ai/models" element={<AiModelsPage />} />
+        <Route path="ai/models/new" element={<AiModelSetupPage />} />
+        <Route path="ai/models/:id" element={<AiModelSetupPage />} />
         <Route path="ai/upstreams" element={<LlmUpstreamsPage />} />
         <Route path="ai/upstreams/new" element={<LlmUpstreamSetupPage />} />
         <Route path="ai/upstreams/:id" element={<LlmUpstreamSetupPage />} />
         <Route path="ai/keys" element={<AiKeysPage />} />
         <Route path="ai/keys/new" element={<AiKeySetupPage />} />
-        <Route path="ai/keys/:id" element={<AiKeySetupPage />} />
         <Route path="etps" element={<ETPsPage />} />
         <Route path="etps/new/:kind" element={<ETPSetupPage />} />
         <Route path="etps/:id" element={<ETPSetupPage />} />

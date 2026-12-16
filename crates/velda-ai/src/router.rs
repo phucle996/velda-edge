@@ -231,26 +231,46 @@ fn build_maglev_ring(endpoints: &[LlmEndpointSlot]) -> Box<[u16]> {
     table.into_boxed_slice()
 }
 
+pub const NO_MODEL_GUARDRAIL: u16 = u16::MAX;
+pub const NO_MODEL_QUOTA: u32 = u32::MAX;
+
 #[derive(Debug, Clone)]
 pub struct ModelMappingSpec {
     pub model: String,
+    pub model_id: u8,
     pub upstream_idx: u16,
+    pub guardrail_idx: u16,
+    pub quota_idx: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct CompiledModelSlot {
+    pub quota_idx: u32,
+    pub upstream_idx: u16,
+    pub guardrail_idx: u16,
+    pub model_id: u8,
 }
 
 #[repr(C)]
 pub struct AiModelTable {
-    mappings: Box<[(Box<[u8]>, u16)]>,
+    mappings: Box<[(Box<[u8]>, CompiledModelSlot)]>,
 }
 
 impl AiModelTable {
     pub fn build(mappings_spec: &[ModelMappingSpec], upstream_count: usize) -> Self {
-        let mut entries: Vec<(Box<[u8]>, u16)> = mappings_spec
+        let mut entries: Vec<(Box<[u8]>, CompiledModelSlot)> = mappings_spec
             .iter()
             .filter(|m| !m.model.trim().is_empty() && (m.upstream_idx as usize) < upstream_count)
             .map(|m| {
                 (
                     m.model.trim().as_bytes().to_vec().into_boxed_slice(),
-                    m.upstream_idx,
+                    CompiledModelSlot {
+                        quota_idx: m.quota_idx,
+                        upstream_idx: m.upstream_idx,
+                        guardrail_idx: m.guardrail_idx,
+                        model_id: m.model_id,
+                    },
                 )
             })
             .collect();
@@ -262,7 +282,7 @@ impl AiModelTable {
     }
 
     #[inline]
-    pub fn resolve_model(&self, model: &[u8]) -> Result<u16, OpenAiErrorKind> {
+    pub fn resolve_model(&self, model: &[u8]) -> Result<CompiledModelSlot, OpenAiErrorKind> {
         if model.is_empty() {
             return Err(OpenAiErrorKind::MissingModel);
         }
@@ -276,7 +296,7 @@ impl AiModelTable {
     }
 
     #[inline(always)]
-    pub fn mappings(&self) -> &[(Box<[u8]>, u16)] {
+    pub fn mappings(&self) -> &[(Box<[u8]>, CompiledModelSlot)] {
         &self.mappings
     }
 }
@@ -307,12 +327,23 @@ mod tests {
         let models = AiModelTable::build(
             &[ModelMappingSpec {
                 model: "llama-3.3-70b".into(),
+                model_id: 0,
                 upstream_idx: 0,
+                guardrail_idx: NO_MODEL_GUARDRAIL,
+                quota_idx: NO_MODEL_QUOTA,
             }],
             1,
         );
 
-        assert_eq!(models.resolve_model(b"llama-3.3-70b"), Ok(0));
+        assert_eq!(
+            models.resolve_model(b"llama-3.3-70b"),
+            Ok(CompiledModelSlot {
+                quota_idx: NO_MODEL_QUOTA,
+                upstream_idx: 0,
+                guardrail_idx: NO_MODEL_GUARDRAIL,
+                model_id: 0,
+            })
+        );
         assert_eq!(
             models.resolve_model(b"gpt-4o"),
             Err(OpenAiErrorKind::ModelNotFound)

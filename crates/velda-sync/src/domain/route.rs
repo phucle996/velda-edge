@@ -392,7 +392,7 @@ pub fn validate_routes_with_listeners(
             return Err(SyncError::Validation {
                 domain: "routes".into(),
                 reason: format!(
-                    "Route '{}' cannot attach to AI listener '{}' (AI listeners dispatch directly via model_mappings)",
+                    "Route '{}' cannot attach to AI listener '{}' (AI listeners dispatch directly via model_ids)",
                     route.id, route.listener
                 ),
             });

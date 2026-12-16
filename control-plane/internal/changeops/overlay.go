@@ -526,6 +526,7 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 		Listeners:    make([]listener.Listener, 0, len(lsns)),
 		Upstreams:    make([]upstream.Upstream, 0, len(ups)),
 		Containers:   make([]container.Container, 0, len(ctrs)),
+		AiModels:     base.AiModels,
 		LlmUpstreams: base.LlmUpstreams,
 		AiKeys:       base.AiKeys,
 		TLS:          make([]tlspkg.Profile, 0, len(tlsMap)),
