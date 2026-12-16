@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use http::header::{HeaderName, HeaderValue};
 use rustc_hash::FxHashMap;
 use velda_ai::auth::{AiKeySpec, AiKeyTable, format_key_hash_id};
 use velda_ai::cache::{AiCacheSpec, AiCacheWriteQueue, AiPromptCache};
@@ -18,7 +19,6 @@ use velda_etp::EtpRegistry;
 use velda_rdma::RdmaConfig;
 use velda_sync::domain::ai::{AiGatewaySyncConfig, decode_hex_32};
 use velda_sync::domain::listener::ListenerConfig;
-use velda_tls::{ClientTlsConfig, TlsClientEngine};
 
 use crate::error::EdgeError;
 use crate::upstream::ai::{AiTransportKind, AiUpstream, AiUpstreamConfig};
@@ -167,15 +167,6 @@ fn resolve_endpoint_addr(raw: &str) -> Result<SocketAddr, EdgeError> {
         })
 }
 
-fn host_part(addr: &str) -> &str {
-    if let Some(rest) = addr.strip_prefix('[')
-        && let Some((host, _)) = rest.split_once(']')
-    {
-        return host;
-    }
-    addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr)
-}
-
 fn build_ai_upstream(
     u: &velda_sync::domain::ai::LlmUpstreamSyncConfig,
     keyring: &velda_seal::SealKeyring,
@@ -189,71 +180,57 @@ fn build_ai_upstream(
         });
     }
 
-    let provider_api_key = match u.provider_api_key_sealed.as_deref() {
-        Some(v) if !v.trim().is_empty() => {
-            let mut plain = if velda_seal::is_sealed(v) {
-                let aad = velda_seal::aad_llm_upstream(&u.id);
-                keyring
-                    .unseal_string(v, aad.as_bytes())
-                    .map_err(|e| EdgeError::InvalidConfig {
-                        detail: format!(
-                            "Failed to unseal llm_upstream '{}' provider_api_key: {e}",
-                            u.id
-                        ),
-                    })?
-            } else {
-                v.to_string()
-            };
-            let bytes = plain.as_bytes().to_vec().into_boxed_slice();
-            // SAFETY: zeroize temporary unsealed String before drop.
-            unsafe { velda_seal::wipe_bytes(plain.as_bytes_mut()) };
-            Some(bytes)
-        }
-        _ => None,
-    };
+    let aad = velda_seal::aad_llm_upstream(&u.id);
+    let mut h1_headers = Vec::new();
+    let mut h2_headers = Vec::with_capacity(u.headers.len());
+    for h in &u.headers {
+        let mut plain = if velda_seal::is_sealed(&h.value) {
+            keyring
+                .unseal_string(&h.value, aad.as_bytes())
+                .map_err(|e| EdgeError::InvalidConfig {
+                    detail: format!(
+                        "Failed to unseal llm_upstream '{}' header '{}': {e}",
+                        u.id, h.name
+                    ),
+                })?
+        } else {
+            h.value.clone()
+        };
+        let hdr_name =
+            HeaderName::from_bytes(h.name.as_bytes()).map_err(|_| EdgeError::InvalidConfig {
+                detail: format!(
+                    "Invalid header name '{}' on llm_upstream '{}'",
+                    h.name, u.id
+                ),
+            })?;
+        let hdr_val =
+            HeaderValue::from_bytes(plain.as_bytes()).map_err(|_| EdgeError::InvalidConfig {
+                detail: format!(
+                    "Invalid header value for '{}' on llm_upstream '{}'",
+                    h.name, u.id
+                ),
+            })?;
+        h1_headers.extend_from_slice(b"\r\n");
+        h1_headers.extend_from_slice(h.name.as_bytes());
+        h1_headers.extend_from_slice(b": ");
+        h1_headers.extend_from_slice(plain.as_bytes());
+        h2_headers.push((hdr_name, hdr_val));
+        // SAFETY: zeroize temporary unsealed String before drop.
+        unsafe { velda_seal::wipe_bytes(plain.as_bytes_mut()) };
+    }
 
-    let first_addr = u
+    let host_header = u
         .endpoints
         .first()
         .map(|e| e.address.as_str())
-        .unwrap_or("");
-    let sni = u
-        .tls_sni
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| host_part(first_addr))
+        .unwrap_or("")
         .to_string();
-    let host_header = if !sni.is_empty() && u.tls_enabled {
-        sni.clone()
-    } else {
-        first_addr.to_string()
-    };
     let transport = if u.transport.eq_ignore_ascii_case("http2") {
         AiTransportKind::Http2
     } else if u.transport.eq_ignore_ascii_case("rdma") {
         AiTransportKind::Rdma
     } else {
         AiTransportKind::Http1
-    };
-    let tls = if u.tls_enabled {
-        let alpn = match transport {
-            AiTransportKind::Http2 => vec!["h2".into()],
-            AiTransportKind::Http1 | AiTransportKind::Rdma => vec!["http/1.1".into()],
-        };
-        let engine = TlsClientEngine::new(&[ClientTlsConfig {
-            sni: vec![sni.clone()],
-            versions: vec!["tls1.3".into(), "tls1.2".into()],
-            alpn,
-            ca_pem: None,
-            client_cert_pem: None,
-            client_key_pem: None,
-            insecure_skip_verify: u.tls_insecure_skip_verify,
-        }])
-        .map_err(EdgeError::Tls)?;
-        Some((Arc::new(engine), Arc::<str>::from(sni)))
-    } else {
-        None
     };
     let rdma = if transport == AiTransportKind::Rdma {
         Some(RdmaConfig::default())
@@ -269,7 +246,6 @@ fn build_ai_upstream(
             max_inflight_per_endpoint: u.max_inflight_per_endpoint,
         },
         transport,
-        tls,
         rdma,
         host_header: host_header.into_boxed_str(),
         base_path: u
@@ -278,7 +254,8 @@ fn build_ai_upstream(
             .to_string()
             .into_boxed_str(),
         ttft_timeout: Duration::from_millis(u.ttft_timeout_ms.max(1_000)),
-        provider_api_key,
+        h1_headers: h1_headers.into_boxed_slice(),
+        h2_headers: h2_headers.into_boxed_slice(),
         shard_count: num_lanes,
     })))
 }

@@ -133,7 +133,7 @@ export const DOMAIN_SCHEMAS: Record<
     { field: 'kv_cache_affinity', type: 'boolean', values: 'true | false', notes: 'Routes requests with matching prompt prefixes via Maglev consistent hashing to maximize GPU KV-cache hits.' },
     { field: 'ttft_timeout_ms', type: 'number', required: true, values: '500 .. 600000', notes: 'Time-to-First-Token timeout guard before aborting stalled inference streams.' },
     { field: 'max_inflight_per_endpoint', type: 'number', values: '0 (unlimited) | > 0', notes: 'Protects GPU batch queues from OOM overload.' },
-    { field: 'provider_api_key', type: 'string (secret)', values: 'Optional Bearer key', notes: 'Write-only DP-sealed (vseal:v1); unsealed strictly in Data Plane RAM and masked in UI/APIs.' },
+    { field: 'headers[]', type: 'Header[]', values: '[{ name, value }] (max 32)', notes: 'Static upstream headers (Authorization, api-key, x-api-key, etc.) automatically sealed at rest, unsealed in Data Plane RAM, and pre-baked onto the hot path.' },
   ],
   aiKeys: [
     { field: 'key_hash (primary key)', type: 'string (SHA-256 hex)', required: true, values: 'Auto-computed from 52-byte vda_<48 hex>', notes: 'Sole primary key across CP DB, snapshot .bin, 64-byte AiKeyEntry cache line, and ETP quota ledger. No user slug, no enable toggle, no rotate.' },

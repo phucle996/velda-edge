@@ -183,18 +183,19 @@ export interface Endpoint {
   weight: number;
 }
 
+export interface LlmHeader {
+  name: string;
+}
+
 export interface LlmUpstream {
   id: string;
   transport: 'http1' | 'http2' | 'rdma';
-  tls_enabled: boolean;
-  tls_sni?: string;
-  tls_insecure_skip_verify?: boolean;
   base_path?: string;
   endpoints: Endpoint[];
+  headers: LlmHeader[];
   kv_cache_affinity: boolean;
   max_inflight_per_endpoint: number;
   ttft_timeout_ms: number;
-  has_provider_api_key: boolean;
   owner_id: string;
   owner_level: number;
   enabled: boolean;

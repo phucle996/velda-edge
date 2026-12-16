@@ -238,14 +238,19 @@ func (r *Repository) prepareDraftVSeal(draft WorkingDraft) (WorkingDraft, error)
 		out.LlmUpstreams = make([]aigw.LlmUpstream, len(draft.LlmUpstreams))
 		copy(out.LlmUpstreams, draft.LlmUpstreams)
 		for i := range out.LlmUpstreams {
-			if strings.TrimSpace(out.LlmUpstreams[i].ProviderAPIKeyEnc) == "" {
+			if len(out.LlmUpstreams[i].SealedHeaders) == 0 {
 				continue
 			}
-			sealed, err := secretbox.MigrateStringToDP(r.dpSealer, r.secrets, out.LlmUpstreams[i].ProviderAPIKeyEnc, secretbox.AADLlmUpstream(out.LlmUpstreams[i].ID))
-			if err != nil {
-				return WorkingDraft{}, errx.Internal("seal llm upstream provider_api_key for sync", err)
+			migrated := make([]aigw.LlmSealedHeader, len(out.LlmUpstreams[i].SealedHeaders))
+			aad := secretbox.AADLlmUpstream(out.LlmUpstreams[i].ID)
+			for j, h := range out.LlmUpstreams[i].SealedHeaders {
+				sealed, err := secretbox.MigrateStringToDP(r.dpSealer, r.secrets, h.ValueEnc, aad)
+				if err != nil {
+					return WorkingDraft{}, errx.Internal("seal llm upstream header for sync", err)
+				}
+				migrated[j] = aigw.LlmSealedHeader{Name: h.Name, ValueEnc: sealed}
 			}
-			out.LlmUpstreams[i].ProviderAPIKeyEnc = sealed
+			out.LlmUpstreams[i].SealedHeaders = migrated
 		}
 	}
 	return out, nil

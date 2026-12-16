@@ -472,8 +472,10 @@ export const LLM_UPSTREAM_EXAMPLE = `{
   "max_inflight_per_endpoint": 64,
   "kv_cache_affinity": true,
   "base_path": "/v1",
-  "tls_enabled": false,
-  "provider_api_key": "vseal:v1:•••••••• (optional write-only DP-sealed Bearer key)",
+  "headers": [
+    { "name": "Authorization", "value": "Bearer sk-..." },
+    { "name": "OpenAI-Organization", "value": "org-..." }
+  ],
   "enabled": true
 }`;
 

@@ -6,10 +6,8 @@ import {
   ArrowLeft,
   Code2,
   Copy,
-  KeyRound,
   Plus,
   Save,
-  ShieldCheck,
   Sliders,
   Trash2,
 } from 'lucide-react';
@@ -30,19 +28,21 @@ import {
 
 type SetupTab = 'form' | 'preview';
 
+interface HeaderRow {
+  name: string;
+  value: string;
+  existing?: boolean;
+}
+
 interface UpstreamForm {
   id: string;
   transport: 'http1' | 'http2' | 'rdma';
-  tls_enabled: boolean;
-  tls_sni: string;
-  tls_insecure_skip_verify: boolean;
   base_path: string;
   endpoints: Endpoint[];
+  headers: HeaderRow[];
   kv_cache_affinity: boolean;
   max_inflight_per_endpoint: number;
   ttft_timeout_ms: number;
-  provider_api_key: string;
-  clear_provider_api_key: boolean;
   enabled: boolean;
 }
 
@@ -50,16 +50,12 @@ function emptyForm(): UpstreamForm {
   return {
     id: '',
     transport: 'http1',
-    tls_enabled: false,
-    tls_sni: '',
-    tls_insecure_skip_verify: false,
     base_path: '',
     endpoints: [{ address: '127.0.0.1:8000', weight: 1 }],
+    headers: [],
     kv_cache_affinity: true,
     max_inflight_per_endpoint: 0,
     ttft_timeout_ms: 30_000,
-    provider_api_key: '',
-    clear_provider_api_key: false,
     enabled: true,
   };
 }
@@ -68,16 +64,12 @@ function fromUpstream(u: LlmUpstream): UpstreamForm {
   return {
     id: u.id,
     transport: u.transport,
-    tls_enabled: u.tls_enabled,
-    tls_sni: u.tls_sni ?? '',
-    tls_insecure_skip_verify: Boolean(u.tls_insecure_skip_verify),
     base_path: u.base_path ?? '',
     endpoints: u.endpoints.length > 0 ? u.endpoints.map((e) => ({ ...e })) : [{ address: '', weight: 1 }],
+    headers: (u.headers ?? []).map((h) => ({ name: h.name, value: '', existing: true })),
     kv_cache_affinity: u.kv_cache_affinity,
     max_inflight_per_endpoint: u.max_inflight_per_endpoint,
     ttft_timeout_ms: u.ttft_timeout_ms || 30_000,
-    provider_api_key: '',
-    clear_provider_api_key: false,
     enabled: u.enabled,
   };
 }
@@ -154,6 +146,14 @@ export function LlmUpstreamSetupPage() {
     [form.endpoints],
   );
 
+  const cleanHeaders = useMemo(
+    () =>
+      form.headers
+        .map((h) => ({ name: h.name.trim(), value: h.value.trim(), existing: h.existing }))
+        .filter((h) => h.name || h.value),
+    [form.headers],
+  );
+
   const warnings = useMemo(() => {
     const w: string[] = [];
     if (!isEdit && !form.id.trim()) {
@@ -165,35 +165,44 @@ export function LlmUpstreamSetupPage() {
     if (form.ttft_timeout_ms < 500 || form.ttft_timeout_ms > 600_000) {
       w.push('TTFT timeout must be between 500 ms and 600,000 ms.');
     }
+    for (const h of cleanHeaders) {
+      if (!h.name) {
+        w.push('Every custom header row must declare a header name.');
+        break;
+      }
+      if (!h.existing && !h.value) {
+        w.push(`Custom header "${h.name}" requires a non-empty value.`);
+        break;
+      }
+    }
     return w;
-  }, [isEdit, form.id, cleanEndpoints.length, form.ttft_timeout_ms]);
+  }, [isEdit, form.id, cleanEndpoints.length, form.ttft_timeout_ms, cleanHeaders]);
 
   const payload = useMemo(() => {
     const id = (editing ? editing.id : form.id).trim();
-    const body: Record<string, unknown> = {
+    return {
       id,
       transport: form.transport,
-      tls_enabled: form.tls_enabled,
-      tls_sni: form.tls_sni.trim(),
-      tls_insecure_skip_verify: form.tls_insecure_skip_verify,
       base_path: form.base_path.trim(),
       endpoints: cleanEndpoints,
+      headers: cleanHeaders.map((h) => ({ name: h.name, value: h.value })),
       kv_cache_affinity: form.kv_cache_affinity,
       max_inflight_per_endpoint: Math.max(0, Number(form.max_inflight_per_endpoint) || 0),
       ttft_timeout_ms: Math.max(500, Number(form.ttft_timeout_ms) || 30_000),
-      clear_provider_api_key: form.clear_provider_api_key,
       enabled: form.enabled,
     };
-    if (!form.clear_provider_api_key && form.provider_api_key.trim()) {
-      body.provider_api_key = form.provider_api_key.trim();
-    }
-    return body;
-  }, [editing, form, cleanEndpoints]);
+  }, [editing, form, cleanEndpoints, cleanHeaders]);
 
-  const previewPayload = useMemo(() => {
-    if (!payload.provider_api_key) return payload;
-    return { ...payload, provider_api_key: '<redacted-write-only>' };
-  }, [payload]);
+  const previewPayload = useMemo(
+    () => ({
+      ...payload,
+      headers: payload.headers.map((h) => ({
+        name: h.name,
+        value: h.value ? '••••••••' : '(unchanged)',
+      })),
+    }),
+    [payload],
+  );
 
   const canSave = canWrite && !saving && Boolean((editing ? editing.id : form.id).trim()) && cleanEndpoints.length > 0;
 
@@ -286,17 +295,12 @@ export function LlmUpstreamSetupPage() {
               <Badge tone="blue" className="mono">
                 {form.transport.toUpperCase()}
               </Badge>
-              {form.tls_enabled && (
-                <Badge tone="green">
-                  <ShieldCheck className="w-3 h-3" /> TLS
-                </Badge>
-              )}
               <Badge tone={form.enabled ? 'green' : 'red'}>
                 {form.enabled ? 'enabled' : 'disabled'}
               </Badge>
             </div>
             <p className="text-xs text-slate-500 dark:text-[#8E95A5] truncate">
-              OpenAI-compatible inference backend pool with KV-cache prefix affinity and write-only DP-sealed provider keys.
+              OpenAI-compatible inference backend pool with KV-cache prefix affinity and custom upstream headers.
             </p>
           </div>
         </div>
@@ -352,7 +356,7 @@ export function LlmUpstreamSetupPage() {
           {tab === 'preview' ? (
             <Panel
               title="LLM Upstream Payload"
-              subtitle="Exact JSON sent to the Control Plane (provider API key is redacted in preview)."
+              subtitle="Exact JSON sent to the Control Plane (custom header values are masked in preview)."
             >
               <pre className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-[#111217] text-[#CCCCDC] p-4 text-[12px] mono overflow-x-auto leading-relaxed">
                 {JSON.stringify(previewPayload, null, 2)}
@@ -552,78 +556,85 @@ export function LlmUpstreamSetupPage() {
               </Panel>
 
               <Panel
-                title="Upstream TLS & Provider Credentials"
-                subtitle="Provider API key is write-only, encrypted at rest, and unsealed strictly in RAM on the Data Plane."
+                title="Custom Headers"
+                subtitle="Inject static HTTP headers on every upstream request (e.g. Authorization, api-key, x-api-key, OpenAI-Organization)."
                 actions={
-                  <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
-                    <Switch
-                      checked={form.tls_enabled}
-                      disabled={!canWrite}
-                      onChange={(tls_enabled) => setForm((f) => ({ ...f, tls_enabled }))}
-                      label="Upstream TLS"
-                    />
-                    <span>Upstream TLS</span>
-                  </label>
+                  canWrite && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setForm((f) => ({
+                          ...f,
+                          headers: [...f.headers, { name: '', value: '' }],
+                        }))
+                      }
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Header
+                    </Button>
+                  )
                 }
               >
-                <div className="space-y-3">
-                  {form.tls_enabled && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-3 border-b border-slate-100 dark:border-[#242830]">
-                      <Field label="TLS SNI" hint="defaults to endpoint host">
+                {form.headers.length === 0 ? (
+                  <div className="text-xs text-slate-500 dark:text-[#8E95A5]">
+                    No custom headers configured. Add headers such as{' '}
+                    <code className="mono">Authorization</code> or{' '}
+                    <code className="mono">api-key</code> if your upstream requires them.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {form.headers.map((h, idx) => (
+                      <div key={idx} className="flex items-center gap-2">
                         <Input
-                          className="mono"
+                          className="mono w-56 shrink-0"
                           disabled={!canWrite}
-                          placeholder="api.openai.com"
-                          value={form.tls_sni}
-                          onChange={(e) => setForm((f) => ({ ...f, tls_sni: e.target.value }))}
+                          placeholder="Authorization"
+                          value={h.name}
+                          onChange={(e) =>
+                            setForm((f) => ({
+                              ...f,
+                              headers: f.headers.map((row, i) =>
+                                i === idx ? { ...row, name: e.target.value, existing: false } : row,
+                              ),
+                            }))
+                          }
                         />
-                      </Field>
-                      <div className="flex items-end pb-1.5">
-                        <label className="inline-flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC] cursor-pointer">
-                          <Switch
-                            checked={form.tls_insecure_skip_verify}
-                            disabled={!canWrite}
-                            onChange={(tls_insecure_skip_verify) =>
-                              setForm((f) => ({ ...f, tls_insecure_skip_verify }))
+                        <Input
+                          type="password"
+                          className="mono flex-1"
+                          disabled={!canWrite}
+                          placeholder={
+                            h.existing ? '•••••••• (leave blank to keep)' : 'Bearer sk-...'
+                          }
+                          value={h.value}
+                          onChange={(e) =>
+                            setForm((f) => ({
+                              ...f,
+                              headers: f.headers.map((row, i) =>
+                                i === idx ? { ...row, value: e.target.value } : row,
+                              ),
+                            }))
+                          }
+                        />
+                        {canWrite && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setForm((f) => ({
+                                ...f,
+                                headers: f.headers.filter((_, i) => i !== idx),
+                              }))
                             }
-                            label="Skip TLS Verify"
-                          />
-                          <span>Insecure skip verify</span>
-                        </label>
+                            aria-label="Remove header"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 text-red-500" />
+                          </Button>
+                        )}
                       </div>
-                    </div>
-                  )}
-
-                  <Field
-                    label="Provider API Key (Write-Only, DP-Sealed)"
-                    hint={
-                      editing?.has_provider_api_key
-                        ? 'Currently set — leave blank to keep existing'
-                        : 'Optional upstream Bearer key'
-                    }
-                  >
-                    <Input
-                      type="password"
-                      className="mono"
-                      disabled={!canWrite || form.clear_provider_api_key}
-                      placeholder={editing?.has_provider_api_key ? '••••••••••••••••' : 'sk-...'}
-                      value={form.provider_api_key}
-                      onChange={(e) => setForm((f) => ({ ...f, provider_api_key: e.target.value }))}
-                    />
-                  </Field>
-                  {editing?.has_provider_api_key && canWrite && (
-                    <label className="inline-flex items-center gap-2 text-xs text-red-600 dark:text-red-400 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={form.clear_provider_api_key}
-                        onChange={(e) =>
-                          setForm((f) => ({ ...f, clear_provider_api_key: e.target.checked }))
-                        }
-                      />
-                      <span>Clear stored provider API key</span>
-                    </label>
-                  )}
-                </div>
+                    ))}
+                  </div>
+                )}
               </Panel>
             </div>
           )}
@@ -669,29 +680,9 @@ export function LlmUpstreamSetupPage() {
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-slate-500 dark:text-[#8E95A5]">Upstream TLS</dt>
-                <dd>
-                  <Badge tone={form.tls_enabled ? 'green' : 'neutral'}>
-                    {form.tls_enabled ? 'TLS' : 'Plaintext'}
-                  </Badge>
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-slate-500 dark:text-[#8E95A5]">Provider Key</dt>
-                <dd className="inline-flex items-center gap-1 text-[#24292E] dark:text-[#F0F2F5]">
-                  {form.clear_provider_api_key ? (
-                    <Badge tone="red">Will clear</Badge>
-                  ) : form.provider_api_key.trim() ? (
-                    <Badge tone="green">
-                      <KeyRound className="w-3 h-3" /> Will seal
-                    </Badge>
-                  ) : editing?.has_provider_api_key ? (
-                    <Badge tone="green">
-                      <KeyRound className="w-3 h-3" /> Sealed
-                    </Badge>
-                  ) : (
-                    <Badge tone="neutral">None</Badge>
-                  )}
+                <dt className="text-slate-500 dark:text-[#8E95A5]">Custom Headers</dt>
+                <dd className="mono text-[#24292E] dark:text-[#F0F2F5]">
+                  {cleanHeaders.length > 0 ? cleanHeaders.length : 'None'}
                 </dd>
               </div>
             </dl>

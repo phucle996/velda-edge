@@ -35,21 +35,24 @@ func TestOwnershipAndCrossDomain(t *testing.T) {
 	devA := user.Actor{ID: "u-deva", RoleLevel: &lvl2}
 	devB := user.Actor{ID: "u-devb", RoleLevel: &lvl2}
 
-	apiKey := "sk-upstream-secret"
+	secretVal := "Bearer sk-upstream-secret"
 	u, err := repo.CreateLlmUpstream(ctx, devA, "vllm-cluster", aigw.LlmUpstreamUpsert{
-		Transport:      "http1",
-		Endpoints:      []aigw.LlmEndpoint{{Address: "10.0.0.10:8000", Weight: 1}},
-		ProviderAPIKey: &apiKey,
+		Transport: "http1",
+		Endpoints: []aigw.LlmEndpoint{{Address: "10.0.0.10:8000", Weight: 1}},
+		Headers: []aigw.LlmHeaderInput{
+			{Name: "Authorization", Value: secretVal},
+			{Name: "X-Org", Value: "org-123"},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create llm upstream: %v", err)
 	}
-	if !u.HasProviderAPIKey {
-		t.Fatalf("expected has_provider_api_key=true")
+	if len(u.Headers) != 2 || u.Headers[0].Name != "Authorization" {
+		t.Fatalf("expected 2 custom header names, got %+v", u.Headers)
 	}
 	rawJSON, _ := json.Marshal(u)
-	if string(rawJSON) == "" || strings.Contains(string(rawJSON), apiKey) {
-		t.Fatalf("provider_api_key leaked in JSON response: %s", rawJSON)
+	if string(rawJSON) == "" || strings.Contains(string(rawJSON), secretVal) || strings.Contains(string(rawJSON), "org-123") {
+		t.Fatalf("custom header value leaked in JSON response: %s", rawJSON)
 	}
 
 	if _, err := repo.GetLlmUpstream(ctx, devB, "vllm-cluster"); err == nil {

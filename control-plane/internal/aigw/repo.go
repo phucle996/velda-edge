@@ -42,10 +42,9 @@ func GenerateAiKeyToken() (plaintext, prefix, hashHex string, err error) {
 
 func (r *Repository) ListAllLlmUpstreamsForSync(ctx context.Context) ([]LlmUpstream, error) {
 	rows, err := r.store.Query(ctx, `
-		SELECT id, transport, tls_enabled, tls_sni, tls_insecure_skip_verify, base_path,
-		       endpoints_json, kv_cache_affinity, max_inflight_per_endpoint,
-		       ttft_timeout_ms, provider_api_key_enc, owner_id, owner_level, enabled, version,
-		       created_at, updated_at
+		SELECT id, transport, base_path, endpoints_json, headers_json,
+		       kv_cache_affinity, max_inflight_per_endpoint, ttft_timeout_ms,
+		       owner_id, owner_level, enabled, version, created_at, updated_at
 		FROM llm_upstreams
 		ORDER BY id ASC
 	`)
@@ -59,10 +58,9 @@ func (r *Repository) ListAllLlmUpstreamsForSync(ctx context.Context) ([]LlmUpstr
 func (r *Repository) ListLlmUpstreams(ctx context.Context, actor user.Actor) ([]LlmUpstream, error) {
 	eff := actor.EffectiveLevel()
 	rows, err := r.store.Query(ctx, `
-		SELECT id, transport, tls_enabled, tls_sni, tls_insecure_skip_verify, base_path,
-		       endpoints_json, kv_cache_affinity, max_inflight_per_endpoint,
-		       ttft_timeout_ms, provider_api_key_enc, owner_id, owner_level, enabled, version,
-		       created_at, updated_at
+		SELECT id, transport, base_path, endpoints_json, headers_json,
+		       kv_cache_affinity, max_inflight_per_endpoint, ttft_timeout_ms,
+		       owner_id, owner_level, enabled, version, created_at, updated_at
 		FROM llm_upstreams
 		WHERE (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
 		ORDER BY id ASC
@@ -77,10 +75,9 @@ func (r *Repository) ListLlmUpstreams(ctx context.Context, actor user.Actor) ([]
 func (r *Repository) GetLlmUpstream(ctx context.Context, actor user.Actor, id string) (*LlmUpstream, error) {
 	eff := actor.EffectiveLevel()
 	row := r.store.QueryRow(ctx, `
-		SELECT id, transport, tls_enabled, tls_sni, tls_insecure_skip_verify, base_path,
-		       endpoints_json, kv_cache_affinity, max_inflight_per_endpoint,
-		       ttft_timeout_ms, provider_api_key_enc, owner_id, owner_level, enabled, version,
-		       created_at, updated_at
+		SELECT id, transport, base_path, endpoints_json, headers_json,
+		       kv_cache_affinity, max_inflight_per_endpoint, ttft_timeout_ms,
+		       owner_id, owner_level, enabled, version, created_at, updated_at
 		FROM llm_upstreams
 		WHERE id = ?
 		  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
@@ -95,11 +92,41 @@ func (r *Repository) GetLlmUpstream(ctx context.Context, actor user.Actor, id st
 	return u, nil
 }
 
+func (r *Repository) sealHeaders(id string, inputs []LlmHeaderInput, existing []LlmSealedHeader) ([]LlmSealedHeader, error) {
+	prevByName := make(map[string]string, len(existing))
+	for _, h := range existing {
+		prevByName[strings.ToLower(h.Name)] = h.ValueEnc
+	}
+	aad := secretbox.AADLlmUpstream(id)
+	out := make([]LlmSealedHeader, 0, len(inputs))
+	for _, h := range inputs {
+		prevEnc := prevByName[strings.ToLower(h.Name)]
+		if h.Value == "" {
+			if prevEnc == "" {
+				return nil, errx.Validation("missing_header_value", "header "+h.Name+" requires a non-empty value")
+			}
+			out = append(out, LlmSealedHeader{Name: h.Name, ValueEnc: prevEnc})
+			continue
+		}
+		sealed, err := secretbox.SealDPString(r.dpSealer, r.secrets, h.Value, prevEnc, aad)
+		if err != nil {
+			return nil, errx.Internal("seal llm upstream header", err)
+		}
+		out = append(out, LlmSealedHeader{Name: h.Name, ValueEnc: sealed})
+	}
+	return out, nil
+}
+
 func (r *Repository) CreateLlmUpstream(ctx context.Context, actor user.Actor, id string, req LlmUpstreamUpsert) (*LlmUpstream, error) {
 	if err := ValidateLlmUpstream(id, &req); err != nil {
 		return nil, err
 	}
+	sealedHeaders, err := r.sealHeaders(id, req.Headers, nil)
+	if err != nil {
+		return nil, err
+	}
 	epJSON, _ := json.Marshal(req.Endpoints)
+	hdrJSON, _ := json.Marshal(sealedHeaders)
 	kvAff := true
 	if req.KVCacheAffinity != nil {
 		kvAff = *req.KVCacheAffinity
@@ -108,25 +135,16 @@ func (r *Repository) CreateLlmUpstream(ctx context.Context, actor user.Actor, id
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	encKey := ""
-	if req.ProviderAPIKey != nil && strings.TrimSpace(*req.ProviderAPIKey) != "" {
-		sealed, err := secretbox.SealDPString(r.dpSealer, r.secrets, strings.TrimSpace(*req.ProviderAPIKey), "", secretbox.AADLlmUpstream(id))
-		if err != nil {
-			return nil, errx.Internal("seal llm provider api key", err)
-		}
-		encKey = sealed
-	}
 	now := r.store.NowArg()
-	_, err := r.store.Exec(ctx, `
+	_, err = r.store.Exec(ctx, `
 		INSERT INTO llm_upstreams (
-			id, transport, tls_enabled, tls_sni, tls_insecure_skip_verify, base_path,
-			endpoints_json, kv_cache_affinity, max_inflight_per_endpoint,
-			ttft_timeout_ms, provider_api_key_enc, owner_id, owner_level, enabled, version,
-			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-	`, id, req.Transport, req.TLSEnabled, req.TLSSNI, req.TLSInsecureSkipVerify, req.BasePath,
-		string(epJSON), kvAff, req.MaxInflightPerEndpoint,
-		req.TTFTTimeoutMs, encKey, actor.ID, actor.EffectiveLevel(), enabled, now, now)
+			id, transport, base_path, endpoints_json, headers_json,
+			kv_cache_affinity, max_inflight_per_endpoint, ttft_timeout_ms,
+			owner_id, owner_level, enabled, version, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+	`, id, req.Transport, req.BasePath, string(epJSON), string(hdrJSON),
+		kvAff, req.MaxInflightPerEndpoint, req.TTFTTimeoutMs,
+		actor.ID, actor.EffectiveLevel(), enabled, now, now)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, errx.Conflict("llm_upstream_exists", "llm upstream "+id+" already exists", nil)
@@ -144,7 +162,12 @@ func (r *Repository) UpdateLlmUpstream(ctx context.Context, actor user.Actor, id
 	if err != nil {
 		return nil, err
 	}
+	sealedHeaders, err := r.sealHeaders(id, req.Headers, existing.SealedHeaders)
+	if err != nil {
+		return nil, err
+	}
 	epJSON, _ := json.Marshal(req.Endpoints)
+	hdrJSON, _ := json.Marshal(sealedHeaders)
 	kvAff := existing.KVCacheAffinity
 	if req.KVCacheAffinity != nil {
 		kvAff = *req.KVCacheAffinity
@@ -152,16 +175,6 @@ func (r *Repository) UpdateLlmUpstream(ctx context.Context, actor user.Actor, id
 	enabled := existing.Enabled
 	if req.Enabled != nil {
 		enabled = *req.Enabled
-	}
-	encKey := existing.ProviderAPIKeyEnc
-	if req.ClearProviderAPIKey {
-		encKey = ""
-	} else if req.ProviderAPIKey != nil && strings.TrimSpace(*req.ProviderAPIKey) != "" {
-		sealed, err := secretbox.SealDPString(r.dpSealer, r.secrets, strings.TrimSpace(*req.ProviderAPIKey), existing.ProviderAPIKeyEnc, secretbox.AADLlmUpstream(id))
-		if err != nil {
-			return nil, errx.Internal("seal llm provider api key", err)
-		}
-		encKey = sealed
 	}
 	eff := actor.EffectiveLevel()
 	res, err := r.store.Exec(ctx, `
@@ -171,15 +184,13 @@ func (r *Repository) UpdateLlmUpstream(ctx context.Context, actor user.Actor, id
 			  AND (? = 0 OR ? < owner_level OR (owner_id <> '' AND owner_id = ? AND ? <= owner_level))
 		)
 		UPDATE llm_upstreams
-		SET transport = ?, tls_enabled = ?, tls_sni = ?, tls_insecure_skip_verify = ?,
-		    base_path = ?, endpoints_json = ?, kv_cache_affinity = ?,
-		    max_inflight_per_endpoint = ?, ttft_timeout_ms = ?, provider_api_key_enc = ?,
+		SET transport = ?, base_path = ?, endpoints_json = ?, headers_json = ?,
+		    kv_cache_affinity = ?, max_inflight_per_endpoint = ?, ttft_timeout_ms = ?,
 		    enabled = ?, version = version + 1, updated_at = ?
 		WHERE id IN (SELECT id FROM authorized)
 	`, id, eff, eff, actor.ID, eff,
-		req.Transport, req.TLSEnabled, req.TLSSNI, req.TLSInsecureSkipVerify,
-		req.BasePath, string(epJSON), kvAff,
-		req.MaxInflightPerEndpoint, req.TTFTTimeoutMs, encKey,
+		req.Transport, req.BasePath, string(epJSON), string(hdrJSON),
+		kvAff, req.MaxInflightPerEndpoint, req.TTFTTimeoutMs,
 		enabled, r.store.NowArg())
 	if err != nil {
 		return nil, errx.Internal("update llm upstream", err)
@@ -447,32 +458,6 @@ func (r *Repository) DeleteAiKey(ctx context.Context, actor user.Actor, keyHash 
 	return nil
 }
 
-func (r *Repository) RekeyProviderKeys(ctx context.Context) (int, error) {
-	list, err := r.ListAllLlmUpstreamsForSync(ctx)
-	if err != nil {
-		return 0, err
-	}
-	rekeyed := 0
-	for _, u := range list {
-		if strings.TrimSpace(u.ProviderAPIKeyEnc) == "" {
-			continue
-		}
-		if secretbox.IsVSealed(u.ProviderAPIKeyEnc) {
-			continue
-		}
-		migrated, err := secretbox.MigrateStringToDP(r.dpSealer, r.secrets, u.ProviderAPIKeyEnc, secretbox.AADLlmUpstream(u.ID))
-		if err != nil || migrated == u.ProviderAPIKeyEnc {
-			continue
-		}
-		if _, err := r.store.Exec(ctx, `UPDATE llm_upstreams SET provider_api_key_enc = ?, updated_at = ? WHERE id = ?`,
-			migrated, r.store.NowArg(), u.ID); err != nil {
-			return rekeyed, errx.Internal("rekey llm upstream", err)
-		}
-		rekeyed++
-	}
-	return rekeyed, nil
-}
-
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -480,10 +465,11 @@ type rowScanner interface {
 func scanOneLlmUpstream(row rowScanner) (*LlmUpstream, error) {
 	var u LlmUpstream
 	var epRaw json.RawMessage
+	var hdrRaw json.RawMessage
 	if err := row.Scan(
-		&u.ID, &u.Transport, &u.TLSEnabled, &u.TLSSNI, &u.TLSInsecureSkipVerify, &u.BasePath,
-		db.ScanJSON(&epRaw), &u.KVCacheAffinity, &u.MaxInflightPerEndpoint,
-		&u.TTFTTimeoutMs, &u.ProviderAPIKeyEnc, &u.OwnerID, &u.OwnerLevel, &u.Enabled, &u.Version,
+		&u.ID, &u.Transport, &u.BasePath, db.ScanJSON(&epRaw), db.ScanJSON(&hdrRaw),
+		&u.KVCacheAffinity, &u.MaxInflightPerEndpoint, &u.TTFTTimeoutMs,
+		&u.OwnerID, &u.OwnerLevel, &u.Enabled, &u.Version,
 		db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
 	); err != nil {
 		return nil, err
@@ -492,7 +478,14 @@ func scanOneLlmUpstream(row rowScanner) (*LlmUpstream, error) {
 	if len(epRaw) > 0 {
 		_ = json.Unmarshal(epRaw, &u.Endpoints)
 	}
-	u.HasProviderAPIKey = strings.TrimSpace(u.ProviderAPIKeyEnc) != ""
+	u.SealedHeaders = []LlmSealedHeader{}
+	if len(hdrRaw) > 0 {
+		_ = json.Unmarshal(hdrRaw, &u.SealedHeaders)
+	}
+	u.Headers = make([]LlmHeader, len(u.SealedHeaders))
+	for i, h := range u.SealedHeaders {
+		u.Headers[i] = LlmHeader{Name: h.Name}
+	}
 	return &u, nil
 }
 

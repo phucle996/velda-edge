@@ -1157,10 +1157,7 @@ async fn forward_to_llm_h1<S: AsyncRead + AsyncWrite + Unpin>(
     } else {
         hdr_buf.extend_from_slice(b"application/json");
     }
-    if let Some(key) = upstream.provider_api_key.as_deref() {
-        hdr_buf.extend_from_slice(b"\r\nAuthorization: Bearer ");
-        hdr_buf.extend_from_slice(key);
-    }
+    hdr_buf.extend_from_slice(&upstream.h1_headers);
     let mut ibuf = itoa::Buffer::new();
     hdr_buf.extend_from_slice(b"\r\nContent-Length: ");
     hdr_buf.extend_from_slice(ibuf.format(body.len()).as_bytes());

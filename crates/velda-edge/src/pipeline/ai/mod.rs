@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderName};
+use http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, HeaderName};
 use http::{HeaderValue, Uri};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use velda_ai::cache::{
@@ -174,7 +174,6 @@ pub(super) fn build_h2_upstream_request(
     req_path: &[u8],
     endpoint_kind: AiEndpointKind,
 ) -> Result<(Uri, HeaderWorkspace), OpenAiErrorKind> {
-    let scheme = if upstream.is_tls { "https" } else { "http" };
     let path_str = std::str::from_utf8(req_path).map_err(|_| OpenAiErrorKind::InvalidJson)?;
     let full_path = if upstream.base_path.is_empty() {
         path_str.to_string()
@@ -185,13 +184,13 @@ pub(super) fn build_h2_upstream_request(
         s
     };
     let uri = Uri::builder()
-        .scheme(scheme)
+        .scheme("http")
         .authority(upstream.host_header.as_ref())
         .path_and_query(full_path.as_str())
         .build()
         .map_err(|_| OpenAiErrorKind::UpstreamBadGateway)?;
 
-    let mut headers = HeaderWorkspace::empty(8);
+    let mut headers = HeaderWorkspace::empty(8 + upstream.h2_headers.len());
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     headers.insert(
         ACCEPT,
@@ -201,13 +200,8 @@ pub(super) fn build_h2_upstream_request(
             HeaderValue::from_static("application/json")
         },
     );
-    if let Some(key) = upstream.provider_api_key.as_deref() {
-        let mut bearer = Vec::with_capacity(7 + key.len());
-        bearer.extend_from_slice(b"Bearer ");
-        bearer.extend_from_slice(key);
-        if let Ok(val) = HeaderValue::from_bytes(&bearer) {
-            headers.insert(AUTHORIZATION, val);
-        }
+    for (name, val) in upstream.h2_headers.iter() {
+        headers.insert(name.clone(), val.clone());
     }
     Ok((uri, headers))
 }
@@ -460,10 +454,7 @@ async fn fetch_embedding_vector(
     hdr_buf.extend_from_slice(b"/v1/embeddings HTTP/1.1\r\nHost: ");
     hdr_buf.extend_from_slice(upstream.host_header.as_bytes());
     hdr_buf.extend_from_slice(b"\r\nContent-Type: application/json\r\nAccept: application/json");
-    if let Some(key) = upstream.provider_api_key.as_deref() {
-        hdr_buf.extend_from_slice(b"\r\nAuthorization: Bearer ");
-        hdr_buf.extend_from_slice(key);
-    }
+    hdr_buf.extend_from_slice(&upstream.h1_headers);
     let mut ibuf = itoa::Buffer::new();
     hdr_buf.extend_from_slice(b"\r\nContent-Length: ");
     hdr_buf.extend_from_slice(ibuf.format(req_body.len()).as_bytes());

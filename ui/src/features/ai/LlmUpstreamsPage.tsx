@@ -3,11 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   Cpu,
-  KeyRound,
   Pencil,
   Plus,
   RefreshCw,
-  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
@@ -66,7 +64,7 @@ export function LlmUpstreamsPage() {
     <div className="space-y-5">
       <PageHeader
         title="LLM Upstreams"
-        subtitle="Dedicated OpenAI-compatible inference pools (vLLM, SGLang, TensorRT-LLM, cloud LLM endpoints) with KV-cache prefix affinity and DP-sealed provider keys."
+        subtitle="Dedicated OpenAI-compatible inference pools (vLLM, SGLang, TensorRT-LLM, cloud LLM endpoints) with KV-cache prefix affinity and custom upstream headers."
         actions={
           <div className="flex items-center gap-2">
             <Button size="sm" variant="secondary" onClick={() => void load()} disabled={loading}>
@@ -117,23 +115,16 @@ export function LlmUpstreamsPage() {
                   >
                     <td className="py-2.5 pr-3">
                       <div className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">{u.id}</div>
-                      {u.has_provider_api_key && (
-                        <div className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">
-                          <KeyRound className="w-3 h-3" /> Sealed provider key
+                      {u.headers && u.headers.length > 0 && (
+                        <div className="mono text-[11px] text-slate-500 dark:text-[#8E95A5] mt-0.5">
+                          {u.headers.map((h) => h.name).join(', ')}
                         </div>
                       )}
                     </td>
                     <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-1.5">
-                        <Badge tone="blue" className="mono">
-                          {u.transport.toUpperCase()}
-                        </Badge>
-                        {u.tls_enabled && (
-                          <Badge tone="green">
-                            <ShieldCheck className="w-3 h-3" /> TLS
-                          </Badge>
-                        )}
-                      </div>
+                      <Badge tone="blue" className="mono">
+                        {u.transport.toUpperCase()}
+                      </Badge>
                     </td>
                     <td className="py-2.5 px-3 mono text-[11px] text-slate-600 dark:text-[#CCCCDC]">
                       {u.endpoints.map((e) => e.address).join(', ')}

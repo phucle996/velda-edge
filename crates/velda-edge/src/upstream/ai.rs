@@ -2,13 +2,13 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::Duration;
 
+use http::header::{HeaderName, HeaderValue};
 use velda_ai::error::OpenAiErrorKind;
 use velda_ai::router::{LlmUpstreamPool, LlmUpstreamSpec};
 use velda_connection_pool::{MultiplexedPool, PoolConfig, PoolManager, StreamLease};
 use velda_http2::client::connection::Http2Client;
 use velda_http2::config::Http2Config;
 use velda_rdma::{RdmaConfig, RdmaConnector};
-use velda_tls::TlsClientEngine;
 
 use crate::upstream::http::{Http1ClientResource, Http2ClientResource, UpstreamHttp1Stream};
 
@@ -31,12 +31,12 @@ pub struct AiUpstreamConfig {
     pub id: Box<str>,
     pub pool_spec: LlmUpstreamSpec,
     pub transport: AiTransportKind,
-    pub tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
     pub rdma: Option<RdmaConfig>,
     pub host_header: Box<str>,
     pub base_path: Box<str>,
     pub ttft_timeout: Duration,
-    pub provider_api_key: Option<Box<[u8]>>,
+    pub h1_headers: Box<[u8]>,
+    pub h2_headers: Box<[(HeaderName, HeaderValue)]>,
     pub shard_count: usize,
 }
 
@@ -55,27 +55,24 @@ pub struct AiUpstream {
     pub host_header: Box<str>,
     pub base_path: Box<str>,
     pub transport: AiTransportKind,
-    pub is_tls: bool,
     pub selector: LlmUpstreamPool,
     pool: AiPool,
     pub ttft_timeout: Duration,
-    pub provider_api_key: Option<Box<[u8]>>,
+    pub h1_headers: Box<[u8]>,
+    pub h2_headers: Box<[(HeaderName, HeaderValue)]>,
     pub id: Box<str>,
-    tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
     rdma: Option<RdmaConfig>,
 }
 
 const _: () = {
     assert!(std::mem::align_of::<AiUpstream>() == 64);
-    assert!(std::mem::offset_of!(AiUpstream, is_tls) < 64);
+    assert!(std::mem::offset_of!(AiUpstream, transport) < 64);
     assert!(std::mem::offset_of!(AiUpstream, selector) == 64);
 };
 
 impl Drop for AiUpstream {
     fn drop(&mut self) {
-        if let Some(ref mut key) = self.provider_api_key {
-            velda_seal::wipe_bytes(key);
-        }
+        velda_seal::wipe_bytes(&mut self.h1_headers);
     }
 }
 
@@ -85,9 +82,8 @@ impl std::fmt::Debug for AiUpstream {
             .field("id", &self.id)
             .field("transport", &self.transport)
             .field("endpoints", &self.selector.endpoints.len())
-            .field("tls", &self.tls.is_some())
             .field("rdma", &self.rdma.is_some())
-            .field("has_provider_api_key", &self.provider_api_key.is_some())
+            .field("custom_headers_count", &self.h2_headers.len())
             .finish()
     }
 }
@@ -259,19 +255,17 @@ impl AiUpstream {
                 )))
             }
         };
-        let is_tls = cfg.tls.is_some();
         Self {
             raw_endpoints: raw_endpoints.into_boxed_slice(),
             host_header: cfg.host_header,
             base_path: cfg.base_path,
             transport: cfg.transport,
-            is_tls,
             selector,
             pool,
             ttft_timeout: cfg.ttft_timeout,
-            provider_api_key: cfg.provider_api_key,
+            h1_headers: cfg.h1_headers,
+            h2_headers: cfg.h2_headers,
             id: cfg.id,
-            tls: cfg.tls,
             rdma: cfg.rdma,
         }
     }
@@ -286,14 +280,10 @@ impl AiUpstream {
                 .map_err(|_| OpenAiErrorKind::UpstreamBadGateway)?;
             return Ok(UpstreamHttp1Stream::Rdma(Box::new(stream)));
         }
-        let tls = self
-            .tls
-            .as_ref()
-            .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
         let stream = velda_http1::client::connector::connect(
             endpoint.0,
             endpoint.1,
-            tls,
+            None,
             Some(DEFAULT_AI_CONNECT_TIMEOUT),
         )
         .await
@@ -313,14 +303,10 @@ impl AiUpstream {
         config: &Http2Config,
         driver_runtime: Option<&tokio::runtime::Handle>,
     ) -> Result<Http2Client, OpenAiErrorKind> {
-        let tls = self
-            .tls
-            .as_ref()
-            .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
         velda_http2::client::connector::connect(
             endpoint.0,
             endpoint.1,
-            tls,
+            None,
             config,
             Some(DEFAULT_AI_CONNECT_TIMEOUT),
             driver_runtime,

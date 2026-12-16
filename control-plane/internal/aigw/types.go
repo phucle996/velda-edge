@@ -7,41 +7,48 @@ type LlmEndpoint struct {
 	Weight  uint32 `json:"weight"`
 }
 
+type LlmHeader struct {
+	Name string `json:"name"`
+}
+
+type LlmHeaderInput struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type LlmSealedHeader struct {
+	Name     string `json:"name"`
+	ValueEnc string `json:"value_enc"`
+}
+
 type LlmUpstream struct {
-	ID                     string        `json:"id"`
-	Transport              string        `json:"transport"`
-	TLSEnabled             bool          `json:"tls_enabled"`
-	TLSSNI                 string        `json:"tls_sni,omitempty"`
-	TLSInsecureSkipVerify  bool          `json:"tls_insecure_skip_verify,omitempty"`
-	BasePath               string        `json:"base_path,omitempty"`
-	Endpoints              []LlmEndpoint `json:"endpoints"`
-	KVCacheAffinity        bool          `json:"kv_cache_affinity"`
-	MaxInflightPerEndpoint uint32        `json:"max_inflight_per_endpoint"`
-	TTFTTimeoutMs          uint64        `json:"ttft_timeout_ms"`
-	ProviderAPIKeyEnc      string        `json:"-"`
-	HasProviderAPIKey      bool          `json:"has_provider_api_key"`
-	OwnerID                string        `json:"owner_id"`
-	OwnerLevel             int           `json:"owner_level"`
-	Enabled                bool          `json:"enabled"`
-	Version                int64         `json:"version"`
-	CreatedAt              time.Time     `json:"created_at"`
-	UpdatedAt              time.Time     `json:"updated_at"`
+	ID                     string            `json:"id"`
+	Transport              string            `json:"transport"`
+	BasePath               string            `json:"base_path,omitempty"`
+	Endpoints              []LlmEndpoint     `json:"endpoints"`
+	Headers                []LlmHeader       `json:"headers"`
+	SealedHeaders          []LlmSealedHeader `json:"-"`
+	KVCacheAffinity        bool              `json:"kv_cache_affinity"`
+	MaxInflightPerEndpoint uint32            `json:"max_inflight_per_endpoint"`
+	TTFTTimeoutMs          uint64            `json:"ttft_timeout_ms"`
+	OwnerID                string            `json:"owner_id"`
+	OwnerLevel             int               `json:"owner_level"`
+	Enabled                bool              `json:"enabled"`
+	Version                int64             `json:"version"`
+	CreatedAt              time.Time         `json:"created_at"`
+	UpdatedAt              time.Time         `json:"updated_at"`
 }
 
 type LlmUpstreamUpsert struct {
-	ID                     string        `json:"id,omitempty"`
-	Transport              string        `json:"transport"`
-	TLSEnabled             bool          `json:"tls_enabled"`
-	TLSSNI                 string        `json:"tls_sni,omitempty"`
-	TLSInsecureSkipVerify  bool          `json:"tls_insecure_skip_verify,omitempty"`
-	BasePath               string        `json:"base_path,omitempty"`
-	Endpoints              []LlmEndpoint `json:"endpoints"`
-	KVCacheAffinity        *bool         `json:"kv_cache_affinity,omitempty"`
-	MaxInflightPerEndpoint uint32        `json:"max_inflight_per_endpoint"`
-	TTFTTimeoutMs          uint64        `json:"ttft_timeout_ms"`
-	ProviderAPIKey         *string       `json:"provider_api_key,omitempty"`
-	ClearProviderAPIKey    bool          `json:"clear_provider_api_key,omitempty"`
-	Enabled                *bool         `json:"enabled,omitempty"`
+	ID                     string           `json:"id,omitempty"`
+	Transport              string           `json:"transport"`
+	BasePath               string           `json:"base_path,omitempty"`
+	Endpoints              []LlmEndpoint    `json:"endpoints"`
+	Headers                []LlmHeaderInput `json:"headers,omitempty"`
+	KVCacheAffinity        *bool            `json:"kv_cache_affinity,omitempty"`
+	MaxInflightPerEndpoint uint32           `json:"max_inflight_per_endpoint"`
+	TTFTTimeoutMs          uint64           `json:"ttft_timeout_ms"`
+	Enabled                *bool            `json:"enabled,omitempty"`
 }
 
 type AiGuardrailConfig struct {

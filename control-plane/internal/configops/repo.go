@@ -652,18 +652,22 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		}
 	}
 
+	type llmHeaderEnc struct {
+		Name     string `json:"name"`
+		ValueEnc string `json:"value_enc"`
+	}
 	type llmRekeyRow struct {
-		id  string
-		key sql.NullString
+		id      string
+		headers json.RawMessage
 	}
 	var llmRows []llmRekeyRow
-	rows, err = tx.Query(ctx, `SELECT id, provider_api_key_enc FROM llm_upstreams`)
+	rows, err = tx.Query(ctx, `SELECT id, headers_json FROM llm_upstreams`)
 	if err != nil {
 		return nil, errx.Internal("query rekey llm_upstreams", err)
 	}
 	for rows.Next() {
 		var row llmRekeyRow
-		if err := rows.Scan(&row.id, &row.key); err != nil {
+		if err := rows.Scan(&row.id, db.ScanJSON(&row.headers)); err != nil {
 			_ = rows.Close()
 			return nil, errx.Internal("scan rekey llm_upstreams", err)
 		}
@@ -675,15 +679,30 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 	}
 	_ = rows.Close()
 	for _, row := range llmRows {
-		if strings.TrimSpace(row.key.String) == "" {
+		if len(row.headers) == 0 {
 			continue
 		}
-		kNext, kChanged, err := r.secrets.ReSeal(row.key.String)
-		if err != nil {
-			return nil, errx.Internal("rekey llm_upstream "+row.id, err)
+		var hdrs []llmHeaderEnc
+		if err := json.Unmarshal(row.headers, &hdrs); err != nil || len(hdrs) == 0 {
+			continue
 		}
-		if kChanged {
-			if _, err := tx.Exec(ctx, `UPDATE llm_upstreams SET provider_api_key_enc = ?, updated_at = ? WHERE id = ?`, kNext, now, row.id); err != nil {
+		changed := false
+		for i := range hdrs {
+			if strings.TrimSpace(hdrs[i].ValueEnc) == "" {
+				continue
+			}
+			vNext, vChanged, err := r.secrets.ReSeal(hdrs[i].ValueEnc)
+			if err != nil {
+				return nil, errx.Internal("rekey llm_upstream "+row.id, err)
+			}
+			if vChanged {
+				hdrs[i].ValueEnc = vNext
+				changed = true
+			}
+		}
+		if changed {
+			encJSON, _ := json.Marshal(hdrs)
+			if _, err := tx.Exec(ctx, `UPDATE llm_upstreams SET headers_json = ?, updated_at = ? WHERE id = ?`, string(encJSON), now, row.id); err != nil {
 				return nil, errx.Internal("update rekeyed llm_upstream "+row.id, err)
 			}
 			res.Upstreams++

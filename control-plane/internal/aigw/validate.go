@@ -20,6 +20,31 @@ var AllowedQuotaETPKinds = map[string]bool{
 	"mysql":           true,
 }
 
+var forbiddenUpstreamHeaders = map[string]bool{
+	"host":              true,
+	"content-length":    true,
+	"transfer-encoding": true,
+	"connection":        true,
+	"te":                true,
+	"upgrade":           true,
+	"keep-alive":        true,
+	"proxy-connection":  true,
+}
+
+func isValidHeaderName(name string) bool {
+	if len(name) == 0 || len(name) > 128 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && !strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
 func ValidateLlmUpstream(id string, req *LlmUpstreamUpsert) error {
 	if err := errx.ValidateSlugID(id); err != nil {
 		return err
@@ -33,7 +58,6 @@ func ValidateLlmUpstream(id string, req *LlmUpstreamUpsert) error {
 	default:
 		return errx.Validation("invalid_transport", "transport must be 'http1', 'http2', or 'rdma'")
 	}
-	req.TLSSNI = strings.TrimSpace(req.TLSSNI)
 	req.BasePath = strings.TrimRight(strings.TrimSpace(req.BasePath), "/")
 	if req.BasePath != "" && !strings.HasPrefix(req.BasePath, "/") {
 		return errx.Validation("invalid_base_path", "base_path must start with '/'")
@@ -53,6 +77,38 @@ func ValidateLlmUpstream(id string, req *LlmUpstreamUpsert) error {
 			req.Endpoints[i].Weight = 1
 		}
 	}
+
+	if len(req.Headers) > 32 {
+		return errx.Validation("too_many_headers", "llm_upstream supports at most 32 custom headers")
+	}
+	seenHeaders := make(map[string]bool, len(req.Headers))
+	cleanHeaders := make([]LlmHeaderInput, 0, len(req.Headers))
+	for _, h := range req.Headers {
+		name := strings.TrimSpace(h.Name)
+		val := strings.TrimSpace(h.Value)
+		if name == "" && val == "" {
+			continue
+		}
+		if !isValidHeaderName(name) {
+			return errx.Validation("invalid_header_name", fmt.Sprintf("invalid HTTP header name %q", h.Name))
+		}
+		low := strings.ToLower(name)
+		if forbiddenUpstreamHeaders[low] {
+			return errx.Validation("forbidden_header_name", fmt.Sprintf("header %q is managed by the gateway and cannot be overridden", name))
+		}
+		if seenHeaders[low] {
+			return errx.Validation("duplicate_header_name", fmt.Sprintf("duplicate custom header %q", name))
+		}
+		if strings.ContainsAny(val, "\r\n") {
+			return errx.Validation("invalid_header_value", fmt.Sprintf("header %q value must not contain CR or LF", name))
+		}
+		if len(val) > 8192 {
+			return errx.Validation("invalid_header_value", fmt.Sprintf("header %q value exceeds 8192 bytes", name))
+		}
+		seenHeaders[low] = true
+		cleanHeaders = append(cleanHeaders, LlmHeaderInput{Name: name, Value: val})
+	}
+	req.Headers = cleanHeaders
 
 	if req.TTFTTimeoutMs == 0 {
 		req.TTFTTimeoutMs = 30000

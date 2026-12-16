@@ -1008,22 +1008,22 @@ func buildAIDomain(models []aigw.AiModel, upstreams []aigw.LlmUpstream, keys []a
 		if !u.Enabled {
 			continue
 		}
+		hdrs := make([]map[string]string, 0, len(u.SealedHeaders))
+		for _, h := range u.SealedHeaders {
+			hdrs = append(hdrs, map[string]string{
+				"name":  h.Name,
+				"value": h.ValueEnc,
+			})
+		}
 		entry := map[string]any{
 			"id":                        u.ID,
 			"transport":                 u.Transport,
-			"tls_enabled":               u.TLSEnabled,
-			"tls_insecure_skip_verify":  u.TLSInsecureSkipVerify,
 			"base_path":                 u.BasePath,
 			"endpoints":                 u.Endpoints,
+			"headers":                   hdrs,
 			"kv_cache_affinity":         u.KVCacheAffinity,
 			"max_inflight_per_endpoint": u.MaxInflightPerEndpoint,
 			"ttft_timeout_ms":           u.TTFTTimeoutMs,
-		}
-		if strings.TrimSpace(u.TLSSNI) != "" {
-			entry["tls_sni"] = u.TLSSNI
-		}
-		if strings.TrimSpace(u.ProviderAPIKeyEnc) != "" {
-			entry["provider_api_key_sealed"] = u.ProviderAPIKeyEnc
 		}
 		outUpstreams = append(outUpstreams, entry)
 	}

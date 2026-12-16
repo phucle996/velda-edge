@@ -8,7 +8,7 @@ use crate::SyncError;
 use crate::domain::etp::EtpSyncConfig;
 use crate::domain::listener::{AiGuardrailConfig, ListenerConfig, validate_ai_guardrail};
 
-pub const CURRENT_COMPILER_VERSION: u32 = 4;
+pub const CURRENT_COMPILER_VERSION: u32 = 5;
 const TAG_AI: [u8; 8] = *b"AIGATEWY";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,27 +31,27 @@ fn default_transport() -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LlmHeaderSyncConfig {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmUpstreamSyncConfig {
     pub id: String,
     #[serde(default = "default_transport")]
     pub transport: String,
     #[serde(default)]
-    pub tls_enabled: bool,
-    #[serde(default)]
-    pub tls_sni: Option<String>,
-    #[serde(default)]
-    pub tls_insecure_skip_verify: bool,
-    #[serde(default)]
     pub base_path: String,
     pub endpoints: Vec<LlmEndpointSyncConfig>,
+    #[serde(default)]
+    pub headers: Vec<LlmHeaderSyncConfig>,
     #[serde(default)]
     pub kv_cache_affinity: bool,
     #[serde(default)]
     pub max_inflight_per_endpoint: u32,
     #[serde(default = "default_ttft_timeout_ms")]
     pub ttft_timeout_ms: u64,
-    #[serde(default)]
-    pub provider_api_key_sealed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +167,89 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
                     reason: format!(
                         "LLM upstream '{}' has invalid endpoint address '{}'",
                         u.id, ep.address
+                    ),
+                });
+            }
+        }
+        if u.headers.len() > 32 {
+            return Err(SyncError::Validation {
+                domain: "ai".into(),
+                reason: format!(
+                    "LLM upstream '{}' declares more than 32 custom headers",
+                    u.id
+                ),
+            });
+        }
+        let mut seen_hdrs = HashSet::with_capacity(u.headers.len());
+        for h in &mut u.headers {
+            trim_in_place(&mut h.name);
+            trim_in_place(&mut h.value);
+            if h.name.is_empty()
+                || h.name.len() > 128
+                || !h.name.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(
+                            b,
+                            b'!' | b'#'
+                                | b'$'
+                                | b'%'
+                                | b'&'
+                                | b'\''
+                                | b'*'
+                                | b'+'
+                                | b'-'
+                                | b'.'
+                                | b'^'
+                                | b'_'
+                                | b'`'
+                                | b'|'
+                                | b'~'
+                        )
+                })
+            {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "LLM upstream '{}' has invalid custom header name '{}'",
+                        u.id, h.name
+                    ),
+                });
+            }
+            let low = h.name.to_ascii_lowercase();
+            if matches!(
+                low.as_str(),
+                "host"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "connection"
+                    | "te"
+                    | "upgrade"
+                    | "keep-alive"
+                    | "proxy-connection"
+            ) {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "LLM upstream '{}' cannot override managed header '{}'",
+                        u.id, h.name
+                    ),
+                });
+            }
+            if !seen_hdrs.insert(low) {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "LLM upstream '{}' declares duplicate custom header '{}'",
+                        u.id, h.name
+                    ),
+                });
+            }
+            if h.value.is_empty() || h.value.bytes().any(|b| b == b'\r' || b == b'\n') {
+                return Err(SyncError::Validation {
+                    domain: "ai".into(),
+                    reason: format!(
+                        "LLM upstream '{}' custom header '{}' has empty or invalid value",
+                        u.id, h.name
                     ),
                 });
             }
