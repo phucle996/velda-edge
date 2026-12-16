@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{DomainHeader, compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 use crate::domain::etp::EtpSyncConfig;
-use crate::domain::listener::{AiGuardrailConfig, ListenerConfig};
+use crate::domain::listener::{AiGuardrailConfig, ListenerConfig, validate_ai_guardrail};
 
 pub const CURRENT_COMPILER_VERSION: u32 = 2;
 const TAG_AI: [u8; 8] = *b"AIGATEWY";
@@ -215,51 +215,7 @@ pub fn validate_ai(cfg: &mut AiGatewaySyncConfig) -> Result<(), SyncError> {
             });
         }
         if let Some(ref mut g) = m.guardrail {
-            g.action = g.action.trim().to_ascii_lowercase();
-            if g.action.is_empty() {
-                g.action = "block".into();
-            }
-            if velda_ai::guardrail::GuardrailAction::from_str_opt(&g.action).is_none() {
-                return Err(SyncError::Validation {
-                    domain: "ai".into(),
-                    reason: format!(
-                        "AI model '{}' guardrail.action '{}' must be 'block' or 'redact'",
-                        m.id, g.action
-                    ),
-                });
-            }
-            let mut clean_terms = Vec::with_capacity(g.blocked_terms.len());
-            let mut seen_terms = HashSet::with_capacity(g.blocked_terms.len());
-            for raw in &g.blocked_terms {
-                let t = raw.trim();
-                if t.is_empty() {
-                    continue;
-                }
-                if t.len() > velda_ai::guardrail::GUARDRAIL_MAX_TERM_LEN {
-                    return Err(SyncError::Validation {
-                        domain: "ai".into(),
-                        reason: format!(
-                            "AI model '{}' guardrail blocked term exceeds {} bytes",
-                            m.id,
-                            velda_ai::guardrail::GUARDRAIL_MAX_TERM_LEN
-                        ),
-                    });
-                }
-                if seen_terms.insert(t.to_ascii_lowercase()) {
-                    clean_terms.push(t.to_string());
-                }
-            }
-            if clean_terms.len() > velda_ai::guardrail::GUARDRAIL_MAX_BLOCKED_TERMS {
-                return Err(SyncError::Validation {
-                    domain: "ai".into(),
-                    reason: format!(
-                        "AI model '{}' guardrail exceeds max {} blocked terms",
-                        m.id,
-                        velda_ai::guardrail::GUARDRAIL_MAX_BLOCKED_TERMS
-                    ),
-                });
-            }
-            g.blocked_terms = clean_terms;
+            validate_ai_guardrail("ai", &format!("AI model '{}'", m.id), g)?;
         }
     }
 

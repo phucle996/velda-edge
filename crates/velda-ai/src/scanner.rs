@@ -97,7 +97,7 @@ pub struct ScannedAiRequest<'a> {
 }
 
 #[inline(always)]
-fn skip_ws(b: &[u8], mut i: usize) -> usize {
+pub(crate) fn skip_ws(b: &[u8], mut i: usize) -> usize {
     while i < b.len() {
         match b[i] {
             b' ' | b'\t' | b'\r' | b'\n' => i += 1,
@@ -108,7 +108,7 @@ fn skip_ws(b: &[u8], mut i: usize) -> usize {
 }
 
 #[inline]
-fn scan_json_string(b: &[u8], open_quote: usize) -> Option<(usize, usize)> {
+pub(crate) fn scan_json_string(b: &[u8], open_quote: usize) -> Option<(usize, usize)> {
     debug_assert_eq!(b[open_quote], b'"');
     let mut i = open_quote + 1;
     while i < b.len() {

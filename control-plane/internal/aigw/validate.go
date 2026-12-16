@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
-	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 var AllowedQuotaETPKinds = map[string]bool{
@@ -18,17 +17,6 @@ var AllowedQuotaETPKinds = map[string]bool{
 	"upstash":         true,
 	"postgres":        true,
 	"mysql":           true,
-}
-
-func CanAccess(actor user.Actor, ownerID string, ownerLevel int) bool {
-	eff := actor.EffectiveLevel()
-	if eff == user.RootLevel {
-		return true
-	}
-	if eff < ownerLevel {
-		return true
-	}
-	return ownerID != "" && actor.ID == ownerID && eff <= ownerLevel
 }
 
 func ValidateLlmUpstream(id string, req *LlmUpstreamUpsert) error {

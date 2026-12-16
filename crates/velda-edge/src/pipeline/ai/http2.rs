@@ -37,7 +37,7 @@ use super::{
 use crate::app::gateway::drain::enter_inflight_request;
 use crate::runtime::SharedRuntime;
 use crate::runtime::ai::AiCacheRuntime;
-use crate::upstream::ai::AiUpstream;
+use crate::upstream::ai::{AiTransportKind, AiUpstream};
 
 fn send_h2_openai_error(responder: &mut Http2Responder, err: OpenAiErrorKind) {
     let status = err.status_code();
@@ -83,7 +83,7 @@ pub(super) async fn serve_ai_http2<IO>(
     loop {
         let rt = shared_runtime.load();
         let ai_rt = rt.ai.clone();
-        let Some(listener) = ai_rt.listener(listener_hash).cloned() else {
+        let Some(listener) = ai_rt.listeners.get(&listener_hash).cloned() else {
             return;
         };
         drop(rt);
@@ -367,7 +367,7 @@ async fn handle_ai_h2_stream(
     };
 
     let cache_rt_ref = listener.cache.as_ref();
-    let res = if upstream.is_http2() {
+    let res = if upstream.transport == AiTransportKind::Http2 {
         forward_h2_to_h2(
             &mut responder,
             upstream,
@@ -560,7 +560,7 @@ async fn forward_h2_to_h2(
     let mut capture = (status == 200 && cache_state.is_some()).then(SseCaptureBuf::new);
     let mut guard_scanner = if status == 200 {
         guardrail
-            .filter(|g| g.scans_output())
+            .filter(|g| g.scan_output)
             .map(|_| SseGuardrailScanner::new())
     } else {
         None
@@ -671,7 +671,7 @@ async fn forward_h2_to_h1(
     } else {
         hdr_buf.extend_from_slice(b"application/json");
     }
-    if let Some(key) = upstream.provider_api_key() {
+    if let Some(key) = upstream.provider_api_key.as_deref() {
         hdr_buf.extend_from_slice(b"\r\nAuthorization: Bearer ");
         hdr_buf.extend_from_slice(key);
     }
@@ -858,7 +858,7 @@ async fn forward_h2_to_h1(
     let mut capture = (status == 200 && cache_state.is_some()).then(SseCaptureBuf::new);
     let mut guard_scanner = if status == 200 {
         guardrail
-            .filter(|g| g.scans_output())
+            .filter(|g| g.scan_output)
             .map(|_| SseGuardrailScanner::new())
     } else {
         None

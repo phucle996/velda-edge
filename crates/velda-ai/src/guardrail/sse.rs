@@ -1,6 +1,7 @@
 use memchr::memchr;
 
-use super::{AiGuardrailEngine, GuardrailViolationKind, scan_json_string_bounds, skip_ws};
+use super::{AiGuardrailEngine, GuardrailViolationKind};
+use crate::scanner::{scan_json_string, skip_ws};
 
 pub const GUARDRAIL_SSE_TERMINATE_EVENT: &[u8] = b"data: {\"error\":{\"message\":\"response terminated by AI guardrail policy\",\"type\":\"guardrail_error\",\"code\":\"guardrail_output_blocked\"}}\n\ndata: [DONE]\n\n";
 
@@ -37,7 +38,7 @@ impl SseGuardrailScanner {
         chunk: &[u8],
         engine: &AiGuardrailEngine,
     ) -> Option<GuardrailViolationKind> {
-        if !engine.scans_output() {
+        if !engine.scan_output {
             return None;
         }
         if let Some(v) = self.triggered {
@@ -108,8 +109,6 @@ impl SseGuardrailScanner {
             return None;
         }
 
-        // Extract delta `"content"` / `"text"` / `"delta"` string literals and append into
-        // sliding window so multi-token secrets are concatenated before DFA + PII scan.
         let before_len = self.window.len();
         extract_delta_text_into(s, &mut self.window);
         if self.window.len() == before_len {
@@ -135,7 +134,7 @@ fn extract_delta_text_into(json_line: &[u8], dst: &mut Vec<u8>) {
             break;
         };
         let open_q = i + rel;
-        let Some((k_start, k_end)) = scan_json_string_bounds(json_line, open_q) else {
+        let Some((k_start, k_end)) = scan_json_string(json_line, open_q) else {
             break;
         };
         i = k_end + 1;
@@ -150,7 +149,7 @@ fn extract_delta_text_into(json_line: &[u8], dst: &mut Vec<u8>) {
         let v_pos = skip_ws(json_line, colon + 1);
         if v_pos < json_line.len()
             && json_line[v_pos] == b'"'
-            && let Some((v_start, v_end)) = scan_json_string_bounds(json_line, v_pos)
+            && let Some((v_start, v_end)) = scan_json_string(json_line, v_pos)
         {
             dst.extend_from_slice(&json_line[v_start..v_end]);
             i = v_end + 1;

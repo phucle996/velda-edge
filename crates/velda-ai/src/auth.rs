@@ -2,7 +2,6 @@ use std::num::NonZeroU64;
 
 use sha2::{Digest, Sha256};
 
-use crate::OVERDRAFT_DENOM;
 use crate::error::OpenAiErrorKind;
 
 const EMPTY_SLOT: u32 = u32::MAX;
@@ -19,8 +18,6 @@ pub const MAX_ACL_SETS: usize = 254;
 pub struct TokenLimit(Option<NonZeroU64>);
 
 impl TokenLimit {
-    pub const UNLIMITED: Self = Self(None);
-
     #[inline(always)]
     pub const fn from_raw(limit: u64) -> Self {
         let clamped = if limit > MAX_BOUNDED_LIMIT {
@@ -41,14 +38,6 @@ impl TokenLimit {
         match self.0 {
             Some(n) => Some(n.get() as i64),
             None => None,
-        }
-    }
-
-    #[inline(always)]
-    pub const fn overdraft_cap(self) -> i64 {
-        match self.0 {
-            Some(n) => (n.get() / OVERDRAFT_DENOM) as i64,
-            None => 0,
         }
     }
 }
@@ -79,7 +68,7 @@ pub struct AiKeyEntry {
 #[repr(C, align(64))]
 pub struct AiKeyTable {
     slots: Box<[u32]>,
-    entries: Box<[AiKeyEntry]>,
+    pub entries: Box<[AiKeyEntry]>,
     acl_sets: Box<[[u64; 4]]>,
     mask: usize,
 }
@@ -268,26 +257,6 @@ impl AiKeyTable {
         }
     }
 
-    #[inline(always)]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    #[inline(always)]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    #[inline(always)]
-    pub fn entries(&self) -> &[AiKeyEntry] {
-        &self.entries
-    }
-
-    #[inline(always)]
-    pub fn entry(&self, idx: u32) -> Option<&AiKeyEntry> {
-        self.entries.get(idx as usize)
-    }
-
     pub fn authenticate_hash(
         &self,
         key_hash: &[u8; 32],
@@ -408,7 +377,7 @@ mod tests {
         let idx_a = table.authenticate(raw_a, 1000).unwrap();
         assert!(!table.is_model_id_allowed(idx_a, 0));
         assert!(!table.is_model_id_allowed(idx_a, 1));
-        assert_eq!(table.entry(idx_a).unwrap().tokens_5h_limit, 0);
+        assert_eq!(table.entries[idx_a as usize].tokens_5h_limit, 0);
 
         let idx_b = table.authenticate(raw_b, 1000).unwrap();
         assert!(table.is_model_id_allowed(idx_b, 0));
@@ -423,7 +392,7 @@ mod tests {
         assert!(table.is_model_id_allowed(idx_c, 1));
 
         let mut hex_buf = [0u8; 32];
-        let id = format_key_hash_id(&table.entry(idx_c).unwrap().key_hash, &mut hex_buf);
+        let id = format_key_hash_id(&table.entries[idx_c as usize].key_hash, &mut hex_buf);
         assert_eq!(id.len(), 32);
     }
 }

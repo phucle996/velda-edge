@@ -5,7 +5,6 @@ pub enum OpenAiErrorKind {
     StreamingRequired,
     GuardrailBlocked,
     Unauthorized,
-    KeyDisabled,
     KeyExpired,
     ModelNotAllowed,
     ModelNotFound,
@@ -30,7 +29,7 @@ impl OpenAiErrorKind {
             | Self::MissingModel
             | Self::StreamingRequired
             | Self::GuardrailBlocked => 400,
-            Self::Unauthorized | Self::KeyDisabled | Self::KeyExpired => 401,
+            Self::Unauthorized | Self::KeyExpired => 401,
             Self::ModelNotAllowed => 403,
             Self::ModelNotFound | Self::EndpointNotFound => 404,
             Self::MethodNotAllowed => 405,
@@ -59,9 +58,6 @@ impl OpenAiErrorKind {
             }
             Self::Unauthorized => {
                 br#"{"error":{"message":"invalid or missing AI API key","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"#
-            }
-            Self::KeyDisabled => {
-                br#"{"error":{"message":"AI API key is disabled","type":"invalid_request_error","param":null,"code":"api_key_disabled"}}"#
             }
             Self::KeyExpired => {
                 br#"{"error":{"message":"AI API key has expired","type":"invalid_request_error","param":null,"code":"api_key_expired"}}"#

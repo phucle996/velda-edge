@@ -107,30 +107,6 @@ impl CoreKeySlot {
     }
 
     #[inline(always)]
-    pub fn micro_remaining(&self, kind: WindowKind) -> i64 {
-        match kind {
-            WindowKind::FiveHour => self.rem_5h.load(Ordering::Acquire),
-            WindowKind::SevenDay => self.rem_7d.load(Ordering::Acquire),
-        }
-    }
-
-    #[inline(always)]
-    pub fn local_spent(&self, kind: WindowKind) -> u32 {
-        match kind {
-            WindowKind::FiveHour => self.spent_5h.load(Ordering::Acquire),
-            WindowKind::SevenDay => self.spent_7d.load(Ordering::Acquire),
-        }
-    }
-
-    #[inline(always)]
-    pub fn bucket(&self, kind: WindowKind) -> u32 {
-        match kind {
-            WindowKind::FiveHour => self.bucket_5h.load(Ordering::Acquire),
-            WindowKind::SevenDay => self.bucket_7d.load(Ordering::Acquire),
-        }
-    }
-
-    #[inline(always)]
     fn window_fields(&self, kind: WindowKind) -> (&AtomicI64, &AtomicU32, &AtomicU32) {
         match kind {
             WindowKind::FiveHour => (&self.rem_5h, &self.spent_5h, &self.bucket_5h),
@@ -140,9 +116,7 @@ impl CoreKeySlot {
 }
 
 #[repr(C, align(64))]
-pub struct CoreQuotaLane {
-    slots: Box<[CoreKeySlot]>,
-}
+struct SlotPair([CoreKeySlot; 2]);
 
 #[repr(C)]
 pub struct NodeWindowBatch {
@@ -167,26 +141,6 @@ impl NodeWindowBatch {
             bucket_id: AtomicU32::new(bucket),
             micro_slice: AtomicU32::new(1),
         }
-    }
-
-    #[inline(always)]
-    pub fn limit(&self) -> TokenLimit {
-        self.limit
-    }
-
-    #[inline(always)]
-    pub fn batch_remaining(&self) -> i64 {
-        self.batch_rem.load(Ordering::Acquire)
-    }
-
-    #[inline(always)]
-    pub fn micro_slice(&self) -> u32 {
-        self.micro_slice.load(Ordering::Acquire)
-    }
-
-    #[inline(always)]
-    pub fn bucket(&self) -> u32 {
-        self.bucket_id.load(Ordering::Acquire)
     }
 }
 
@@ -233,13 +187,6 @@ impl KeyQuotaState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
-pub struct ChargeOutcome {
-    pub remaining_5h: i64,
-    pub remaining_7d: i64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
 pub struct SyncBatchItem {
     pub delta: i64,
     pub bucket_id: u64,
@@ -257,8 +204,10 @@ struct SyncTrigger {
 #[repr(C, align(64))]
 pub struct AiQuotaLedger {
     keys: Box<[KeyQuotaState]>,
-    lanes: Box<[CoreQuotaLane]>,
+    slots: Box<[SlotPair]>,
     last_expired: Box<[[AtomicU32; 2]]>,
+    lane_pairs: u32,
+    lane_count: u32,
     etp_healthy: AtomicBool,
     sync: SyncTrigger,
 }
@@ -266,8 +215,8 @@ pub struct AiQuotaLedger {
 const _: () = {
     assert!(std::mem::align_of::<CoreKeySlot>() == 32);
     assert!(std::mem::size_of::<CoreKeySlot>() == 32);
-    assert!(std::mem::align_of::<CoreQuotaLane>() == 64);
-    assert!(std::mem::size_of::<CoreQuotaLane>() == 64);
+    assert!(std::mem::align_of::<SlotPair>() == 64);
+    assert!(std::mem::size_of::<SlotPair>() == 64);
     assert!(std::mem::size_of::<NodeWindowBatch>() == 32);
     assert!(std::mem::align_of::<KeyQuotaState>() == 64);
     assert!(std::mem::size_of::<KeyQuotaState>() == 128);
@@ -275,7 +224,6 @@ const _: () = {
     assert!(std::mem::align_of::<AiQuotaLedger>() == 64);
     assert!(std::mem::offset_of!(AiQuotaLedger, sync) == 64);
     assert!(std::mem::size_of::<SyncBatchItem>() == 24);
-    assert!(std::mem::size_of::<ChargeOutcome>() == 16);
 };
 
 impl AiQuotaLedger {
@@ -289,6 +237,7 @@ impl AiQuotaLedger {
 
     pub fn from_limits(limits: &[(u64, u64, u32)], num_lanes: usize) -> Self {
         let lane_count = num_lanes.max(1);
+        let lane_pairs = limits.len().div_ceil(2);
         let keys: Vec<KeyQuotaState> = limits
             .iter()
             .map(|&(l5, l7, max_in)| {
@@ -299,17 +248,25 @@ impl AiQuotaLedger {
                 )
             })
             .collect();
-        let mut lanes = Vec::with_capacity(lane_count);
+        let mut slots = Vec::with_capacity(lane_count * lane_pairs);
         for _ in 0..lane_count {
-            let slots: Vec<CoreKeySlot> = limits
-                .iter()
-                .map(|&(l5, l7, _)| {
-                    CoreKeySlot::from_limits(TokenLimit::from_raw(l5), TokenLimit::from_raw(l7))
-                })
-                .collect();
-            lanes.push(CoreQuotaLane {
-                slots: slots.into_boxed_slice(),
-            });
+            for pair in 0..lane_pairs {
+                let i0 = pair * 2;
+                let i1 = i0 + 1;
+                let s0 = CoreKeySlot::from_limits(
+                    TokenLimit::from_raw(limits[i0].0),
+                    TokenLimit::from_raw(limits[i0].1),
+                );
+                let s1 = if i1 < limits.len() {
+                    CoreKeySlot::from_limits(
+                        TokenLimit::from_raw(limits[i1].0),
+                        TokenLimit::from_raw(limits[i1].1),
+                    )
+                } else {
+                    CoreKeySlot::from_limits(TokenLimit::from_raw(0), TokenLimit::from_raw(0))
+                };
+                slots.push(SlotPair([s0, s1]));
+            }
         }
         let last_expired: Vec<[AtomicU32; 2]> = (0..limits.len())
             .map(|_| {
@@ -321,8 +278,10 @@ impl AiQuotaLedger {
             .collect();
         Self {
             keys: keys.into_boxed_slice(),
-            lanes: lanes.into_boxed_slice(),
+            slots: slots.into_boxed_slice(),
             last_expired: last_expired.into_boxed_slice(),
+            lane_pairs: lane_pairs as u32,
+            lane_count: lane_count as u32,
             etp_healthy: AtomicBool::new(false),
             sync: SyncTrigger {
                 notified: AtomicBool::new(false),
@@ -332,48 +291,19 @@ impl AiQuotaLedger {
     }
 
     #[inline(always)]
-    pub fn len(&self) -> usize {
-        self.keys.len()
-    }
-
-    #[inline(always)]
-    pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
-    }
-
-    #[inline(always)]
-    pub fn num_lanes(&self) -> usize {
-        self.lanes.len()
-    }
-
-    #[inline(always)]
-    pub fn is_etp_healthy(&self) -> bool {
-        self.etp_healthy.load(Ordering::Acquire)
-    }
-
-    #[inline(always)]
-    pub fn set_etp_healthy(&self, healthy: bool) {
-        self.etp_healthy.store(healthy, Ordering::Release);
-    }
-
-    #[inline(always)]
-    pub fn state(&self, key_idx: u32) -> Option<&KeyQuotaState> {
-        self.keys.get(key_idx as usize)
-    }
-
-    #[inline(always)]
-    pub fn core_slot(&self, core_lane: usize, key_idx: u32) -> Option<&CoreKeySlot> {
-        self.lane_for(core_lane).slots.get(key_idx as usize)
-    }
-
-    #[inline(always)]
-    fn lane_for(&self, core_lane: usize) -> &CoreQuotaLane {
-        let idx = if core_lane < self.lanes.len() {
+    fn lane_idx(&self, core_lane: usize) -> usize {
+        let count = self.lane_count as usize;
+        if core_lane < count {
             core_lane
         } else {
-            core_lane % self.lanes.len()
-        };
-        &self.lanes[idx]
+            core_lane % count
+        }
+    }
+
+    #[inline(always)]
+    fn core_slot_at(&self, lane: usize, idx: usize) -> &CoreKeySlot {
+        let pair_idx = lane * (self.lane_pairs as usize) + (idx >> 1);
+        &self.slots[pair_idx].0[idx & 1]
     }
 
     #[inline(always)]
@@ -434,9 +364,10 @@ impl AiQuotaLedger {
         now_unix: u64,
     ) -> Result<(), OpenAiErrorKind> {
         let idx = key_idx as usize;
-        let Some(core_slot) = self.lane_for(core_lane).slots.get(idx) else {
+        if idx >= self.keys.len() {
             return Err(OpenAiErrorKind::Unauthorized);
-        };
+        }
+        let core_slot = self.core_slot_at(self.lane_idx(core_lane), idx);
         let b5 = bucket_for(now_unix, WindowKind::FiveHour);
         let b7 = bucket_for(now_unix, WindowKind::SevenDay);
 
@@ -528,38 +459,24 @@ impl AiQuotaLedger {
     }
 
     #[inline]
-    pub fn charge_tokens(
-        &self,
-        core_lane: usize,
-        key_idx: u32,
-        total_tokens: u64,
-        now_unix: u64,
-    ) -> ChargeOutcome {
+    pub fn charge_tokens(&self, core_lane: usize, key_idx: u32, total_tokens: u64, now_unix: u64) {
         let idx = key_idx as usize;
-        let Some(core_slot) = self.lane_for(core_lane).slots.get(idx) else {
-            return ChargeOutcome {
-                remaining_5h: 0,
-                remaining_7d: 0,
-            };
-        };
-        if total_tokens == 0 {
-            return ChargeOutcome {
-                remaining_5h: core_slot.rem_5h.load(Ordering::Acquire),
-                remaining_7d: core_slot.rem_7d.load(Ordering::Acquire),
-            };
+        if total_tokens == 0 || idx >= self.keys.len() {
+            return;
         }
+        let core_slot = self.core_slot_at(self.lane_idx(core_lane), idx);
         let delta = total_tokens.min(MAX_DELTA_STEP) as i64;
         let b5 = bucket_for(now_unix, WindowKind::FiveHour);
         let b7 = bucket_for(now_unix, WindowKind::SevenDay);
 
-        let (rem5, wake5) = charge_core_window(
+        let wake5 = charge_core_window(
             &core_slot.rem_5h,
             &core_slot.spent_5h,
             &core_slot.bucket_5h,
             b5,
             delta,
         );
-        let (rem7, wake7) = charge_core_window(
+        let wake7 = charge_core_window(
             &core_slot.rem_7d,
             &core_slot.spent_7d,
             &core_slot.bucket_7d,
@@ -571,10 +488,6 @@ impl AiQuotaLedger {
         }
         if wake7 {
             self.request_batch_refill(&self.keys[idx].flags_7d);
-        }
-        ChargeOutcome {
-            remaining_5h: rem5,
-            remaining_7d: rem7,
         }
     }
 
@@ -598,8 +511,8 @@ impl AiQuotaLedger {
                     continue;
                 }
                 let mut drained: i64 = 0;
-                for lane in self.lanes.iter() {
-                    let (_, spent, _) = lane.slots[idx].window_fields(kind);
+                for lane in 0..(self.lane_count as usize) {
+                    let (_, spent, _) = self.core_slot_at(lane, idx).window_fields(kind);
                     let d = spent.swap(0, Ordering::AcqRel) as i64;
                     drained = drained.saturating_add(d);
                 }
@@ -649,8 +562,8 @@ impl AiQuotaLedger {
         }
 
         let mut inflight_spent: i64 = batch.unflushed_delta.load(Ordering::Acquire).max(0);
-        for lane in self.lanes.iter() {
-            let (_, spent, _) = lane.slots[idx].window_fields(item.kind);
+        for lane in 0..(self.lane_count as usize) {
+            let (_, spent, _) = self.core_slot_at(lane, idx).window_fields(item.kind);
             let s = spent.load(Ordering::Acquire) as i64;
             inflight_spent = inflight_spent.saturating_add(s);
         }
@@ -658,8 +571,8 @@ impl AiQuotaLedger {
         let global_rem = limit_i64.saturating_sub(true_used);
 
         if global_rem <= 0 {
-            for lane in self.lanes.iter() {
-                let (rem, _, b_atom) = lane.slots[idx].window_fields(item.kind);
+            for lane in 0..(self.lane_count as usize) {
+                let (rem, _, b_atom) = self.core_slot_at(lane, idx).window_fields(item.kind);
                 let cur_b = b_atom.load(Ordering::Acquire);
                 if cur_b != bucket_u32 {
                     rem.store(0, Ordering::Release);
@@ -682,7 +595,7 @@ impl AiQuotaLedger {
         }
 
         let (node_batch, exhausted_on_empty) = compute_node_batch(limit_i64, global_rem);
-        let num_lanes = self.lanes.len() as i64;
+        let num_lanes = self.lane_count as i64;
         let preseed_each = if node_batch >= num_lanes.saturating_mul(2) {
             (node_batch / num_lanes.saturating_mul(4)).clamp(1, MAX_MICRO_SLICE)
         } else {
@@ -691,8 +604,8 @@ impl AiQuotaLedger {
         let slice_size = preseed_each.max(1) as u32;
 
         let mut remaining_budget = node_batch;
-        for lane in self.lanes.iter() {
-            let (rem, _, b_atom) = lane.slots[idx].window_fields(item.kind);
+        for lane in 0..(self.lane_count as usize) {
+            let (rem, _, b_atom) = self.core_slot_at(lane, idx).window_fields(item.kind);
             let cur_b = b_atom.load(Ordering::Acquire);
             if cur_b != bucket_u32 {
                 let grant = preseed_each.min(remaining_budget);
@@ -800,22 +713,21 @@ fn charge_core_window(
     bucket: &AtomicU32,
     current_bucket: u32,
     delta: i64,
-) -> (i64, bool) {
+) -> bool {
     let b = bucket.load(Ordering::Relaxed);
     if b == UNLIMITED_BUCKET {
-        return (0, false);
+        return false;
     }
     let add_u32 = delta.clamp(0, u32::MAX as i64) as u32;
     let _ = spent.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |cur| {
         Some(cur.saturating_add(add_u32))
     });
     if b != current_bucket {
-        return (0, true);
+        return true;
     }
     let prev = rem.fetch_sub(delta, Ordering::AcqRel);
     let next = prev.saturating_sub(delta);
-    let wake = next <= (prev >> 2) || next <= 0;
-    (next, wake)
+    next <= (prev >> 2) || next <= 0
 }
 
 #[inline(always)]
@@ -839,7 +751,7 @@ const fn compute_node_batch(limit_i64: i64, global_rem: i64) -> (i64, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{AiKeySpec, AiKeyTable, TokenLimit, sha256_token};
+    use crate::auth::{AiKeySpec, AiKeyTable, sha256_token};
     use crate::error::OpenAiErrorKind;
 
     #[test]
@@ -856,7 +768,7 @@ mod tests {
             }],
             &[],
         );
-        let ledger = AiQuotaLedger::from_entries(table.entries(), 4);
+        let ledger = AiQuotaLedger::from_entries(&table.entries, 4);
         let now = 36_000u64;
         let b5 = bucket_for(now, WindowKind::FiveHour) as u64;
 
@@ -872,21 +784,16 @@ mod tests {
 
         ledger.apply_sync_result(batch[0], 0);
         let sum_cores: i64 = (0..4)
-            .map(|c| {
-                ledger
-                    .core_slot(c, 0)
-                    .unwrap()
-                    .micro_remaining(WindowKind::FiveHour)
-            })
+            .map(|c| ledger.core_slot_at(c, 0).rem_5h.load(Ordering::Acquire))
             .sum();
         assert_eq!(
-            sum_cores + ledger.state(0).unwrap().win_5h.batch_remaining(),
+            sum_cores + ledger.keys[0].win_5h.batch_rem.load(Ordering::Acquire),
             1_000
         );
 
         assert_eq!(ledger.check_quota(0, 0, now), Ok(()));
-        let c = ledger.charge_tokens(0, 0, 990, now);
-        assert!(c.remaining_5h < 0);
+        ledger.charge_tokens(0, 0, 990, now);
+        assert!(ledger.core_slot_at(0, 0).rem_5h.load(Ordering::Acquire) < 0);
 
         ledger.collect_sync_batch(now, false, &mut batch);
         assert_eq!(batch.len(), 1);
@@ -919,6 +826,5 @@ mod tests {
                 set_expire: false,
             }
         );
-        assert_eq!(TokenLimit::from_raw(1_000).overdraft_cap(), 50);
     }
 }

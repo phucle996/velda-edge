@@ -28,6 +28,7 @@ pub enum AiTransportKind {
 }
 
 pub struct AiUpstreamConfig {
+    pub id: Box<str>,
     pub pool_spec: LlmUpstreamSpec,
     pub transport: AiTransportKind,
     pub tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
@@ -35,7 +36,7 @@ pub struct AiUpstreamConfig {
     pub host_header: Box<str>,
     pub base_path: Box<str>,
     pub ttft_timeout: Duration,
-    pub provider_api_key: Option<Vec<u8>>,
+    pub provider_api_key: Option<Box<[u8]>>,
     pub shard_count: usize,
 }
 
@@ -53,16 +54,13 @@ pub struct AiUpstream {
     raw_endpoints: Box<[(u128, u16)]>,
     pub host_header: Box<str>,
     pub base_path: Box<str>,
-    safe_idle_ms: u64,
     pub transport: AiTransportKind,
     pub is_tls: bool,
     pub selector: LlmUpstreamPool,
     pool: AiPool,
     pub ttft_timeout: Duration,
-    provider_api_key: Option<Vec<u8>>,
+    pub provider_api_key: Option<Box<[u8]>>,
     pub id: Box<str>,
-    connect_timeout: Duration,
-    idle_timeout: Duration,
     tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
     rdma: Option<RdmaConfig>,
 }
@@ -228,7 +226,6 @@ impl Drop for AiH2Lease<'_> {
 
 impl AiUpstream {
     pub fn new(cfg: AiUpstreamConfig) -> Self {
-        let id = cfg.pool_spec.id.clone().into_boxed_str();
         let selector = LlmUpstreamPool::build(&cfg.pool_spec);
         let raw_endpoints: Vec<(u128, u16)> = selector
             .endpoints
@@ -267,29 +264,16 @@ impl AiUpstream {
             raw_endpoints: raw_endpoints.into_boxed_slice(),
             host_header: cfg.host_header,
             base_path: cfg.base_path,
-            safe_idle_ms: DEFAULT_AI_SAFE_IDLE_MS,
             transport: cfg.transport,
             is_tls,
             selector,
             pool,
             ttft_timeout: cfg.ttft_timeout,
             provider_api_key: cfg.provider_api_key,
-            id,
-            connect_timeout: DEFAULT_AI_CONNECT_TIMEOUT,
-            idle_timeout: DEFAULT_AI_IDLE_TIMEOUT,
+            id: cfg.id,
             tls: cfg.tls,
             rdma: cfg.rdma,
         }
-    }
-
-    #[inline(always)]
-    pub fn is_http2(&self) -> bool {
-        self.transport == AiTransportKind::Http2
-    }
-
-    #[inline(always)]
-    pub fn provider_api_key(&self) -> Option<&[u8]> {
-        self.provider_api_key.as_deref()
     }
 
     async fn connect_http1_stream(
@@ -310,7 +294,7 @@ impl AiUpstream {
             endpoint.0,
             endpoint.1,
             tls,
-            Some(self.connect_timeout),
+            Some(DEFAULT_AI_CONNECT_TIMEOUT),
         )
         .await
         .map_err(|e| match e {
@@ -338,7 +322,7 @@ impl AiUpstream {
             endpoint.1,
             tls,
             config,
-            Some(self.connect_timeout),
+            Some(DEFAULT_AI_CONNECT_TIMEOUT),
             driver_runtime,
         )
         .await
@@ -359,7 +343,8 @@ impl AiUpstream {
         let ep_idx = self.selector.select_endpoint(prefix_hash)?;
         let endpoint = self.raw_endpoints[ep_idx];
 
-        if let Some(res) = pool.acquire_with_safe_idle_ms(&endpoint, self.safe_idle_ms, None) {
+        if let Some(res) = pool.acquire_with_safe_idle_ms(&endpoint, DEFAULT_AI_SAFE_IDLE_MS, None)
+        {
             return Ok(AiLease {
                 endpoint,
                 stream: Some(res.stream),
@@ -401,7 +386,7 @@ impl AiUpstream {
         let ep_idx = self.selector.select_endpoint(prefix_hash)?;
         let endpoint = self.raw_endpoints[ep_idx];
 
-        if let Some(lease) = pool.acquire_stream_ms(&endpoint, self.safe_idle_ms) {
+        if let Some(lease) = pool.acquire_stream_ms(&endpoint, DEFAULT_AI_SAFE_IDLE_MS) {
             if lease.client.is_healthy() {
                 let client = lease.client.clone();
                 return Ok(AiH2Lease {
@@ -417,7 +402,7 @@ impl AiUpstream {
         }
 
         let _guard = connect_lock.lock().await;
-        if let Some(lease) = pool.acquire_stream_ms(&endpoint, self.safe_idle_ms) {
+        if let Some(lease) = pool.acquire_stream_ms(&endpoint, DEFAULT_AI_SAFE_IDLE_MS) {
             if lease.client.is_healthy() {
                 let client = lease.client.clone();
                 return Ok(AiH2Lease {
@@ -456,11 +441,11 @@ impl AiUpstream {
     pub fn reclaim_lane(&self, lane: usize) {
         match self.pool {
             AiPool::Http1(ref pool) => {
-                let _ = pool.evict_expired_lane(lane, self.idle_timeout);
+                let _ = pool.evict_expired_lane(lane, DEFAULT_AI_IDLE_TIMEOUT);
                 let _ = pool.prune_empty_lane(lane, Duration::from_secs(60));
             }
             AiPool::Http2 { ref pool, .. } => {
-                let _ = pool.evict_idle_lane(lane, self.idle_timeout);
+                let _ = pool.evict_idle_lane(lane, DEFAULT_AI_IDLE_TIMEOUT);
             }
         }
     }

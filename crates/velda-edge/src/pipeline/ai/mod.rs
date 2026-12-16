@@ -24,7 +24,7 @@ use velda_tls::TlsServerEngine;
 
 use crate::runtime::SharedRuntime;
 use crate::runtime::ai::{AiCacheRuntime, AiGatewayRuntime, AiListenerRuntime};
-use crate::upstream::ai::AiUpstream;
+use crate::upstream::ai::{AiTransportKind, AiUpstream};
 
 pub(super) const MAX_HEADER_BYTES: usize = 64 * 1024;
 pub(super) const MAX_EMBEDDING_RESP_BYTES: usize = 16 * 1024 * 1024;
@@ -154,7 +154,7 @@ pub(super) fn build_models_list_json(
     out.clear();
     out.extend_from_slice(b"{\"object\":\"list\",\"data\":[");
     let mut first = true;
-    for (model_bytes, slot) in listener.models.mappings() {
+    for (model_bytes, slot) in listener.models.mappings.iter() {
         if !ai_rt.keys.is_model_id_allowed(key_idx, slot.model_id) {
             continue;
         }
@@ -203,7 +203,7 @@ pub(super) fn build_h2_upstream_request(
             HeaderValue::from_static("application/json")
         },
     );
-    if let Some(key) = upstream.provider_api_key() {
+    if let Some(key) = upstream.provider_api_key.as_deref() {
         let mut bearer = Vec::with_capacity(7 + key.len());
         bearer.extend_from_slice(b"Bearer ");
         bearer.extend_from_slice(key);
@@ -350,7 +350,7 @@ pub(super) async fn lookup_ai_cache(
         && let Ok(records) = store
             .fetch_namespace(
                 query.namespace_hash,
-                cache_rt.cache.max_l2_candidates(),
+                cache_rt.cache.max_l2_candidates,
                 now_sec,
             )
             .await
@@ -425,7 +425,7 @@ async fn fetch_embedding_vector(
     let mut req_body = Vec::new();
     build_embedding_request_json(model, query_text, &mut req_body);
 
-    if upstream.is_http2() {
+    if upstream.transport == AiTransportKind::Http2 {
         let lease = upstream.acquire_http2(0).await.ok()?;
         let (uri, headers) =
             build_h2_upstream_request(upstream, b"/v1/embeddings", AiEndpointKind::Embeddings)
@@ -462,7 +462,7 @@ async fn fetch_embedding_vector(
     hdr_buf.extend_from_slice(b"/v1/embeddings HTTP/1.1\r\nHost: ");
     hdr_buf.extend_from_slice(upstream.host_header.as_bytes());
     hdr_buf.extend_from_slice(b"\r\nContent-Type: application/json\r\nAccept: application/json");
-    if let Some(key) = upstream.provider_api_key() {
+    if let Some(key) = upstream.provider_api_key.as_deref() {
         hdr_buf.extend_from_slice(b"\r\nAuthorization: Bearer ");
         hdr_buf.extend_from_slice(key);
     }

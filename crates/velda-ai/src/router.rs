@@ -15,11 +15,9 @@ pub struct LlmEndpointSpec {
 
 #[derive(Debug, Clone)]
 pub struct LlmUpstreamSpec {
-    pub id: String,
     pub endpoints: Vec<LlmEndpointSpec>,
     pub kv_cache_affinity: bool,
     pub max_inflight_per_endpoint: u32,
-    pub ttft_timeout_ms: u64,
 }
 
 #[repr(C, align(64))]
@@ -40,11 +38,6 @@ impl LlmEndpointSlot {
     #[inline(always)]
     pub fn set_healthy(&self, h: bool) {
         self.healthy.store(h, Ordering::Release);
-    }
-
-    #[inline(always)]
-    pub fn inflight(&self) -> u32 {
-        self.inflight.load(Ordering::Relaxed)
     }
 
     #[inline(always)]
@@ -87,10 +80,8 @@ pub struct LlmUpstreamPool {
     pub endpoints: Box<[LlmEndpointSlot]>,
     ring: Box<[u16]>,
     rr_recip: u64,
-    pub ttft_timeout_ms: u64,
     pub kv_cache_affinity: bool,
     rr_cursor: AlignedU32,
-    pub id: Box<str>,
 }
 
 const _: () = {
@@ -99,8 +90,7 @@ const _: () = {
     assert!(std::mem::align_of::<LlmUpstreamPool>() == 64);
     assert!(std::mem::offset_of!(LlmUpstreamPool, kv_cache_affinity) < 64);
     assert!(std::mem::offset_of!(LlmUpstreamPool, rr_cursor) == 64);
-    assert!(std::mem::offset_of!(LlmUpstreamPool, id) == 128);
-    assert!(std::mem::size_of::<LlmUpstreamPool>() == 192);
+    assert!(std::mem::size_of::<LlmUpstreamPool>() == 128);
 };
 
 impl LlmUpstreamPool {
@@ -120,10 +110,8 @@ impl LlmUpstreamPool {
         let n = slots.len().max(1) as u64;
         let rr_recip = (u64::MAX / n).wrapping_add(1);
         Self {
-            id: spec.id.clone().into_boxed_str(),
             endpoints: slots.into_boxed_slice(),
             kv_cache_affinity: spec.kv_cache_affinity,
-            ttft_timeout_ms: spec.ttft_timeout_ms,
             ring,
             rr_cursor: AlignedU32(AtomicU32::new(0)),
             rr_recip,
@@ -254,7 +242,7 @@ pub struct CompiledModelSlot {
 
 #[repr(C)]
 pub struct AiModelTable {
-    mappings: Box<[(Box<[u8]>, CompiledModelSlot)]>,
+    pub mappings: Box<[(Box<[u8]>, CompiledModelSlot)]>,
 }
 
 impl AiModelTable {
@@ -294,11 +282,6 @@ impl AiModelTable {
             Err(_) => Err(OpenAiErrorKind::ModelNotFound),
         }
     }
-
-    #[inline(always)]
-    pub fn mappings(&self) -> &[(Box<[u8]>, CompiledModelSlot)] {
-        &self.mappings
-    }
 }
 
 #[cfg(test)]
@@ -309,7 +292,6 @@ mod tests {
     #[test]
     fn router_exact_mapping_and_kv_affinity() {
         let pool = LlmUpstreamPool::build(&LlmUpstreamSpec {
-            id: "gpu-a".into(),
             endpoints: vec![
                 LlmEndpointSpec {
                     addr: "10.0.0.1:8000".parse().unwrap(),
@@ -322,7 +304,6 @@ mod tests {
             ],
             kv_cache_affinity: true,
             max_inflight_per_endpoint: 1,
-            ttft_timeout_ms: 5_000,
         });
         let models = AiModelTable::build(
             &[ModelMappingSpec {

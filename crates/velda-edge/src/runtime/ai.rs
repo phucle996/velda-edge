@@ -51,8 +51,8 @@ pub struct AiCacheRuntime {
 }
 
 fn keys_preserve_tenant_indices(prev: &AiKeyTable, next: &AiKeyTable) -> bool {
-    let prev_entries = prev.entries();
-    let next_entries = next.entries();
+    let prev_entries = &prev.entries;
+    let next_entries = &next.entries;
     if next_entries.len() < prev_entries.len() {
         return false;
     }
@@ -60,6 +60,24 @@ fn keys_preserve_tenant_indices(prev: &AiKeyTable, next: &AiKeyTable) -> bool {
         .iter()
         .zip(next_entries.iter())
         .all(|(a, b)| a.key_hash == b.key_hash)
+}
+
+fn build_guardrail_engine(
+    g: &velda_sync::domain::listener::AiGuardrailConfig,
+) -> Option<Arc<AiGuardrailEngine>> {
+    if !g.enabled {
+        return None;
+    }
+    let engine = AiGuardrailEngine::build(&AiGuardrailSpec {
+        enabled: true,
+        action: GuardrailAction::from_str_opt(&g.action).unwrap_or(GuardrailAction::Block),
+        scan_output: g.scan_output,
+        detect_secrets: g.detect_secrets,
+        detect_pii: g.detect_pii,
+        detect_prompt_injection: g.detect_prompt_injection,
+        blocked_terms: g.blocked_terms.clone(),
+    });
+    engine.enabled.then(|| Arc::new(engine))
 }
 
 #[repr(C, align(64))]
@@ -70,8 +88,6 @@ pub struct AiListenerRuntime {
     pub model_ledger: Arc<AiQuotaLedger>,
     pub max_body_bytes: usize,
     pub idle_timeout: Duration,
-    pub listener_id: Box<str>,
-    pub quota_etp_id: Box<str>,
     pub guardrail: Option<Arc<AiGuardrailEngine>>,
     pub model_guardrails: Box<[Arc<AiGuardrailEngine>]>,
     pub cache: Option<Arc<AiCacheRuntime>>,
@@ -91,17 +107,14 @@ impl AiListenerRuntime {
 
 const _: () = {
     assert!(std::mem::align_of::<AiListenerRuntime>() == 64);
-    assert!(std::mem::size_of::<AiListenerRuntime>() <= 192);
+    assert!(std::mem::size_of::<AiListenerRuntime>() == 128);
 };
 
 impl std::fmt::Debug for AiListenerRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AiListenerRuntime")
-            .field("listener_id", &self.listener_id)
-            .field("mappings_count", &self.models.mappings().len())
+            .field("mappings_count", &self.models.mappings.len())
             .field("upstreams_count", &self.upstreams.len())
-            .field("quota_etp_id", &self.quota_etp_id)
-            .field("quota_lanes", &self.ledger.num_lanes())
             .finish()
     }
 }
@@ -133,7 +146,7 @@ impl Drop for AiGatewayRuntime {
 impl std::fmt::Debug for AiGatewayRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AiGatewayRuntime")
-            .field("keys_count", &self.keys.len())
+            .field("keys_count", &self.keys.entries.len())
             .field("listeners_count", &self.listeners.len())
             .field("upstreams_count", &self.all_upstreams.len())
             .finish()
@@ -191,7 +204,7 @@ fn build_ai_upstream(
             } else {
                 v.to_string()
             };
-            let bytes = plain.as_bytes().to_vec();
+            let bytes = plain.as_bytes().to_vec().into_boxed_slice();
             // SAFETY: zeroize temporary unsealed String before drop.
             unsafe { velda_seal::wipe_bytes(plain.as_bytes_mut()) };
             Some(bytes)
@@ -249,12 +262,11 @@ fn build_ai_upstream(
     };
 
     Ok(Arc::new(AiUpstream::new(AiUpstreamConfig {
+        id: u.id.clone().into_boxed_str(),
         pool_spec: LlmUpstreamSpec {
-            id: u.id.clone(),
             endpoints: ep_specs,
             kv_cache_affinity: u.kv_cache_affinity,
             max_inflight_per_endpoint: u.max_inflight_per_endpoint,
-            ttft_timeout_ms: u.ttft_timeout_ms,
         },
         transport,
         tls,
@@ -320,7 +332,7 @@ impl AiGatewayRuntime {
                 model_quota_idx_by_model[idx] = q_idx;
             }
         }
-        let model_quota_keys = Arc::new(model_quota_etp_keys.into_boxed_slice());
+        let model_quota_keys: Arc<[Box<str>]> = Arc::from(model_quota_etp_keys);
 
         let upstream_by_id: HashMap<&str, usize> = ai_cfg
             .llm_upstreams
@@ -366,7 +378,7 @@ impl AiGatewayRuntime {
                     AiQuotaStore::new(etp_inst)
                         .map_err(|detail| EdgeError::InvalidConfig { detail })?,
                 );
-                let ledger = Arc::new(AiQuotaLedger::from_entries(keys.entries(), num_lanes));
+                let ledger = Arc::new(AiQuotaLedger::from_entries(&keys.entries, num_lanes));
                 let m_ledger = Arc::new(AiQuotaLedger::from_limits(&model_quota_limits, num_lanes));
                 etp_groups.insert(
                     etp_id_trimmed.to_string(),
@@ -423,27 +435,11 @@ impl AiGatewayRuntime {
                 let guardrail_idx = model_cfg
                     .guardrail
                     .as_ref()
-                    .and_then(|g| {
-                        if !g.enabled {
-                            return None;
-                        }
-                        let engine = AiGuardrailEngine::build(&AiGuardrailSpec {
-                            enabled: g.enabled,
-                            action: GuardrailAction::from_str_opt(&g.action)
-                                .unwrap_or(GuardrailAction::Block),
-                            scan_output: g.scan_output,
-                            detect_secrets: g.detect_secrets,
-                            detect_pii: g.detect_pii,
-                            detect_prompt_injection: g.detect_prompt_injection,
-                            blocked_terms: g.blocked_terms.clone(),
-                        });
-                        if engine.is_enabled() {
-                            let idx = model_guardrails.len() as u16;
-                            model_guardrails.push(Arc::new(engine));
-                            Some(idx)
-                        } else {
-                            None
-                        }
+                    .and_then(build_guardrail_engine)
+                    .map(|engine| {
+                        let idx = model_guardrails.len() as u16;
+                        model_guardrails.push(engine);
+                        idx
                     })
                     .unwrap_or(NO_MODEL_GUARDRAIL);
 
@@ -464,26 +460,7 @@ impl AiGatewayRuntime {
             let idle_timeout =
                 Duration::from_millis(l_ai.idle_timeout_ms.unwrap_or(60_000).max(1_000));
 
-            let guardrail = l_ai.guardrail.as_ref().and_then(|g| {
-                if !g.enabled {
-                    return None;
-                }
-                let engine = AiGuardrailEngine::build(&AiGuardrailSpec {
-                    enabled: g.enabled,
-                    action: GuardrailAction::from_str_opt(&g.action)
-                        .unwrap_or(GuardrailAction::Block),
-                    scan_output: g.scan_output,
-                    detect_secrets: g.detect_secrets,
-                    detect_pii: g.detect_pii,
-                    detect_prompt_injection: g.detect_prompt_injection,
-                    blocked_terms: g.blocked_terms.clone(),
-                });
-                if engine.is_enabled() {
-                    Some(Arc::new(engine))
-                } else {
-                    None
-                }
-            });
+            let guardrail = l_ai.guardrail.as_ref().and_then(build_guardrail_engine);
 
             let cache = if let Some(ref c) = l_ai.cache
                 && c.enabled
@@ -601,8 +578,6 @@ impl AiGatewayRuntime {
             listeners.insert(
                 l.listener_id(),
                 Arc::new(AiListenerRuntime {
-                    listener_id: l.id.clone().into_boxed_str(),
-                    quota_etp_id: etp_id_trimmed.to_string().into_boxed_str(),
                     models,
                     upstreams: listener_upstreams.into_boxed_slice(),
                     ledger,
@@ -660,11 +635,6 @@ impl AiGatewayRuntime {
         })
     }
 
-    #[inline(always)]
-    pub fn listener(&self, listener_hash: u32) -> Option<&Arc<AiListenerRuntime>> {
-        self.listeners.get(&listener_hash)
-    }
-
     pub async fn prewarm_lane(&self, lane: usize, driver_runtime: Option<&tokio::runtime::Handle>) {
         for up in self.all_upstreams.iter() {
             up.prewarm_lane(lane, driver_runtime).await;
@@ -678,43 +648,59 @@ impl AiGatewayRuntime {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct SyncTargets<'a> {
+    keys: &'a AiKeyTable,
+    model_keys: &'a [Box<str>],
+    store: &'a AiQuotaStore,
+    ledger: &'a AiQuotaLedger,
+    model_ledger: &'a AiQuotaLedger,
+}
+
+struct SyncScratch {
+    batch: Vec<SyncBatchItem>,
+    model_batch: Vec<SyncBatchItem>,
+    hex_ids: Vec<[u8; 32]>,
+    used_out: Vec<i64>,
+}
+
 async fn sync_ledger_once(
-    keys: &AiKeyTable,
-    model_keys: &[Box<str>],
-    store: &AiQuotaStore,
-    ledger: &AiQuotaLedger,
-    model_ledger: &AiQuotaLedger,
+    targets: &SyncTargets<'_>,
     force_all: bool,
     allow_idle_ping: bool,
-    batch: &mut Vec<SyncBatchItem>,
-    model_batch: &mut Vec<SyncBatchItem>,
-    used_out: &mut Vec<i64>,
+    scratch: &mut SyncScratch,
 ) {
     let now_unix = velda_core::clock::coarse_sec();
-    ledger.collect_sync_batch(now_unix, force_all, batch);
-    model_ledger.collect_sync_batch(now_unix, force_all, model_batch);
-    if batch.is_empty() && model_batch.is_empty() {
+    targets
+        .ledger
+        .collect_sync_batch(now_unix, force_all, &mut scratch.batch);
+    targets
+        .model_ledger
+        .collect_sync_batch(now_unix, force_all, &mut scratch.model_batch);
+    if scratch.batch.is_empty() && scratch.model_batch.is_empty() {
         if allow_idle_ping {
-            let ok = store.ping().await.is_ok();
-            ledger.mark_ping_result(ok);
-            model_ledger.mark_ping_result(ok);
+            let ok = targets.store.ping().await.is_ok();
+            targets.ledger.mark_ping_result(ok);
+            targets.model_ledger.mark_ping_result(ok);
         }
         return;
     }
 
-    if !batch.is_empty() {
-        let entries = keys.entries();
-        let mut hex_ids: Vec<[u8; 32]> = vec![[0u8; 32]; batch.len()];
-        for (i, item) in batch.iter().enumerate() {
-            let _ = format_key_hash_id(&entries[item.key_idx as usize].key_hash, &mut hex_ids[i]);
+    if !scratch.batch.is_empty() {
+        let entries = &targets.keys.entries;
+        scratch.hex_ids.resize(scratch.batch.len(), [0u8; 32]);
+        for (i, item) in scratch.batch.iter().enumerate() {
+            let _ = format_key_hash_id(
+                &entries[item.key_idx as usize].key_hash,
+                &mut scratch.hex_ids[i],
+            );
         }
-        let ops: Vec<QuotaSyncOp<'_>> = batch
+        let ops: Vec<QuotaSyncOp<'_>> = scratch
+            .batch
             .iter()
             .enumerate()
             .map(|(i, item)| {
                 // SAFETY: `format_key_hash_id` wrote 32 valid ASCII lowercase hex bytes.
-                let key_id = unsafe { std::str::from_utf8_unchecked(&hex_ids[i]) };
+                let key_id = unsafe { std::str::from_utf8_unchecked(&scratch.hex_ids[i]) };
                 QuotaSyncOp {
                     key_id,
                     window: item.kind,
@@ -725,23 +711,24 @@ async fn sync_ledger_once(
             })
             .collect();
 
-        match store.sync_batch(&ops, used_out).await {
-            Ok(()) if used_out.len() == batch.len() => {
-                for (item, &used) in batch.iter().zip(used_out.iter()) {
-                    ledger.apply_sync_result(*item, used);
+        match targets.store.sync_batch(&ops, &mut scratch.used_out).await {
+            Ok(()) if scratch.used_out.len() == scratch.batch.len() => {
+                for (item, &used) in scratch.batch.iter().zip(scratch.used_out.iter()) {
+                    targets.ledger.apply_sync_result(*item, used);
                 }
             }
             _ => {
-                ledger.mark_sync_failure(batch);
+                targets.ledger.mark_sync_failure(&scratch.batch);
             }
         }
     }
 
-    if !model_batch.is_empty() {
-        let ops: Vec<QuotaSyncOp<'_>> = model_batch
+    if !scratch.model_batch.is_empty() {
+        let ops: Vec<QuotaSyncOp<'_>> = scratch
+            .model_batch
             .iter()
             .map(|item| QuotaSyncOp {
-                key_id: &model_keys[item.key_idx as usize],
+                key_id: &targets.model_keys[item.key_idx as usize],
                 window: item.kind,
                 bucket_id: item.bucket_id,
                 delta: item.delta,
@@ -749,14 +736,14 @@ async fn sync_ledger_once(
             })
             .collect();
 
-        match store.sync_batch(&ops, used_out).await {
-            Ok(()) if used_out.len() == model_batch.len() => {
-                for (item, &used) in model_batch.iter().zip(used_out.iter()) {
-                    model_ledger.apply_sync_result(*item, used);
+        match targets.store.sync_batch(&ops, &mut scratch.used_out).await {
+            Ok(()) if scratch.used_out.len() == scratch.model_batch.len() => {
+                for (item, &used) in scratch.model_batch.iter().zip(scratch.used_out.iter()) {
+                    targets.model_ledger.apply_sync_result(*item, used);
                 }
             }
             _ => {
-                model_ledger.mark_sync_failure(model_batch);
+                targets.model_ledger.mark_sync_failure(&scratch.model_batch);
             }
         }
     }
@@ -765,28 +752,26 @@ async fn sync_ledger_once(
 async fn run_quota_ledger_sync_loop(
     alive: Arc<AtomicBool>,
     keys: Arc<AiKeyTable>,
-    model_keys: Arc<Box<[Box<str>]>>,
+    model_keys: Arc<[Box<str>]>,
     store: Arc<AiQuotaStore>,
     ledger: Arc<AiQuotaLedger>,
     model_ledger: Arc<AiQuotaLedger>,
 ) {
-    let mut batch = Vec::with_capacity(keys.len() * 2);
-    let mut model_batch = Vec::with_capacity(model_keys.len() * 2);
-    let mut used_out = Vec::with_capacity((keys.len() + model_keys.len()) * 2);
+    let targets = SyncTargets {
+        keys: &keys,
+        model_keys: &model_keys,
+        store: &store,
+        ledger: &ledger,
+        model_ledger: &model_ledger,
+    };
+    let mut scratch = SyncScratch {
+        batch: Vec::with_capacity(keys.entries.len() * 2),
+        model_batch: Vec::with_capacity(model_keys.len() * 2),
+        hex_ids: Vec::with_capacity(keys.entries.len() * 2),
+        used_out: Vec::with_capacity((keys.entries.len() + model_keys.len()) * 2),
+    };
 
-    sync_ledger_once(
-        &keys,
-        &model_keys,
-        &store,
-        &ledger,
-        &model_ledger,
-        true,
-        false,
-        &mut batch,
-        &mut model_batch,
-        &mut used_out,
-    )
-    .await;
+    sync_ledger_once(&targets, true, false, &mut scratch).await;
 
     let mut reconcile = tokio::time::interval(Duration::from_millis(QUOTA_RECONCILE_MS));
     reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -812,19 +797,7 @@ async fn run_quota_ledger_sync_loop(
         if !alive.load(Ordering::Acquire) {
             break;
         }
-        sync_ledger_once(
-            &keys,
-            &model_keys,
-            &store,
-            &ledger,
-            &model_ledger,
-            force_all,
-            allow_idle_ping,
-            &mut batch,
-            &mut model_batch,
-            &mut used_out,
-        )
-        .await;
+        sync_ledger_once(&targets, force_all, allow_idle_ping, &mut scratch).await;
     }
 }
 

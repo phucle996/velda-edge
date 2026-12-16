@@ -9,6 +9,7 @@ use super::{compile_vlda_artifact, unpack_vlda_artifact};
 use crate::SyncError;
 
 pub use schema::*;
+pub(crate) use validate::validate_ai_guardrail;
 pub use validate::{validate_listeners, validate_listeners_with_lkg};
 
 pub fn parse_listeners(payload: &[u8]) -> Result<Vec<ListenerConfig>, SyncError> {

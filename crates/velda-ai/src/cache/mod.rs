@@ -447,7 +447,7 @@ pub struct AiPromptCache {
     pub semantic_enabled: bool,
     pub charge_quota_on_hit: bool,
     max_bytes_per_shard: usize,
-    max_l2_candidates: usize,
+    pub max_l2_candidates: usize,
     l1_shards: Box<[L1Shard]>,
     l2_shards: Box<[L2Shard]>,
 }
@@ -516,11 +516,6 @@ impl AiPromptCache {
     #[inline(always)]
     fn shard_idx(hash: u128) -> usize {
         (hash as usize) & (CACHE_NUM_SHARDS - 1)
-    }
-
-    #[inline(always)]
-    pub fn max_l2_candidates(&self) -> usize {
-        self.max_l2_candidates
     }
 
     #[inline]

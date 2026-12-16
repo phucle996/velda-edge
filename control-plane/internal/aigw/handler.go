@@ -14,13 +14,9 @@ import (
 
 type OnChangeHook func(ctx context.Context)
 
-type Handler struct {
+type handler struct {
 	repo     *Repository
 	onChange OnChangeHook
-}
-
-func NewHandler(repo *Repository, onChange OnChangeHook) *Handler {
-	return &Handler{repo: repo, onChange: onChange}
 }
 
 func RegisterRoutes(
@@ -30,36 +26,36 @@ func RegisterRoutes(
 	requireAny func(perms ...string) gin.HandlerFunc,
 	onChange OnChangeHook,
 ) {
-	h := NewHandler(repo, onChange)
+	h := &handler{repo: repo, onChange: onChange}
 	g := v1.Group("/ai", middleware.WithTimeout(15*time.Second), mw.Admin)
 
 	m := g.Group("/models")
-	m.GET("", mw.Perm("upstreams:read"), h.ListModels)
-	m.GET("/:id", mw.Perm("upstreams:read"), h.GetModel)
-	m.POST("", mw.Perm("upstreams:write"), h.CreateModel)
-	m.PUT("/:id", mw.Perm("upstreams:write"), h.UpdateModel)
-	m.DELETE("/:id", mw.Perm("upstreams:write"), h.DeleteModel)
+	m.GET("", mw.Perm("upstreams:read"), h.listModels)
+	m.GET("/:id", mw.Perm("upstreams:read"), h.getModel)
+	m.POST("", mw.Perm("upstreams:write"), h.createModel)
+	m.PUT("/:id", mw.Perm("upstreams:write"), h.updateModel)
+	m.DELETE("/:id", mw.Perm("upstreams:write"), h.deleteModel)
 
 	u := g.Group("/upstreams")
-	u.GET("", mw.Perm("upstreams:read"), h.ListUpstreams)
-	u.GET("/:id", mw.Perm("upstreams:read"), h.GetUpstream)
-	u.POST("", mw.Perm("upstreams:write"), h.CreateUpstream)
-	u.PUT("/:id", mw.Perm("upstreams:write"), h.UpdateUpstream)
-	u.DELETE("/:id", mw.Perm("upstreams:write"), h.DeleteUpstream)
+	u.GET("", mw.Perm("upstreams:read"), h.listUpstreams)
+	u.GET("/:id", mw.Perm("upstreams:read"), h.getUpstream)
+	u.POST("", mw.Perm("upstreams:write"), h.createUpstream)
+	u.PUT("/:id", mw.Perm("upstreams:write"), h.updateUpstream)
+	u.DELETE("/:id", mw.Perm("upstreams:write"), h.deleteUpstream)
 
 	k := g.Group("/keys")
-	k.GET("", requireAny("tokens:create", "tokens:delete"), h.ListKeys)
-	k.POST("", mw.Perm("tokens:create"), h.CreateKey)
-	k.DELETE("/:hash", mw.Perm("tokens:delete"), h.DeleteKey)
+	k.GET("", requireAny("tokens:create", "tokens:delete"), h.listKeys)
+	k.POST("", mw.Perm("tokens:create"), h.createKey)
+	k.DELETE("/:hash", mw.Perm("tokens:delete"), h.deleteKey)
 }
 
-func (h *Handler) notifyChange(ctx context.Context) {
+func (h *handler) notifyChange(ctx context.Context) {
 	if h.onChange != nil {
 		h.onChange(ctx)
 	}
 }
 
-func (h *Handler) ListModels(c *gin.Context) {
+func (h *handler) listModels(c *gin.Context) {
 	items, err := h.repo.ListAiModels(c.Request.Context(), user.ActorFromContext(c))
 	if err != nil {
 		errx.Write(c, err)
@@ -68,7 +64,7 @@ func (h *Handler) ListModels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
 
-func (h *Handler) GetModel(c *gin.Context) {
+func (h *handler) getModel(c *gin.Context) {
 	item, err := h.repo.GetAiModel(c.Request.Context(), user.ActorFromContext(c), c.Param("id"))
 	if err != nil {
 		errx.Write(c, err)
@@ -77,7 +73,7 @@ func (h *Handler) GetModel(c *gin.Context) {
 	c.JSON(http.StatusOK, item)
 }
 
-func (h *Handler) CreateModel(c *gin.Context) {
+func (h *handler) createModel(c *gin.Context) {
 	var req AiModelUpsert
 	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
@@ -93,7 +89,7 @@ func (h *Handler) CreateModel(c *gin.Context) {
 	c.JSON(http.StatusCreated, item)
 }
 
-func (h *Handler) UpdateModel(c *gin.Context) {
+func (h *handler) updateModel(c *gin.Context) {
 	var req AiModelUpsert
 	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
@@ -108,7 +104,7 @@ func (h *Handler) UpdateModel(c *gin.Context) {
 	c.JSON(http.StatusOK, item)
 }
 
-func (h *Handler) DeleteModel(c *gin.Context) {
+func (h *handler) deleteModel(c *gin.Context) {
 	if err := h.repo.DeleteAiModel(c.Request.Context(), user.ActorFromContext(c), c.Param("id")); err != nil {
 		errx.Write(c, err)
 		return
@@ -117,7 +113,7 @@ func (h *Handler) DeleteModel(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-func (h *Handler) ListUpstreams(c *gin.Context) {
+func (h *handler) listUpstreams(c *gin.Context) {
 	items, err := h.repo.ListLlmUpstreams(c.Request.Context(), user.ActorFromContext(c))
 	if err != nil {
 		errx.Write(c, err)
@@ -126,7 +122,7 @@ func (h *Handler) ListUpstreams(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
 
-func (h *Handler) GetUpstream(c *gin.Context) {
+func (h *handler) getUpstream(c *gin.Context) {
 	item, err := h.repo.GetLlmUpstream(c.Request.Context(), user.ActorFromContext(c), c.Param("id"))
 	if err != nil {
 		errx.Write(c, err)
@@ -135,7 +131,7 @@ func (h *Handler) GetUpstream(c *gin.Context) {
 	c.JSON(http.StatusOK, item)
 }
 
-func (h *Handler) CreateUpstream(c *gin.Context) {
+func (h *handler) createUpstream(c *gin.Context) {
 	var req LlmUpstreamUpsert
 	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
@@ -151,7 +147,7 @@ func (h *Handler) CreateUpstream(c *gin.Context) {
 	c.JSON(http.StatusCreated, item)
 }
 
-func (h *Handler) UpdateUpstream(c *gin.Context) {
+func (h *handler) updateUpstream(c *gin.Context) {
 	var req LlmUpstreamUpsert
 	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
@@ -166,7 +162,7 @@ func (h *Handler) UpdateUpstream(c *gin.Context) {
 	c.JSON(http.StatusOK, item)
 }
 
-func (h *Handler) DeleteUpstream(c *gin.Context) {
+func (h *handler) deleteUpstream(c *gin.Context) {
 	if err := h.repo.DeleteLlmUpstream(c.Request.Context(), user.ActorFromContext(c), c.Param("id")); err != nil {
 		errx.Write(c, err)
 		return
@@ -175,7 +171,7 @@ func (h *Handler) DeleteUpstream(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-func (h *Handler) ListKeys(c *gin.Context) {
+func (h *handler) listKeys(c *gin.Context) {
 	items, err := h.repo.ListAiKeys(c.Request.Context(), user.ActorFromContext(c))
 	if err != nil {
 		errx.Write(c, err)
@@ -184,7 +180,7 @@ func (h *Handler) ListKeys(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
 
-func (h *Handler) CreateKey(c *gin.Context) {
+func (h *handler) createKey(c *gin.Context) {
 	var req AiKeyCreate
 	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
@@ -199,7 +195,7 @@ func (h *Handler) CreateKey(c *gin.Context) {
 	c.JSON(http.StatusCreated, resp)
 }
 
-func (h *Handler) DeleteKey(c *gin.Context) {
+func (h *handler) deleteKey(c *gin.Context) {
 	if err := h.repo.DeleteAiKey(c.Request.Context(), user.ActorFromContext(c), c.Param("hash")); err != nil {
 		errx.Write(c, err)
 		return
