@@ -145,7 +145,7 @@ Across **ALL protocol pipelines** (HTTP/1.1, HTTP/2, HTTP/3, gRPC):
 - `velda-upstream`: [Stage 2] Logical backends, endpoint lifecycle, passive health tracking, and eligible candidate management. 100% protocol-blind (zero socket syscalls, zero libc setsockopt, zero wire framing).
 - `velda-lb`: [Stage 3] Pure in-memory load balancing algorithms (RoundRobin, WRR, LeastConn, Maglev, RingHash, P2C, Random, Hash). Zero allocations on hot path.
 - `velda-connection-pool`: [Stage 4] Generic, protocol-agnostic connection reuse, sharded containers, idle eviction, and RAII leases. Zero connection establishment logic.
-- `velda-etp`: External Transport Protocol registry, pooled connectors (`valkey`, `redis`, `postgres`, `mysql`, `upstash`, `kafka`, `s3`, `otlp`, `loki`, FaaS, etc.), and invocations.
+- `velda-etp`: External Third Party registry, pooled connectors (`valkey`, `redis`, `postgres`, `mysql`, `upstash`, `kafka`, `s3`, `otlp`, `loki`, FaaS, etc.), and invocations.
 - `velda-container`: Stateless `.wasm` serverless edge runtime (native x86-64 JIT, MMU guard-page memory defense, per-core Arena, sealed `ctx.env`, explicit ETP allowlist).
 - `velda-ai`: Dedicated OpenAI-compatible AI Gateway engine (zero-DOM scanner, SHA-256 AI keys, per-core micro-sliced token quota + ETP ledger, input/output guardrail, 2-tier L1 + SQ8 AVX2 L2 semantic cache).
 - `velda-observability`: Owns metrics, tracing, and access logging.

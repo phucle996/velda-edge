@@ -20,7 +20,7 @@
 **Velda Edge** is a performance-oriented, self-hostable edge platform built around **four isolated data-plane pillars**:
 
 1. **Traffic**: L4/L7 reverse proxy (`HTTP/1.1`, `HTTP/2`, `HTTP/3 QUIC`, `gRPC`, `Raw TCP/UDP`, `AF_XDP`, `RDMA`), flat cache-resident routing, single-round load balancing, sharded connection pooling, TLS/mTLS, and a 4-phase plugin engine.
-2. **ETP (External Transport Protocol)**: Unified, pooled transport registry for external stores, queues, databases, identity providers, and FaaS targets (`Valkey`/`Redis`, `PostgreSQL`, `MySQL`, `Upstash`, `Kafka`, `S3`, `Loki`, `OTLP`, `Vault`, etc.) with `vseal:v1` RAM-only secret unsealing and hierarchical team RBAC ownership.
+2. **ETP (External Third Party)**: Unified, pooled connector registry for external third-party stores, queues, databases, identity providers, and FaaS targets (`Valkey`/`Redis`, `PostgreSQL`, `MySQL`, `Upstash`, `Kafka`, `S3`, `Loki`, `OTLP`, `Vault`, etc.) with `vseal:v1` RAM-only secret unsealing and hierarchical team RBAC ownership.
 3. **Container**: Stateless `.wasm` serverless edge workers executed via a native x86-64 JIT engine with hardware-guarded MMU memory isolation, per-core Arena page resets, sealed `ctx.env`, explicit ETP allowlists, and fail-closed trap semantics.
 4. **AI Gateway**: Dedicated OpenAI-compatible streaming gateway (`HTTP/1.1`, `HTTP/2`, `HTTP/3`) with SHA-256 AI Keys, per-core micro-sliced 5h/7d token quota backed by an ETP ledger, input/output Guardrail scanning, and a 2-Tier Prompt & SQ8 AVX2 Semantic Cache.
 
@@ -68,7 +68,7 @@ velda-edge/
 │   ├── velda-upstream       # Protocol-blind endpoint lifecycle, health, and circuit breakers
 │   ├── velda-lb             # Load-balancing algorithms (RR, WRR, LeastConn, P2C, Maglev, RingHash, Hash)
 │   ├── velda-connection-pool# Sharded, protocol-agnostic connection pools and RAII leases
-│   ├── velda-etp            # External Transport Protocol registry, pooled connectors, and invocations
+│   ├── velda-etp            # External Third Party registry, pooled connectors, and invocations
 │   ├── velda-container      # Stateless .wasm edge runtime (native x86-64 JIT, MMU sandbox, per-core arena)
 │   ├── velda-ai             # AI Gateway engine (OpenAI scanner, AI keys, micro-quota, guardrail, 2-tier cache)
 │   ├── velda-observability  # Sharded metrics, SPSC access logs, and trace span rings

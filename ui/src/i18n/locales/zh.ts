@@ -147,7 +147,7 @@ const zh = {
     },
     etps: {
       title: 'ETP 传输',
-      subtitle: '编译至数据平面 etp.bin 的外部传输提供程序，用于缓存、可观测性、流与数据库',
+      subtitle: '编译至数据平面 etp.bin 的外部第三方提供程序，用于缓存、可观测性、流与数据库',
     },
     tls: {
       title: 'TLS / mTLS 证书',

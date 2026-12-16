@@ -147,7 +147,7 @@ const en = {
     },
     etps: {
       title: 'ETP Transports',
-      subtitle: 'External Transport Providers compiled into Data Plane etp.bin for caching, observability, streaming, databases, and identity',
+      subtitle: 'External Third-Party Providers compiled into Data Plane etp.bin for caching, observability, streaming, databases, and identity',
     },
     tls: {
       title: 'TLS / mTLS Certificates',

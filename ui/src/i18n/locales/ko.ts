@@ -147,7 +147,7 @@ const ko = {
     },
     etps: {
       title: 'ETP 전송',
-      subtitle: '캐시, 관측성, 스트리밍, DB 및 인증용으로 etp.bin에 컴파일되는 외부 전송 공급자',
+      subtitle: '캐시, 관측성, 스트리밍, DB 및 인증용으로 etp.bin에 컴파일되는 외부 서드파티 공급자',
     },
     tls: {
       title: 'TLS / mTLS 인증서',

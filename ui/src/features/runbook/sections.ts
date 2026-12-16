@@ -275,7 +275,7 @@ export const RUNBOOK_SECTIONS: RunbookSection[] = [
       },
       {
         title: 'Three First-Class Target Types',
-        body: 'Routes cleanly unify edge execution by dispatching to target.type = upstream (backend pool), container (stateless .wasm JIT sandbox), or etp (direct external transport invocation).',
+        body: 'Routes cleanly unify edge execution by dispatching to target.type = upstream (backend pool), container (stateless .wasm JIT sandbox), or etp (direct external third-party invocation).',
       },
       {
         title: 'Per-Route Phased Plugin Chains',

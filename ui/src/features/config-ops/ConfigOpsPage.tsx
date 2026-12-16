@@ -21,7 +21,7 @@ const GATEWAY_SECTIONS: SectionDef[] = [
   { key: 'containers', label: 'containers', desc: 'Serverless .wasm workers & sealed env' },
   { key: 'routes', label: 'routes', desc: 'L7/L4 routing rules & plugin bindings' },
   { key: 'plugins', label: 'plugins', desc: 'Phased & background plugin specs' },
-  { key: 'etp', label: 'etp', desc: 'External transport providers' },
+  { key: 'etp', label: 'etp', desc: 'External third-party providers' },
   { key: 'tls', label: 'tls', desc: 'SNI certificates & ALPN profiles' },
 ];
 

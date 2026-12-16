@@ -133,7 +133,7 @@ Runtime (revision: u64)
 ├── plugins           Arc<PluginTable>: pre-bound route plugin plans & background tasks
 ├── overload          Arc<OverloadTracker>: memory/connection shed state
 ├── memory_arena      Arc<MemoryArena> + io_owner
-├── etp_table         Arc<EtpRegistry>: pooled external transport connectors
+├── etp_table         Arc<EtpRegistry>: pooled external third-party connectors
 ├── etp_router        Arc<EtpRouter>: dedicated ETP listener dispatch
 └── ai                Arc<AiGatewayRuntime>: AI listeners, SHA-256 key tables, quota ledgers, guardrails, 2-tier caches
 ```
@@ -291,7 +291,7 @@ Only transport-level failures (connect timeout, `ECONNREFUSED`) penalize endpoin
 | `velda-upstream` | Logical backends, endpoint lifecycle, health tracking, circuit breakers, upstream catalog (100% protocol-blind). |
 | `velda-lb` | Pure in-memory load-balancing algorithms. |
 | `velda-connection-pool` | Generic sharded connection pools and RAII leases. |
-| `velda-etp` | External Transport Protocol registry, pooled connectors, and invocation helpers. |
+| `velda-etp` | External Third Party registry, pooled connectors, and invocation helpers. |
 | `velda-container` | Stateless `.wasm` serverless runtime (native x86-64 JIT, MMU guard sandbox, per-core arena, ABI). |
 | `velda-ai` | OpenAI-compatible AI Gateway engine (scanner, auth, micro-quota, ETP ledger store, guardrail, 2-tier SQ8 cache). |
 | `velda-observability` | Sharded metrics, SPSC access log rings, and trace span rings. |

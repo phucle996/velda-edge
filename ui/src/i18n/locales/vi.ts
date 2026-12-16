@@ -147,7 +147,7 @@ const vi = {
     },
     etps: {
       title: 'ETP Transports',
-      subtitle: 'Kết nối External Transport Providers biên dịch vào etp.bin cho cache, giám sát, streaming, cơ sở dữ liệu và định danh',
+      subtitle: 'Kết nối External Third-Party Providers biên dịch vào etp.bin cho cache, giám sát, streaming, cơ sở dữ liệu và định danh',
     },
     tls: {
       title: 'Chứng chỉ TLS / mTLS',

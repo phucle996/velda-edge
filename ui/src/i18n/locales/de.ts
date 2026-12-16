@@ -147,7 +147,7 @@ const de = {
     },
     etps: {
       title: 'ETP-Transporte',
-      subtitle: 'Externe Transport-Provider kompiliert in etp.bin für Cache, Observability, Streaming & DB',
+      subtitle: 'Externe Drittanbieter-Provider kompiliert in etp.bin für Cache, Observability, Streaming & DB',
     },
     tls: {
       title: 'TLS / mTLS-Zertifikate',
