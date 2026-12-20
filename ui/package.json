@@ -12,23 +12,23 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "^5.3.0",
-    "@fontsource-variable/jetbrains-mono": "^5.2.0",
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "@types/qrcode": "^1.5.6",
-    "i18next": "^27.2.11",
+    "i18next": "^27.2.13",
     "lucide-react": "^0.511.0",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-i18next": "^18.0.3",
-    "react-router-dom": "^7.6.0",
+    "react-router-dom": "^7.18.8",
     "sonner": "^2.0.5"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",
     "@types/node": "^22.15.0",
-    "@types/react": "^19.1.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.5.0",
     "tailwindcss": "^4.1.0",
