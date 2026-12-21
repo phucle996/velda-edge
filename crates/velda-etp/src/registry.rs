@@ -47,6 +47,7 @@ use crate::upstash::UpstashEtp;
 use crate::valkey::ValkeyEtp;
 use crate::vault::VaultEtp;
 use crate::vercel_functions::VercelFunctionsEtp;
+use crate::zenon::ZenonEtp;
 
 #[derive(Debug, Clone)]
 pub enum EtpBackend {
@@ -77,6 +78,7 @@ pub enum EtpBackend {
     Memcached(Arc<MemcachedEtp>),
     Postgres(Arc<PostgresEtp>),
     MySql(Arc<MysqlEtp>),
+    Zenon(Arc<ZenonEtp>),
     Nats(Arc<NatsEtp>),
     AwsLambda(Arc<AwsLambdaEtp>),
     GcpCloudFunctions(Arc<GcpCloudFunctionsEtp>),
@@ -139,6 +141,7 @@ pub fn build_instance(config: &EtpEntryConfig) -> Result<EtpInstance, EtpError> 
         EtpKind::Memcached => EtpBackend::Memcached(Arc::new(MemcachedEtp::from_entry(config)?)),
         EtpKind::Postgres => EtpBackend::Postgres(Arc::new(PostgresEtp::from_entry(config)?)),
         EtpKind::MySql => EtpBackend::MySql(Arc::new(MysqlEtp::from_entry(config)?)),
+        EtpKind::Zenon => EtpBackend::Zenon(Arc::new(ZenonEtp::from_entry(config)?)),
         EtpKind::Nats => EtpBackend::Nats(Arc::new(NatsEtp::from_entry(config)?)),
         EtpKind::Valkey => EtpBackend::Valkey(Arc::new(ValkeyEtp::from_entry(config)?)),
         EtpKind::Dragonfly => EtpBackend::Dragonfly(Arc::new(DragonflyEtp::from_entry(config)?)),
@@ -233,6 +236,7 @@ pub async fn warm_instance_lane(inst: &EtpInstance, lane: usize) -> Result<(), E
         EtpBackend::Memcached(pool) => pool.warm_lane(lane).await,
         EtpBackend::Postgres(pool) => pool.warm_lane(lane).await,
         EtpBackend::MySql(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Zenon(pool) => pool.warm_lane(lane).await,
         EtpBackend::Nats(pool) => pool.warm_lane(lane).await,
         EtpBackend::Valkey(pool) => pool.warm_lane(lane).await,
         EtpBackend::Dragonfly(pool) => pool.warm_lane(lane).await,
@@ -282,6 +286,7 @@ pub fn reclaim_instance_lane(inst: &EtpInstance, lane: usize) -> usize {
         EtpBackend::Memcached(pool) => pool.reclaim_lane(lane),
         EtpBackend::Postgres(pool) => pool.reclaim_lane(lane),
         EtpBackend::MySql(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Zenon(pool) => pool.reclaim_lane(lane),
         EtpBackend::Nats(pool) => pool.reclaim_lane(lane),
         EtpBackend::Valkey(pool) => pool.reclaim_lane(lane),
         EtpBackend::Dragonfly(pool) => pool.reclaim_lane(lane),

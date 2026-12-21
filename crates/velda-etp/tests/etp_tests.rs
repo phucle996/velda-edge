@@ -97,6 +97,7 @@ fn config_validation_and_fingerprint() {
         EtpKind::Vault,
         EtpKind::Postgres,
         EtpKind::MySql,
+        EtpKind::Zenon,
         EtpKind::Nats,
         EtpKind::Valkey,
         EtpKind::Dragonfly,
@@ -166,6 +167,7 @@ fn config_validation_and_fingerprint() {
         (EtpKind::Statsd, EtpTransportSecurity::Tls),
         (EtpKind::Postgres, EtpTransportSecurity::Tls),
         (EtpKind::MySql, EtpTransportSecurity::Tls),
+        (EtpKind::Zenon, EtpTransportSecurity::StartTls),
         (EtpKind::Nats, EtpTransportSecurity::Tls),
         (EtpKind::Redis, EtpTransportSecurity::StartTls),
     ] {

@@ -51,6 +51,8 @@ pub enum EtpKind {
     Postgres,
     #[serde(rename = "mysql")]
     MySql,
+    #[serde(rename = "zenon")]
+    Zenon,
     #[serde(rename = "nats")]
     Nats,
     #[serde(rename = "valkey")]
@@ -122,6 +124,7 @@ impl EtpKind {
             Self::Memcached => "memcached",
             Self::Postgres => "postgres",
             Self::MySql => "mysql",
+            Self::Zenon => "zenon",
             Self::Nats => "nats",
             Self::Valkey => "valkey",
             Self::Dragonfly => "dragonfly",
@@ -173,6 +176,7 @@ impl EtpKind {
             "memcached" => Some(Self::Memcached),
             "postgres" => Some(Self::Postgres),
             "mysql" => Some(Self::MySql),
+            "zenon" => Some(Self::Zenon),
             "nats" => Some(Self::Nats),
             "valkey" => Some(Self::Valkey),
             "dragonfly" => Some(Self::Dragonfly),
@@ -278,7 +282,7 @@ impl EtpKind {
             Self::Hydra => 4444,
             Self::Authelia => 9091,
             Self::Memcached => 11211,
-            Self::Postgres => 5432,
+            Self::Postgres | Self::Zenon => 5432,
             Self::MySql => 3306,
             Self::Nats => 4222,
         }

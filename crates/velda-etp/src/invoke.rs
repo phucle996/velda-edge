@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use crate::connect::EtpStream;
 use crate::registry::{EtpBackend, EtpInstance};
+use crate::zenon::protocol::{WireValue, wire_value_to_json};
+use crate::zenon::{ZenonExecError, ZenonSession};
 
 const VERB_GET: u16 = 1;
 const VERB_SET: u16 = 2;
@@ -154,6 +156,16 @@ impl EtpInstance {
             EtpBackend::Postgres(p) => match p.acquire().await {
                 Ok(mut lease) => {
                     let (resp, broken) = exec_postgres(&mut lease, req).await;
+                    if broken {
+                        lease.recreate_in_background();
+                    }
+                    resp
+                }
+                Err(e) => EtpInvokeResp::err(INVOKE_STATUS_UNAVAILABLE, e.to_string().into_bytes()),
+            },
+            EtpBackend::Zenon(p) => match p.acquire().await {
+                Ok(mut lease) => {
+                    let (resp, broken) = exec_zenon(&mut lease, req).await;
                     if broken {
                         lease.recreate_in_background();
                     }
@@ -864,6 +876,197 @@ async fn exec_postgres(stream: &mut EtpStream, req: &EtpInvokeReq<'_>) -> (EtpIn
     )
 }
 
+fn is_canonical_i64(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let digits = if bytes[0] == b'-' {
+        if bytes.len() == 1 {
+            return false;
+        }
+        &bytes[1..]
+    } else {
+        bytes
+    };
+    if digits.len() > 1 && digits[0] == b'0' {
+        return false;
+    }
+    digits.iter().all(|b| b.is_ascii_digit())
+}
+
+fn parse_indexed_meta_key(key: &[u8], prefix: u8) -> Option<u32> {
+    if key.len() < 2 || !key[0].eq_ignore_ascii_case(&prefix) {
+        return None;
+    }
+    let rest = &key[1..];
+    if !rest.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    std::str::from_utf8(rest).ok()?.parse::<u32>().ok()
+}
+
+fn parse_zenon_param(raw: &[u8], type_hint: Option<&[u8]>) -> WireValue {
+    if let Some(hint_raw) = type_hint
+        && let Ok(hint) = std::str::from_utf8(hint_raw)
+    {
+        match hint.trim().to_ascii_lowercase().as_str() {
+            "null" => return WireValue::Null,
+            "bool" => {
+                if let Ok(s) = std::str::from_utf8(raw) {
+                    match s.trim().to_ascii_lowercase().as_str() {
+                        "true" | "t" | "1" => return WireValue::Bool(true),
+                        "false" | "f" | "0" => return WireValue::Bool(false),
+                        _ => {}
+                    }
+                }
+            }
+            "i64" | "int" | "int64" | "bigint" => {
+                if let Ok(s) = std::str::from_utf8(raw)
+                    && let Ok(v) = s.trim().parse::<i64>()
+                {
+                    return WireValue::Int64(v);
+                }
+            }
+            "f64" | "float" | "float64" => {
+                if let Ok(s) = std::str::from_utf8(raw)
+                    && let Ok(v) = s.trim().parse::<f64>()
+                {
+                    return WireValue::Float64(v);
+                }
+            }
+            "ts" | "timestamp" => {
+                if let Ok(s) = std::str::from_utf8(raw)
+                    && let Ok(v) = s.trim().parse::<i64>()
+                {
+                    return WireValue::Timestamp(v);
+                }
+            }
+            "bytes" => return WireValue::Bytes(raw.to_vec()),
+            "text" | "str" => {
+                return match std::str::from_utf8(raw) {
+                    Ok(s) => WireValue::Text(s.to_owned()),
+                    Err(_) => WireValue::Bytes(raw.to_vec()),
+                };
+            }
+            _ => {}
+        }
+    }
+
+    match std::str::from_utf8(raw) {
+        Ok(s) => {
+            if is_canonical_i64(s)
+                && let Ok(v) = s.parse::<i64>()
+            {
+                WireValue::Int64(v)
+            } else {
+                WireValue::Text(s.to_owned())
+            }
+        }
+        Err(_) => WireValue::Bytes(raw.to_vec()),
+    }
+}
+
+async fn exec_zenon(session: &mut ZenonSession, req: &EtpInvokeReq<'_>) -> (EtpInvokeResp, bool) {
+    if req.verb != VERB_QUERY && req.verb != VERB_EXEC {
+        return (
+            EtpInvokeResp::err(INVOKE_STATUS_INVALID_REQUEST, b"unsupported zenon verb"),
+            false,
+        );
+    }
+    if req.target.is_empty() || req.target.contains(&0) {
+        return (
+            EtpInvokeResp::err(INVOKE_STATUS_INVALID_REQUEST, b"invalid sql statement"),
+            false,
+        );
+    }
+    let Ok(sql) = std::str::from_utf8(req.target) else {
+        return (
+            EtpInvokeResp::err(INVOKE_STATUS_INVALID_REQUEST, b"sql must be valid utf-8"),
+            false,
+        );
+    };
+
+    let mut raw_params: Vec<(u32, usize, &[u8])> = Vec::new();
+    let mut type_hints: Vec<(u32, &[u8])> = Vec::new();
+    for (pos, &(k, v)) in req.meta.iter().enumerate() {
+        if k.eq_ignore_ascii_case(b"p") {
+            raw_params.push((0, pos, v));
+        } else if let Some(idx) = parse_indexed_meta_key(k, b'p') {
+            raw_params.push((idx, pos, v));
+        } else if let Some(idx) = parse_indexed_meta_key(k, b't') {
+            type_hints.push((idx, v));
+        }
+    }
+    raw_params.sort_unstable_by_key(|&(idx, pos, _)| (idx, pos));
+
+    let outcome = if raw_params.is_empty() {
+        session.query(sql).await
+    } else {
+        let wire_params: Vec<WireValue> = raw_params
+            .iter()
+            .map(|&(idx, _, raw)| {
+                let hint = if idx > 0 {
+                    type_hints
+                        .iter()
+                        .find(|&&(hi, _)| hi == idx)
+                        .map(|&(_, v)| v)
+                } else {
+                    None
+                };
+                parse_zenon_param(raw, hint)
+            })
+            .collect();
+        session.query_prepared(sql, &wire_params).await
+    };
+
+    let res = match outcome {
+        Ok(r) => r,
+        Err(ZenonExecError::Server(msg)) => {
+            return (
+                EtpInvokeResp::err(INVOKE_STATUS_BACKEND_ERROR, msg.into_bytes()),
+                false,
+            );
+        }
+        Err(ZenonExecError::Transport(msg)) => {
+            return (
+                EtpInvokeResp::err(INVOKE_STATUS_BACKEND_ERROR, msg.into_bytes()),
+                true,
+            );
+        }
+    };
+
+    let mut rows: Vec<serde_json::Value> = Vec::with_capacity(res.rows.len());
+    for row in res.rows {
+        let mut obj = serde_json::Map::with_capacity(row.len());
+        for (idx, val) in row.into_iter().enumerate() {
+            let key = res
+                .columns
+                .get(idx)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| format!("col{idx}"));
+            obj.insert(key, wire_value_to_json(val));
+        }
+        rows.push(serde_json::Value::Object(obj));
+    }
+
+    let body = serde_json::to_vec(&rows).unwrap_or_else(|_| b"[]".to_vec());
+    let mut meta = Vec::with_capacity(2);
+    meta.push((b"rows".to_vec(), rows.len().to_string().into_bytes()));
+    if !res.tag.is_empty() {
+        meta.push((b"tag".to_vec(), res.tag.into_bytes()));
+    }
+    (
+        EtpInvokeResp {
+            status: INVOKE_STATUS_OK,
+            flags: 0,
+            meta,
+            body,
+        },
+        false,
+    )
+}
+
 async fn exec_http1(
     stream: &mut EtpStream,
     method: &str,
@@ -1144,5 +1347,190 @@ mod tests {
             .await;
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, b"{\"ok\":42}");
+    }
+
+    #[tokio::test]
+    async fn invoke_zenon_znw1() {
+        use crate::zenon::protocol::{
+            AUTH_REQUIRED_NONE, HelloAck, NativeFlags, NativeFrameHeader, NativeOp, OkAckPayload,
+            WireColDesc, WireColType, WireValue, ZNW1_HEADER_SIZE, ZNW1_MAGIC,
+            ZNW1_MAX_FRAME_BYTES, decode_znw1_frame, encode_col_descs, encode_columnar_chunk,
+            encode_row_chunk, encode_znw1_frame,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut rx = vec![0u8; ZNW1_MAX_FRAME_BYTES];
+            let mut tx = vec![0u8; ZNW1_MAX_FRAME_BYTES];
+            let mut prepare_count = 0u32;
+
+            loop {
+                if sock.read_exact(&mut rx[..ZNW1_HEADER_SIZE]).await.is_err() {
+                    break;
+                }
+                let plen = u32::from_le_bytes([rx[24], rx[25], rx[26], rx[27]]) as usize;
+                if plen > 0
+                    && sock
+                        .read_exact(&mut rx[ZNW1_HEADER_SIZE..ZNW1_HEADER_SIZE + plen])
+                        .await
+                        .is_err()
+                {
+                    break;
+                }
+                let (hdr, payload) = decode_znw1_frame(&rx[..ZNW1_HEADER_SIZE + plen]).unwrap();
+                let mut out_payload = Vec::new();
+                let (resp_op, resp_flags) = match NativeOp::from_u8(hdr.op).unwrap() {
+                    NativeOp::Hello => {
+                        let ack = HelloAck {
+                            server_version: 1,
+                            session_id: 99,
+                            ns_id: 1,
+                            max_streams: 64,
+                            topology_epoch: 1,
+                            identity_epoch: 1,
+                            auth_required: AUTH_REQUIRED_NONE,
+                        };
+                        ack.encode(&mut out_payload).unwrap();
+                        (NativeOp::Hello, NativeFlags::EOS | NativeFlags::CRC32C)
+                    }
+                    NativeOp::Query => {
+                        let sql = std::str::from_utf8(payload).unwrap();
+                        if sql.starts_with("SELECT") {
+                            let cols = vec![
+                                WireColDesc {
+                                    name: "id".into(),
+                                    col_type: WireColType::Int64,
+                                },
+                                WireColDesc {
+                                    name: "name".into(),
+                                    col_type: WireColType::Text,
+                                },
+                            ];
+                            let rows =
+                                vec![vec![WireValue::Int64(42), WireValue::Text("alice".into())]];
+                            encode_row_chunk(&cols, &rows, true, &mut out_payload).unwrap();
+                            (NativeOp::ChunkData, NativeFlags::EOS | NativeFlags::CRC32C)
+                        } else {
+                            let ok = OkAckPayload {
+                                rows_affected: 1,
+                                tx_id: 0,
+                                tag: "UPDATE 1".into(),
+                            };
+                            ok.encode(&mut out_payload).unwrap();
+                            (NativeOp::OkAck, NativeFlags::EOS | NativeFlags::CRC32C)
+                        }
+                    }
+                    NativeOp::Prepare => {
+                        prepare_count += 1;
+                        let cols = vec![WireColDesc {
+                            name: "payload".into(),
+                            col_type: WireColType::Text,
+                        }];
+                        out_payload.extend_from_slice(&1u32.to_le_bytes());
+                        out_payload.extend_from_slice(&2u16.to_le_bytes());
+                        out_payload.extend_from_slice(&1u16.to_le_bytes());
+                        encode_col_descs(&cols, &mut out_payload).unwrap();
+                        (NativeOp::Prepare, NativeFlags::EOS | NativeFlags::CRC32C)
+                    }
+                    NativeOp::ExecPrepared => {
+                        let stmt_id =
+                            u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                        assert_eq!(stmt_id, 1);
+                        let pcount = u16::from_le_bytes([payload[4], payload[5]]);
+                        assert_eq!(pcount, 2);
+                        assert_eq!(payload[6], WireColType::Int64 as u8);
+                        let p1 = i64::from_le_bytes(payload[7..15].try_into().unwrap());
+                        assert_eq!(p1, 7);
+                        assert_eq!(payload[15], WireColType::Text as u8);
+
+                        let cols = vec![WireColDesc {
+                            name: "payload".into(),
+                            col_type: WireColType::Text,
+                        }];
+                        let rows = vec![vec![WireValue::Text(format!("ok-{prepare_count}"))]];
+                        encode_columnar_chunk(&cols, &rows, true, &mut out_payload).unwrap();
+                        (
+                            NativeOp::ChunkData,
+                            NativeFlags::EOS | NativeFlags::COLUMNAR | NativeFlags::CRC32C,
+                        )
+                    }
+                    other => panic!("unexpected op: {other:?}"),
+                };
+                let resp_hdr = NativeFrameHeader {
+                    magic: ZNW1_MAGIC,
+                    stream_id: hdr.stream_id,
+                    ns_id: 1,
+                    op: resp_op as u8,
+                    flags: resp_flags,
+                    bucket_id: 0,
+                    tx_id: 0,
+                    payload_len: out_payload.len() as u32,
+                    crc32c: 0,
+                };
+                let flen = encode_znw1_frame(&resp_hdr, &out_payload, &mut tx).unwrap();
+                sock.write_all(&tx[..flen]).await.unwrap();
+            }
+        });
+
+        let cfg: EtpEntryConfig = serde_json::from_value(serde_json::json!({
+            "id": "zenon-test",
+            "kind": "zenon",
+            "security": "plain",
+            "settings": { "host": "127.0.0.1", "port": port, "namespace": "default" }
+        }))
+        .unwrap();
+        let inst = build_instance(&cfg).unwrap();
+
+        let r1 = inst
+            .invoke(&EtpInvokeReq {
+                verb: VERB_QUERY,
+                flags: 0,
+                target: b"SELECT id, name FROM users",
+                meta: &[],
+                body: b"",
+            })
+            .await;
+        assert_eq!(r1.status, INVOKE_STATUS_OK);
+        assert_eq!(r1.body, br#"[{"id":"42","name":"alice"}]"#);
+
+        let r2 = inst
+            .invoke(&EtpInvokeReq {
+                verb: VERB_QUERY,
+                flags: 0,
+                target: b"SELECT payload FROM posts WHERE id = $1 AND tag = $2",
+                meta: &[(b"p2", b"rust"), (b"p1", b"7")],
+                body: b"",
+            })
+            .await;
+        assert_eq!(r2.status, INVOKE_STATUS_OK);
+        assert_eq!(r2.body, br#"[{"payload":"ok-1"}]"#);
+
+        let r3 = inst
+            .invoke(&EtpInvokeReq {
+                verb: VERB_QUERY,
+                flags: 0,
+                target: b"SELECT payload FROM posts WHERE id = $1 AND tag = $2",
+                meta: &[(b"p1", b"7"), (b"p2", b"rust")],
+                body: b"",
+            })
+            .await;
+        assert_eq!(r3.status, INVOKE_STATUS_OK);
+        assert_eq!(r3.body, br#"[{"payload":"ok-1"}]"#);
+
+        let r4 = inst
+            .invoke(&EtpInvokeReq {
+                verb: VERB_EXEC,
+                flags: 0,
+                target: b"UPDATE users SET active = true",
+                meta: &[],
+                body: b"",
+            })
+            .await;
+        assert_eq!(r4.status, INVOKE_STATUS_OK);
+        assert_eq!(r4.body, b"[]");
+        assert!(r4.meta.iter().any(|(k, v)| k == b"tag" && v == b"UPDATE 1"));
     }
 }

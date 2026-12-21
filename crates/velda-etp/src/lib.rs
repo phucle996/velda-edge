@@ -50,6 +50,7 @@ pub mod upstash;
 pub mod valkey;
 pub mod vault;
 pub mod vercel_functions;
+pub mod zenon;
 
 pub use arena::{SLOTS_PER_CORE, set_worker_lane_count, worker_lane_count};
 pub use config::{EtpEntryConfig, EtpKind, EtpPoolSettings};
