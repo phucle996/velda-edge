@@ -1,5 +1,7 @@
 use velda_observability::{TelemetryBatch, TelemetryRecord};
 
+use super::super::super::prefetch_telemetry_ahead;
+
 const OTLP_SCHEMA_URL: &[u8] = b"https://opentelemetry.io/schemas/1.26.0";
 
 #[inline(always)]
@@ -321,19 +323,7 @@ impl OtlpProtoWireEnvelope {
                 if rec.is_container_span() {
                     continue;
                 }
-                #[cfg(target_arch = "x86_64")]
-                if idx + 4 < recs.len() {
-                    // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
-                    unsafe {
-                        use core::arch::x86_64::*;
-                        let next_rec =
-                            recs.get_unchecked(idx + 4) as *const TelemetryRecord as *const i8;
-                        _mm_prefetch(next_rec, _MM_HINT_T1);
-                        _mm_prefetch(next_rec.add(64), _MM_HINT_T1);
-                        _mm_prefetch(next_rec.add(128), _MM_HINT_T1);
-                        _mm_prefetch(next_rec.add(192), _MM_HINT_T1);
-                    }
-                }
+                prefetch_telemetry_ahead(recs, idx);
                 self.encode_log_record_wire(rec, records_buf);
                 encoded += 1;
             }

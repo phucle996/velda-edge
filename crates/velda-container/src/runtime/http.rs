@@ -115,7 +115,7 @@ impl ContainerInstance {
         }
 
         let t0 = velda_core::clock::fast_now();
-        let mut host = ContainerHostCtx::with_etp(
+        let host = ContainerHostCtx::with_etp(
             meta,
             headers as *mut HeaderWorkspace,
             0,
@@ -124,6 +124,7 @@ impl ContainerInstance {
 
         #[cfg(target_arch = "x86_64")]
         if let Some(ref nm) = image.native {
+            let mut host = host;
             return match nm.start_slice(
                 &image.module,
                 &mut self.arena,

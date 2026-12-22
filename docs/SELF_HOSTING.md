@@ -97,27 +97,33 @@ Each Edge node compiles LKG binaries independently under `/var/lib/velda` and ex
 
 ---
 
-## 4. Environment C — Docker Compose
+## 4. Environment C — Docker Compose (2 Distroless Containers)
 
-Ideal for quick self-hosting or CI/sandbox environments. Cryptographic separation is enforced via separate Docker volumes (`velda-cp-keys` vs `velda-dp-keys`).
+Ideal for quick self-hosting or CI/sandbox environments. Cryptographic separation is enforced via separate Docker volumes (`velda-cp-keys` vs `velda-dp-keys`) running on non-root distroless images (`UID 65532`).
 
 ```bash
-# 1. Configure .env from template and set VELDA_CP_ADMIN_PASSWORD
+# 1. (Production) Configure .env from template and set a strong VELDA_CP_ADMIN_PASSWORD
 cp deploy/docker/.env.example .env
 $EDITOR .env
 
-# 2a. Start single-node SQLite stack
-docker compose up -d --build
+# 2a. First-time bootstrap (single-node SQLite stack)
+./deploy/docker/init.sh
 
-# 2b. Or start PostgreSQL HA stack
-docker compose -f docker-compose.yml -f deploy/docker/docker-compose.ha.yml up -d --build
+# 2b. Subsequent starts / restarts
+docker compose up -d
+
+# 2c. Select a CPU-optimized edition (e.g. AVX2/BMI2 Cloud Performance)
+VELDA_IMAGE_TAG=latest-amd64-v3 ./deploy/docker/init.sh
+
+# 2d. Or layer PostgreSQL HA stack
+docker compose -f docker-compose.yml -f deploy/docker/docker-compose.ha.yml up -d
 ```
 
-What happens automatically on first boot:
-1. `velda-keygen` generates the 3-tier keyset into isolated volumes (`cp-local.key` + `dp-seal.pub` for `velda-cp`; `dp-seal.key` for `velda-edge`).
-2. `velda-cp` starts with embedded React Console (`:8080`), Sync port (`:8443`), and `/usr/local/bin/velda-container` for Wasm validation/simulation.
-3. `velda-sync-bootstrap` mints a least-privilege `releases:sync` token once into `velda-sync-auth`.
-4. `velda-sync` and `velda-edge` start sharing `/var/lib/velda` (LKG) and `/run/velda/edge.sock` (IPC).
+What `./deploy/docker/init.sh` automates cleanly on first boot (leaving only **2 containers** in `docker ps -a`):
+1. Runs an ephemeral `velda-init` container (`--rm`) to generate the 3-tier keyset into isolated volumes (`cp-local.key` + `dp-seal.pub` for `velda-cp`; `dp-seal.key` for `velda-edge`) owned by `65532:65532`.
+2. Starts `velda-cp` (distroless, zero shell, embedded React Console on `:8080`, Sync port on `:8443`, `/usr/local/bin/velda-container`) and waits for `/usr/local/bin/velda-cp healthcheck`.
+3. Runs an ephemeral `velda-init` container (`--rm`) to log in via `/api/v1/auth/login` and mint a least-privilege `releases:sync` API token via `/api/v1/auth/tokens` (full RBAC & audit trail) into `velda-sync-auth`.
+4. Starts `velda-edge` (distroless, running `velda-edge` + companion `velda-sync` over local `/run/velda/edge.sock` and `/var/lib/velda`).
 
 ---
 

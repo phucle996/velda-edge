@@ -170,26 +170,13 @@ pub(crate) fn empty_slot_mask64(tags: &TagLine) -> u64 {
 fn neon_movemask_u8(cmp: core::arch::aarch64::uint8x16_t) -> u64 {
     // SAFETY: NEON is baseline on aarch64; all operations are pure register-to-register intrinsics.
     unsafe {
-        use core::arch::aarch64::{vaddv_u8, vandq_u8, vextq_u8, vreinterpretq_u8_u64};
+        use core::arch::aarch64::{
+            vaddv_u8, vandq_u8, vdupq_n_u64, vget_high_u8, vget_low_u8, vreinterpretq_u8_u64,
+        };
         const BIT_WEIGHTS: u64 = 0x8040_2010_0804_0201;
-        let weights = vreinterpretq_u8_u64(core::arch::aarch64::vdupq_n_u64(BIT_WEIGHTS));
+        let weights = vreinterpretq_u8_u64(vdupq_n_u64(BIT_WEIGHTS));
         let masked = vandq_u8(cmp, weights);
-        let lo_half = vandq_u8(
-            masked,
-            vreinterpretq_u8_u64(core::arch::aarch64::vcombine_u64(
-                core::arch::aarch64::vcreate_u64(u64::MAX),
-                core::arch::aarch64::vcreate_u64(0),
-            )),
-        );
-        let hi_shifted = vextq_u8(masked, masked, 8);
-        let hi_half = vandq_u8(
-            hi_shifted,
-            vreinterpretq_u8_u64(core::arch::aarch64::vcombine_u64(
-                core::arch::aarch64::vcreate_u64(u64::MAX),
-                core::arch::aarch64::vcreate_u64(0),
-            )),
-        );
-        (vaddv_u8(lo_half) as u64) | ((vaddv_u8(hi_half) as u64) << 8)
+        (vaddv_u8(vget_low_u8(masked)) as u64) | ((vaddv_u8(vget_high_u8(masked)) as u64) << 8)
     }
 }
 

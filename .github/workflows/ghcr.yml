@@ -15,10 +15,26 @@ env:
   CP_IMAGE: ghcr.io/${{ github.repository }}/velda-control-plane
 
 jobs:
-  # ── Build & Push: velda-edge ─────────────────────────────────────
+  # ── Build & Push per-CPU-edition velda-edge images ───────────────
   edge-image:
-    name: Build & Push velda-edge
+    name: Build & Push velda-edge (${{ matrix.edition }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: amd64-v2
+            platform: linux/amd64
+            target_cpu: x86-64-v2
+          - edition: amd64-v3
+            platform: linux/amd64
+            target_cpu: x86-64-v3
+          - edition: amd64-v4
+            platform: linux/amd64
+            target_cpu: x86-64-v4
+          - edition: arm64
+            platform: linux/arm64
+            target_cpu: generic
     steps:
       - uses: actions/checkout@v7
 
@@ -38,25 +54,31 @@ jobs:
         with:
           images: ${{ env.EDGE_IMAGE }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,prefix=
+            type=semver,pattern={{version}}-${{ matrix.edition }}
+            type=semver,pattern={{major}}.{{minor}}-${{ matrix.edition }}
+            type=raw,value=latest-${{ matrix.edition }},enable=${{ !contains(github.ref_name, '-') }}
+            type=sha,prefix=,suffix=-${{ matrix.edition }}
 
-      - name: Build and push
+      - name: Build and push (${{ matrix.edition }})
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           file: crates/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            TARGET_CPU=${{ matrix.target_cpu }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=edge-${{ matrix.edition }}
+          cache-to: type=gha,mode=max,scope=edge-${{ matrix.edition }}
 
       - name: Trivy image scan
+        if: matrix.edition == 'amd64-v2'
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ env.EDGE_IMAGE }}:sha-${{ github.sha }}
+          image-ref: ${{ env.EDGE_IMAGE }}@${{ steps.build.outputs.digest }}
           trivy-config: trivy.yaml
           severity: CRITICAL,HIGH
           exit-code: "0"
@@ -67,16 +89,32 @@ jobs:
           TRIVY_DISABLE_TELEMETRY: "true"
 
       - name: Upload Trivy SARIF
+        if: always() && matrix.edition == 'amd64-v2'
         uses: github/codeql-action/upload-sarif@v4
-        if: always()
         with:
           sarif_file: trivy-edge.sarif
           category: trivy-edge
 
-  # ── Build & Push: velda-control-plane ────────────────────────────
+  # ── Build & Push per-CPU-edition velda-control-plane images ──────
   control-plane-image:
-    name: Build & Push velda-control-plane
+    name: Build & Push velda-control-plane (${{ matrix.edition }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: amd64-v2
+            platform: linux/amd64
+            target_cpu: x86-64-v2
+          - edition: amd64-v3
+            platform: linux/amd64
+            target_cpu: x86-64-v3
+          - edition: amd64-v4
+            platform: linux/amd64
+            target_cpu: x86-64-v4
+          - edition: arm64
+            platform: linux/arm64
+            target_cpu: generic
     steps:
       - uses: actions/checkout@v7
 
@@ -96,25 +134,32 @@ jobs:
         with:
           images: ${{ env.CP_IMAGE }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,prefix=
+            type=semver,pattern={{version}}-${{ matrix.edition }}
+            type=semver,pattern={{major}}.{{minor}}-${{ matrix.edition }}
+            type=raw,value=latest-${{ matrix.edition }},enable=${{ !contains(github.ref_name, '-') }}
+            type=sha,prefix=,suffix=-${{ matrix.edition }}
 
-      - name: Build and push
+      - name: Build and push (${{ matrix.edition }})
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           file: control-plane/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            TARGET_CPU=${{ matrix.target_cpu }}
+            VERSION=${{ github.ref_name }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=cp-${{ matrix.edition }}
+          cache-to: type=gha,mode=max,scope=cp-${{ matrix.edition }}
 
       - name: Trivy image scan
+        if: matrix.edition == 'amd64-v2'
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ env.CP_IMAGE }}:sha-${{ github.sha }}
+          image-ref: ${{ env.CP_IMAGE }}@${{ steps.build.outputs.digest }}
           trivy-config: trivy.yaml
           severity: CRITICAL,HIGH
           exit-code: "0"
@@ -125,24 +170,45 @@ jobs:
           TRIVY_DISABLE_TELEMETRY: "true"
 
       - name: Upload Trivy SARIF
+        if: always() && matrix.edition == 'amd64-v2'
         uses: github/codeql-action/upload-sarif@v4
-        if: always()
         with:
           sarif_file: trivy-cp.sarif
           category: trivy-control-plane
 
-  # ── Gate: All images must pass scan ──────────────────────────────
-  ghcr-gate:
-    name: GHCR Gate
+  # ── Assemble Multi-Arch Default Manifests (amd64-v2 + arm64) ─────
+  publish-manifests:
+    name: Publish Multi-Arch Default Manifests
     runs-on: ubuntu-latest
     needs: [edge-image, control-plane-image]
-    if: always()
     steps:
-      - name: Evaluate results
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create default multi-arch manifests
         run: |
-          if [[ "${{ needs.edge-image.result }}" != "success" ]] ||
-             [[ "${{ needs.control-plane-image.result }}" != "success" ]]; then
-            echo "❌ One or more image builds/scans failed."
-            exit 1
-          fi
-          echo "✅ All GHCR images built, scanned, and pushed."
+          VER="${GITHUB_REF_NAME#v}"
+          for RAW_IMG in "${EDGE_IMAGE}" "${CP_IMAGE}"; do
+            IMG="$(printf '%s' "${RAW_IMG}" | tr '[:upper:]' '[:lower:]')"
+            if [[ "${VER}" == *-* ]]; then
+              docker buildx imagetools create \
+                -t "${IMG}:${VER}" \
+                "${IMG}:${VER}-amd64-v2" \
+                "${IMG}:${VER}-arm64"
+            else
+              MINOR="${VER%.*}"
+              docker buildx imagetools create \
+                -t "${IMG}:${VER}" \
+                -t "${IMG}:${MINOR}" \
+                -t "${IMG}:latest" \
+                "${IMG}:${VER}-amd64-v2" \
+                "${IMG}:${VER}-arm64"
+            fi
+          done

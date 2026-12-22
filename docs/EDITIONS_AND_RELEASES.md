@@ -23,22 +23,24 @@ In compiled native systems (Rust, C++, Go), there is a classic trade-off:
    - **Cost**: Introduces indirect branch mispredictions, instruction cache bloat, and vtable-like calling overhead into zero-allocation hot paths where every CPU cycle matters.
 
 ### The Solution: Multi-Edition AOT Artifacts
-Velda Edge adheres to **Strict AOT Performance**: zero indirect dynamic dispatch overhead in serving hot paths. We produce and distribute **specialized binary editions** on GitHub Releases:
-- **`v3` (Cloud Performance Edition)**: Compiled with `-C target-cpu=x86-64-v3` (AVX2, FMA, BMI1/2) for modern cloud instances (AWS, Azure, GCP, modern bare-metal).
-- **`v2` (Portable Compatibility Edition)**: Compiled with `-C target-cpu=x86-64-v2` (SSE4.2, Popcnt) for older VPS, legacy hypervisors, and nested virtualization environments.
+Velda Edge adheres to **Strict AOT Performance**: zero indirect dynamic dispatch overhead in serving hot paths. We produce and distribute **specialized binary editions** on GitHub Releases and **per-CPU-edition distroless Docker tags** on GHCR:
+- **`v4` (Bare-Metal AVX-512 Edition)**: Compiled with `-C target-cpu=x86-64-v4` (AVX-512F/BW/VL/DQ) for modern Xeon Scalable and AMD EPYC Zen 4+ servers.
+- **`v3` (Cloud Performance Edition)**: Compiled with `-C target-cpu=x86-64-v3` (AVX2, FMA, BMI1/2) for modern cloud instances (AWS, Azure, GCP, Hetzner, modern bare-metal).
+- **`v2` (Portable Compatibility Edition)**: Compiled with `-C target-cpu=x86-64-v2` (SSE4.2, Popcnt) for older VPS, legacy hypervisors, and nested virtualization environments (also used as the safe default for `linux/amd64` multi-arch tags).
 - **`arm64` (Graviton & Ampere Edition)**: Compiled for `aarch64` (ARMv8-A + NEON) for modern ARM-based cloud servers (AWS Graviton, Ampere Altra, Apple Silicon).
-- **`native` (Bare Metal Dedicated Build)**: Compiled with `-C target-cpu=native` for high-end bare-metal appliances.
+- **`native` (Bare Metal Dedicated Build)**: Compiled locally with `-C target-cpu=native` for high-end bare-metal appliances.
 
 ---
 
 ## 2. The Edition Matrix
 
-| Edition Name | Release Asset Suffix | ISA Target Level | Required CPU Extensions | Earliest Architecture | Target Cloud & Virtualization Platforms |
+| Edition Name | Release Asset Suffix | Docker Tag Suffix | ISA Target Level | Required CPU Extensions | Target Cloud & Virtualization Platforms |
 |:---|:---|:---|:---|:---|:---|
-| **Cloud Performance (`v3`)** | `linux-amd64-v3.tar.gz` | `x86-64-v3` | **AVX2**, **FMA**, **BMI1**, **BMI2**, SSE4.2, Popcnt, MOVBE, AVX | Intel Haswell (2013+)<br>AMD Zen 1 / EPYC (2017+) | AWS EC2 (c5/m5/t3+), Azure (Dv3+, Fsv2+), GCP (N2, C2), Hetzner modern nodes, modern bare-metal |
-| **Portable Baseline (`v2`)** | `linux-amd64-v2.tar.gz`<br>`linux-amd64.tar.gz` | `x86-64-v2` | **SSE4.2**, **Popcnt**, SSSE3, SSE3, CX16 | Intel Nehalem (2008+)<br>AMD Bulldozer (2011+) | Standard VPS (Linode, DigitalOcean basic, OVH), QEMU default `qemu64` virtual CPU, nested hypervisors |
-| **ARM64 / Graviton** | `linux-arm64.tar.gz` | `aarch64` | **NEON**, FP16, Cryptography extensions | ARMv8-A (2011+) | AWS Graviton2/3/4 (c6g, m6g, c7g), Oracle Ampere A1, GCP Tau T2A, Apple Silicon Docker |
-| **Bare Metal Dedicated** | *(Local Build Only)* | `native` | Full Host-Specific Pipeline | Host Dependent | High-frequency trading, private cloud bare metal, edge appliances |
+| **Bare-Metal AVX-512 (`v4`)** | `linux-amd64-v4.tar.gz` | `-amd64-v4` | `x86-64-v4` | **AVX-512F/BW/CD/DQ/VL**, AVX2, FMA, BMI1/2 | Intel Xeon Scalable (Ice Lake / Sapphire Rapids+), AMD EPYC Zen 4+ (Genoa/Turin) |
+| **Cloud Performance (`v3`)** | `linux-amd64-v3.tar.gz` | `-amd64-v3` | `x86-64-v3` | **AVX2**, **FMA**, **BMI1**, **BMI2**, SSE4.2, Popcnt | AWS EC2 (`c5`/`m5`/`c6i`/`c7i`), Azure (`Dv3+`), GCP (`N2`/`C2`), Hetzner modern nodes |
+| **Portable Baseline (`v2`)** | `linux-amd64-v2.tar.gz`<br>`linux-amd64.tar.gz` | `-amd64-v2`<br>*(default `amd64`)* | `x86-64-v2` | **SSE4.2**, **Popcnt**, SSSE3, SSE3, CX16 | Generic VPS, QEMU default `qemu64`, nested hypervisors |
+| **ARM64 / Graviton** | `linux-arm64.tar.gz` | `-arm64`<br>*(default `arm64`)* | `aarch64` | **NEON**, ARMv8-A | AWS Graviton2/3/4, Oracle Ampere A1, GCP Tau T2A, Apple Silicon Linux VMs |
+| **Bare Metal Dedicated** | *(Local Build Only)* | *(Local Build Only)* | `native` | Full Host-Specific Pipeline | Dedicated bare-metal edge appliances |
 
 ---
 
@@ -95,7 +97,9 @@ x86-64-v2 (Portable Baseline)                x86-64-v3 (Cloud Performance)
 ### 4.3 How to Check Your Host Machine's Capability
 Run the following one-line command on any Linux machine:
 ```bash
-if grep -qw avx2 /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo; then
+if grep -qw avx512f /proc/cpuinfo && grep -qw avx512bw /proc/cpuinfo && grep -qw avx512vl /proc/cpuinfo; then
+    echo "Host supports: x86-64-v4 (Bare-Metal AVX-512 Edition)"
+elif grep -qw avx2 /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo; then
     echo "Host supports: x86-64-v3 (Cloud Performance Edition)"
 else
     echo "Host supports: x86-64-v2 (Portable Compatibility Edition)"
@@ -104,79 +108,70 @@ fi
 
 ---
 
-## 5. Automated Installation via `install-systemd.sh`
+## 5. Selecting an Edition (Docker GHCR & Bare Metal)
 
-The Velda Edge production installer (`install-systemd.sh`) features **Zero-Touch Microarchitecture Auto-Detection**.
+### 5.1 Pre-Built Distroless Docker Images (GHCR)
+Every release publishes multi-arch default tags (`:latest`, `:0.1.0`, `:0.1` combining `amd64-v2` + `arm64`) alongside dedicated per-CPU-edition tags:
 
-### Auto-Detection Workflow
-1. Detects OS and base architecture (`x86_64` vs `aarch64`).
-2. On `x86_64`, inspects `/proc/cpuinfo` for `avx2` and `bmi2`:
-   - If present $\to$ automatically downloads **`velda-edge-linux-amd64-v3.tar.gz`**.
-   - If missing $\to$ automatically downloads **`velda-edge-linux-amd64-v2.tar.gz`**.
-3. On `aarch64` $\to$ automatically downloads **`velda-edge-linux-arm64.tar.gz`**.
-4. Verifies SHA256 integrity against the published `SHA256SUMS` file.
-5. If an older GitHub release is specified that lacks edition suffixes, it automatically falls back to `velda-edge-linux-amd64.tar.gz`.
-
-### Manual CLI Overrides
-You can explicitly force an edition using CLI flags:
 ```bash
-# Force Performance Edition (v3)
-sudo ./install-systemd.sh --edition v3
+# Default multi-arch (safe on any x86-64 or ARM64 host)
+./deploy/docker/init.sh
 
-# Force Portable Baseline Edition (v2)
-sudo ./install-systemd.sh --edition v2
+# Cloud Performance Edition (AVX2 / BMI2)
+VELDA_IMAGE_TAG=latest-amd64-v3 ./deploy/docker/init.sh
 
-# For ARM64 hosts
-sudo ./install-systemd.sh --arch arm64
+# Bare-Metal AVX-512 Edition
+VELDA_IMAGE_TAG=latest-amd64-v4 ./deploy/docker/init.sh
+```
+
+### 5.2 Bare Metal / VM (`deploy/velda-ctl.sh`)
+Use [`deploy/velda-ctl.sh`](../deploy/velda-ctl.sh) to build and install systemd units directly on a Linux host (see [Self-Hosting & Operations](SELF_HOSTING.md)):
+
+```bash
+# Build with default x86-64-v3 (or override via RUSTFLAGS)
+RUSTFLAGS="-C target-cpu=native" ./deploy/velda-ctl.sh build
+sudo ./deploy/velda-ctl.sh install --role all
 ```
 
 ---
 
-## 6. Building from Source
+## 6. Building from Source via Cargo
 
-### 6.1 Building via `build-systemd.sh`
-The local build script (`build-systemd.sh`) automatically detects CPU capabilities and applies the appropriate compiler flags:
-```bash
-# Auto-detects host CPU and builds the optimal edition:
-./build-systemd.sh --release
-
-# Force Portable Edition (v2) for distribution to older servers:
-./build-systemd.sh --release --edition v2
-
-# Force Performance Edition (v3):
-./build-systemd.sh --release --edition v3
-
-# Build Dedicated Bare-Metal Edition (native CPU pipeline):
-./build-systemd.sh --release --edition native
-```
-
-### 6.2 Building via Cargo Directly
 You can compile any edition directly using standard Cargo and the `RUSTFLAGS` environment variable:
 
 ```bash
-# 1. Cloud Performance Edition (v3)
-RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release -p velda-edge -p velda-sync
+# 1. Bare-Metal AVX-512 Edition (v4)
+RUSTFLAGS="-C target-cpu=x86-64-v4" cargo build --release -p velda-edge -p velda-sync -p velda-container
 
-# 2. Portable Compatibility Edition (v2)
-RUSTFLAGS="-C target-cpu=x86-64-v2" cargo build --release -p velda-edge -p velda-sync
+# 2. Cloud Performance Edition (v3)
+RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release -p velda-edge -p velda-sync -p velda-container
 
-# 3. Dedicated Bare Metal (Native Host)
-RUSTFLAGS="-C target-cpu=native" cargo build --release -p velda-edge -p velda-sync
+# 3. Portable Compatibility Edition (v2)
+RUSTFLAGS="-C target-cpu=x86-64-v2" cargo build --release -p velda-edge -p velda-sync -p velda-container
 
-# 4. ARM64 (Cross-compile)
-cargo build --release --target aarch64-unknown-linux-gnu -p velda-edge -p velda-sync
+# 4. Dedicated Bare Metal (Native Host)
+RUSTFLAGS="-C target-cpu=native" cargo build --release -p velda-edge -p velda-sync -p velda-container
+
+# 5. ARM64 (Cross-compile)
+cargo build --release --target aarch64-unknown-linux-gnu -p velda-edge -p velda-sync -p velda-container
 ```
 
 ---
 
 ## 7. GitHub Actions Release Artifacts
 
-Every official GitHub release tag (`v*`) publishes the following artifacts:
+Every official GitHub release tag (`v*`) publishes the following tarballs and GHCR images:
 
-| Asset Name | Description | Target Use Case |
+| Asset Name | Contents | Target Use Case |
 |:---|:---|:---|
-| `velda-edge-linux-amd64-v3.tar.gz` | High-performance edge binaries (`velda-edge`, `velda-sync`) compiled with `x86-64-v3`. | AWS, Azure, GCP, modern bare-metal. |
-| `velda-edge-linux-amd64-v2.tar.gz` | Broad compatibility edge binaries compiled with `x86-64-v2`. | Generic VPS, legacy hypervisors, QEMU. |
-| `velda-edge-linux-amd64.tar.gz` | Canonical alias (matching `v2`) for backward compatibility with external scripts. | Safe default for legacy automation. |
-| `velda-control-plane-linux-amd64.tar.gz` | Go Control Plane binary with embedded console UI. | Any Linux amd64 host. |
-| `SHA256SUMS` | Cryptographic SHA256 checksums for all release assets. | Security & integrity validation. |
+| `velda-edge-linux-amd64-v4.tar.gz` | `velda-edge`, `velda-sync`, `velda-container` (`x86-64-v4`) | Xeon Scalable / AMD EPYC Zen 4+ bare metal |
+| `velda-edge-linux-amd64-v3.tar.gz` | `velda-edge`, `velda-sync`, `velda-container` (`x86-64-v3`) | AWS, Azure, GCP, Hetzner modern x86-64 |
+| `velda-edge-linux-amd64-v2.tar.gz` | `velda-edge`, `velda-sync`, `velda-container` (`x86-64-v2`) | Generic VPS, legacy hypervisors, QEMU |
+| `velda-edge-linux-amd64.tar.gz` | Alias of `amd64-v2` | Safe default for automation |
+| `velda-edge-linux-arm64.tar.gz` | `velda-edge`, `velda-sync`, `velda-container` (`aarch64`) | AWS Graviton, Ampere Altra, ARM64 VMs |
+| `velda-control-plane-linux-{amd64,amd64-v2,amd64-v3,amd64-v4,arm64}.tar.gz` | `velda-cp` (embedded Console UI) + matching `velda-container` CLI | Matching Control Plane bundle per CPU edition |
+| `velda-edge_<ver>_<edition>.deb` | Debian/Ubuntu package (`velda-edge`, `velda-sync`, systemd units, `99-velda.conf` sysctl, env templates) | `sudo dpkg -i` on Ubuntu / Debian hosts (`amd64-v2`, `amd64-v3`, `amd64-v4`, `arm64`) |
+| `velda-edge-<ver>-1.<rpm_edition>.rpm` | Fedora/RHEL/Rocky/Alma package (`velda-edge`, `velda-sync`, systemd units, `99-velda.conf`, env templates) | `sudo dnf install` on RPM-based hosts (`x86_64-v2`, `x86_64-v3`, `x86_64-v4`, `aarch64`) |
+| `velda-control-plane_<ver>_<edition>.deb` | Debian/Ubuntu package (`velda-cp` + embedded UI, `velda-container`, `velda-cp.service`, env template) | `sudo dpkg -i` on Ubuntu / Debian hosts (zero file overlap with `velda-edge`) |
+| `velda-control-plane-<ver>-1.<rpm_edition>.rpm` | Fedora/RHEL/Rocky/Alma package (`velda-cp` + embedded UI, `velda-container`, `velda-cp.service`, env template) | `sudo dnf install` on RPM-based hosts (zero file overlap with `velda-edge`) |
+| `SHA256SUMS` | SHA-256 checksums for all `.tar.gz`, `.deb`, and `.rpm` assets | Artifact integrity verification |

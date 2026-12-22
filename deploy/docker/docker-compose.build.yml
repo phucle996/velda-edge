@@ -1,0 +1,24 @@
+# Local source-build override for docker-compose.yml.
+# Usage:
+#   docker compose -f docker-compose.yml -f deploy/docker/docker-compose.build.yml up -d --build
+
+services:
+  velda-init:
+    image: velda-edge-dp:local
+
+  velda-cp:
+    build:
+      context: ../..
+      dockerfile: control-plane/Dockerfile
+      args:
+        TARGET_CPU: ${VELDA_TARGET_CPU:-x86-64-v2}
+        VERSION: ${VELDA_VERSION:-dev}
+    image: velda-edge-cp:local
+
+  velda-edge:
+    build:
+      context: ../..
+      dockerfile: crates/Dockerfile
+      args:
+        TARGET_CPU: ${VELDA_TARGET_CPU:-x86-64-v2}
+    image: velda-edge-dp:local

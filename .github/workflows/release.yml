@@ -13,21 +13,26 @@ env:
   NODE_VERSION: "24"
 
 jobs:
-  # ── Build Rust binary (velda-edge + velda-sync) ──────────────────
+  # ── Build Rust binaries (velda-edge + velda-sync + velda-container) ──
   build-edge:
-    name: Build velda-edge (${{ matrix.edition }})
+    name: Build Rust (${{ matrix.edition }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - edition: amd64-v3
-            target: x86_64-unknown-linux-gnu
-            target_cpu: x86-64-v3
-            desc: "Cloud Performance Edition (AVX2, FMA, BMI1/2)"
           - edition: amd64-v2
             target: x86_64-unknown-linux-gnu
             target_cpu: x86-64-v2
             desc: "Portable Compatibility Edition (SSE4.2, Popcnt)"
+          - edition: amd64-v3
+            target: x86_64-unknown-linux-gnu
+            target_cpu: x86-64-v3
+            desc: "Cloud Performance Edition (AVX2, FMA, BMI1/2)"
+          - edition: amd64-v4
+            target: x86_64-unknown-linux-gnu
+            target_cpu: x86-64-v4
+            desc: "Bare-Metal AVX-512 Edition (Xeon Scalable / AMD Zen 4+)"
           - edition: arm64
             target: aarch64-unknown-linux-gnu
             target_cpu: generic
@@ -37,11 +42,10 @@ jobs:
 
       - name: Install aarch64 cross-compilation toolchain
         if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
           targets: ${{ matrix.target }}
 
@@ -64,25 +68,17 @@ jobs:
       - name: Build release binaries (${{ matrix.edition }})
         env:
           RUSTFLAGS: ${{ matrix.target_cpu != 'generic' && format('-C target-cpu={0}', matrix.target_cpu) || '' }}
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release --target ${{ matrix.target }} -p velda-edge -p velda-sync
-
-      - name: Strip binaries
-        run: |
-          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
-            aarch64-linux-gnu-strip target/${{ matrix.target }}/release/velda-edge
-            aarch64-linux-gnu-strip target/${{ matrix.target }}/release/velda-sync
-          else
-            strip target/${{ matrix.target }}/release/velda-edge
-            strip target/${{ matrix.target }}/release/velda-sync
-          fi
+        run: cargo build --release --target ${{ matrix.target }} -p velda-edge -p velda-sync -p velda-container
 
       - name: Package artifacts
         run: |
           mkdir -p dist
           cp target/${{ matrix.target }}/release/velda-edge dist/
           cp target/${{ matrix.target }}/release/velda-sync dist/
-          cd dist && sha256sum * > SHA256SUMS
+          cp target/${{ matrix.target }}/release/velda-container dist/
+          cd dist && sha256sum velda-edge velda-sync velda-container > SHA256SUMS
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
@@ -90,11 +86,12 @@ jobs:
           name: velda-edge-linux-${{ matrix.edition }}
           path: dist/
 
-  # ── Build Go binary (velda-control-plane) ────────────────────────
+  # ── Build Go binary (velda-cp with embedded React Console) ───────
   build-control-plane:
-    name: Build velda-control-plane (linux/${{ matrix.arch }})
+    name: Build velda-cp (linux/${{ matrix.arch }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
@@ -117,14 +114,11 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - name: Build UI
+      - name: Build UI (outputs directly to control-plane/internal/console/dist)
         working-directory: ui
         run: |
           npm ci
           npm run build
-
-      - name: Copy UI dist to control-plane
-        run: cp -r ui/dist control-plane/internal/console/dist
 
       - name: Build control-plane binary (linux/${{ matrix.arch }})
         working-directory: control-plane
@@ -133,12 +127,12 @@ jobs:
           GOOS: linux
           GOARCH: ${{ matrix.goarch }}
         run: |
+          mkdir -p ../dist
           go build -trimpath -ldflags="-s -w -X main.version=${{ github.ref_name }}" \
-            -o ../dist/velda-control-plane ./cmd
+            -o ../dist/velda-cp ./cmd
 
       - name: Package artifacts
-        run: |
-          cd dist && sha256sum * > SHA256SUMS
+        run: cd dist && sha256sum velda-cp > SHA256SUMS
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
@@ -186,17 +180,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Download edge artifacts (amd64-v2)
+        uses: actions/download-artifact@v8
+        with:
+          name: velda-edge-linux-amd64-v2
+          path: dist/edge-v2
+
       - name: Download edge artifacts (amd64-v3)
         uses: actions/download-artifact@v8
         with:
           name: velda-edge-linux-amd64-v3
           path: dist/edge-v3
 
-      - name: Download edge artifacts (amd64-v2)
+      - name: Download edge artifacts (amd64-v4)
         uses: actions/download-artifact@v8
         with:
-          name: velda-edge-linux-amd64-v2
-          path: dist/edge-v2
+          name: velda-edge-linux-amd64-v4
+          path: dist/edge-v4
 
       - name: Download edge artifacts (arm64)
         uses: actions/download-artifact@v8
@@ -216,32 +216,59 @@ jobs:
           name: velda-control-plane-linux-arm64
           path: dist/cp-arm64
 
+      - name: Install nFPM (deb + rpm packager)
+        run: |
+          NFPM_VER="2.41.2"
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VER}/nfpm_${NFPM_VER}_Linux_x86_64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin nfpm
+          nfpm --version
+
       - name: Prepare release assets
         run: |
           mkdir -p release
-          # Edge binaries: v3 (Cloud Performance), v2 (Portable Baseline), and arm64 (Graviton/Ampere)
-          tar -czf release/velda-edge-linux-amd64-v3.tar.gz -C dist/edge-v3 velda-edge velda-sync SHA256SUMS
-          tar -czf release/velda-edge-linux-amd64-v2.tar.gz -C dist/edge-v2 velda-edge velda-sync SHA256SUMS
-          tar -czf release/velda-edge-linux-arm64.tar.gz -C dist/edge-arm64 velda-edge velda-sync SHA256SUMS
-          # Backward-compatible default alias (points to v2 for safest compatibility across legacy hosts)
+          VER="${GITHUB_REF_NAME#v}"
+          chmod +x deploy/packaging/build-packages.sh
+
+          # Edge tarballs per CPU edition: v2 (Portable), v3 (Cloud Performance), v4 (AVX-512), arm64 (NEON)
+          tar -czf release/velda-edge-linux-amd64-v2.tar.gz -C dist/edge-v2 velda-edge velda-sync velda-container SHA256SUMS
+          tar -czf release/velda-edge-linux-amd64-v3.tar.gz -C dist/edge-v3 velda-edge velda-sync velda-container SHA256SUMS
+          tar -czf release/velda-edge-linux-amd64-v4.tar.gz -C dist/edge-v4 velda-edge velda-sync velda-container SHA256SUMS
+          tar -czf release/velda-edge-linux-arm64.tar.gz -C dist/edge-arm64 velda-edge velda-sync velda-container SHA256SUMS
+          # Default portable alias (amd64 -> v2 for widest VPS/hypervisor compatibility)
           cp release/velda-edge-linux-amd64-v2.tar.gz release/velda-edge-linux-amd64.tar.gz
-          # Control Plane binaries: amd64 and arm64
-          tar -czf release/velda-control-plane-linux-amd64.tar.gz -C dist/cp-amd64 velda-control-plane SHA256SUMS
-          tar -czf release/velda-control-plane-linux-arm64.tar.gz -C dist/cp-arm64 velda-control-plane SHA256SUMS
+
+          # Edge Debian (.deb) + Fedora/RHEL (.rpm) packages per CPU edition
+          ./deploy/packaging/build-packages.sh edge "${VER}" amd64-v2 dist/edge-v2 release
+          ./deploy/packaging/build-packages.sh edge "${VER}" amd64-v3 dist/edge-v3 release
+          ./deploy/packaging/build-packages.sh edge "${VER}" amd64-v4 dist/edge-v4 release
+          ./deploy/packaging/build-packages.sh edge "${VER}" arm64 dist/edge-arm64 release
+
+          # Control Plane tarballs + .deb + .rpm packages (velda-cp + matching velda-container CLI)
+          for pair in "amd64-v2:edge-v2" "amd64-v3:edge-v3" "amd64-v4:edge-v4" "arm64:edge-arm64"; do
+            cp_tag="${pair%%:*}"
+            edge_dir="${pair##*:}"
+            go_arch="${cp_tag%%-*}"
+            stage="dist/cp-bundle-${cp_tag}"
+            mkdir -p "${stage}"
+            cp "dist/cp-${go_arch}/velda-cp" "${stage}/velda-cp"
+            cp "dist/${edge_dir}/velda-container" "${stage}/velda-container"
+            (cd "${stage}" && sha256sum velda-cp velda-container > SHA256SUMS)
+            tar -czf "release/velda-control-plane-linux-${cp_tag}.tar.gz" -C "${stage}" velda-cp velda-container SHA256SUMS
+            ./deploy/packaging/build-packages.sh control-plane "${VER}" "${cp_tag}" "dist/cp-${go_arch}/velda-cp" "dist/${edge_dir}/velda-container" release
+          done
+          cp release/velda-control-plane-linux-amd64-v2.tar.gz release/velda-control-plane-linux-amd64.tar.gz
+
           # Global checksums
-          cd release && sha256sum *.tar.gz > SHA256SUMS
+          cd release && sha256sum *.tar.gz *.deb *.rpm > SHA256SUMS
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |
-            release/velda-edge-linux-amd64-v3.tar.gz
-            release/velda-edge-linux-amd64-v2.tar.gz
-            release/velda-edge-linux-amd64.tar.gz
-            release/velda-edge-linux-arm64.tar.gz
-            release/velda-control-plane-linux-amd64.tar.gz
-            release/velda-control-plane-linux-arm64.tar.gz
+            release/*.tar.gz
+            release/*.deb
+            release/*.rpm
             release/SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

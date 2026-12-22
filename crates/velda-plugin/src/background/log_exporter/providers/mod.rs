@@ -15,7 +15,37 @@ use velda_etp::loki::LokiEtp;
 use velda_etp::otlp::OtlpEtp;
 use velda_etp::s3::S3Etp;
 use velda_etp::{EtpBackend, EtpInstance};
-use velda_observability::TelemetryBatch;
+use velda_observability::{TelemetryBatch, TelemetryRecord};
+
+#[inline(always)]
+pub(super) fn prefetch_telemetry_ahead(recs: &[TelemetryRecord], idx: usize) {
+    if idx + 4 >= recs.len() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: idx + 4 < recs.len() guarantees a valid 256-byte TelemetryRecord; _mm_prefetch is hint-only.
+    unsafe {
+        use core::arch::x86_64::*;
+        let next_rec = recs.get_unchecked(idx + 4) as *const TelemetryRecord as *const i8;
+        _mm_prefetch(next_rec, _MM_HINT_T1);
+        _mm_prefetch(next_rec.add(64), _MM_HINT_T1);
+        _mm_prefetch(next_rec.add(128), _MM_HINT_T1);
+        _mm_prefetch(next_rec.add(192), _MM_HINT_T1);
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: idx + 4 < recs.len() guarantees a valid 256-byte TelemetryRecord; prfm is a non-faulting hint.
+    unsafe {
+        let base = recs.get_unchecked(idx + 4) as *const TelemetryRecord as *const u8;
+        core::arch::asm!(
+            "prfm pldl2keep, [{p}]",
+            "prfm pldl2keep, [{p}, #64]",
+            "prfm pldl2keep, [{p}, #128]",
+            "prfm pldl2keep, [{p}, #192]",
+            p = in(reg) base,
+            options(nostack, preserves_flags, readonly),
+        );
+    }
+}
 
 use crate::error::PluginError;
 

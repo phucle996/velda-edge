@@ -5,7 +5,9 @@ import (
 	"crypto/tls"
 	"errors"
 	"log"
+	"net"
 	"net/http"
+	"os"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -37,6 +39,11 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		runHealthcheck()
+		return
+	}
+
 	cfg := config.Load()
 	gin.SetMode(cfg.GinMode)
 
@@ -259,5 +266,28 @@ func servePlane(name string, srv *http.Server, tlsCfg *tls.Config, errCh chan<- 
 	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		errCh <- err
+	}
+}
+
+func runHealthcheck() {
+	cfg := config.Load()
+	_, port, err := net.SplitHostPort(cfg.AdminAddr)
+	if err != nil || port == "" {
+		port = "8080"
+	}
+	scheme := "http"
+	transport := &http.Transport{}
+	if cfg.AdminTLSCertFile != "" && cfg.AdminTLSKeyFile != "" {
+		scheme = "https"
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	client := &http.Client{Timeout: 2 * time.Second, Transport: transport}
+	resp, err := client.Get(scheme + "://127.0.0.1:" + port + "/healthz")
+	if err != nil {
+		os.Exit(1)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		os.Exit(1)
 	}
 }

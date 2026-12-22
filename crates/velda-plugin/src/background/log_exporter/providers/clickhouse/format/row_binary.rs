@@ -1,5 +1,7 @@
 use velda_core::lut::ip::{fast_write_ip_ptr, fast_write_ipv4_ptr};
-use velda_observability::{TelemetryBatch, TelemetryRecord};
+use velda_observability::TelemetryBatch;
+
+use super::super::super::prefetch_telemetry_ahead;
 
 const MAX_ROW_BYTES: usize = 512;
 
@@ -43,19 +45,7 @@ pub(crate) fn format_row_binary(batches: &[TelemetryBatch], out: &mut Vec<u8>) -
             if rec.is_container_span() {
                 continue;
             }
-            #[cfg(target_arch = "x86_64")]
-            if idx + 4 < recs.len() {
-                // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
-                unsafe {
-                    use core::arch::x86_64::*;
-                    let next_rec =
-                        recs.get_unchecked(idx + 4) as *const TelemetryRecord as *const i8;
-                    _mm_prefetch(next_rec, _MM_HINT_T1);
-                    _mm_prefetch(next_rec.add(64), _MM_HINT_T1);
-                    _mm_prefetch(next_rec.add(128), _MM_HINT_T1);
-                    _mm_prefetch(next_rec.add(192), _MM_HINT_T1);
-                }
-            }
+            prefetch_telemetry_ahead(recs, idx);
 
             serialized_count += 1;
 
