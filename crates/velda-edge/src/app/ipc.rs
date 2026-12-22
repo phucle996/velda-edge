@@ -205,7 +205,11 @@ mod tests {
         let server_task =
             tokio::spawn(async move { run_ipc_server(s_path, target, shutdown_rx).await });
 
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !socket_path.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(socket_path.exists(), "ipc socket did not bind in time");
 
         let notif = SyncNotification {
             manifest_revision: Some(77),
@@ -213,7 +217,10 @@ mod tests {
         };
 
         send_notification(&socket_path, &notif).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let reload_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while shared.load().revision != 77 && tokio::time::Instant::now() < reload_deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
 
         assert_eq!(shared.load().revision, 77);
         assert_eq!(shared.load().config.listeners.len(), 1);
