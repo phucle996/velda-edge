@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Stage 1: React Console Builder (architecture-independent static bundle)
-FROM --platform=$BUILDPLATFORM node:24-alpine AS ui-builder
+FROM --platform=$BUILDPLATFORM node:26-alpine AS ui-builder
 WORKDIR /app/ui
 COPY ui/package*.json ./
 RUN --mount=type=cache,id=velda-npm,target=/root/.npm npm ci
