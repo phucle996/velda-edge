@@ -31,30 +31,16 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
 
-      - name: Cache Cargo registry & build
-        uses: actions/cache@v6
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: rust-${{ runner.os }}-
-
-      - name: Install protoc
-        uses: arduino/setup-protoc@v3
-        with:
-          version: "28.x"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          prefix-key: "ci-rust-v3"
 
       - name: Format check
         run: cargo fmt --check
 
       - name: Lint (Clippy)
         run: cargo clippy --all-targets --all-features -- -D warnings
-
-      - name: Build
-        run: cargo build --workspace
 
       - name: Test
         run: cargo test --workspace
@@ -89,15 +75,10 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
 
-      - name: Cache Cargo registry & target
-        uses: actions/cache@v6
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-check-${{ matrix.edition }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: rust-check-${{ matrix.edition }}-
+          prefix-key: "ci-check-${{ matrix.edition }}"
 
       - name: Check workspace (${{ matrix.edition }})
         env:

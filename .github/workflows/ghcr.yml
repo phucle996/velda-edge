@@ -1,8 +1,12 @@
-name: Release GHCR
+name: Manual GHCR Rebuild
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image version tag (e.g. 0.1.0)"
+        required: true
+        default: "dev"
 
 permissions:
   contents: read

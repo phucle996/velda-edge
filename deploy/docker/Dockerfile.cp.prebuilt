@@ -1,0 +1,23 @@
+# Fast runtime-only distroless image using pre-built release binaries from CI.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS rootfs
+RUN mkdir -p /rootfs/var/lib/velda-cp
+
+FROM gcr.io/distroless/cc-debian12:nonroot
+
+ARG CP_BIN=velda-cp
+ARG CTR_BIN=velda-container
+
+WORKDIR /var/lib/velda-cp
+COPY --from=rootfs --chown=65532:65532 /rootfs/ /
+COPY --chmod=0755 ${CP_BIN} /usr/local/bin/velda-cp
+COPY --chmod=0755 ${CTR_BIN} /usr/local/bin/velda-container
+
+ENV VELDA_CONTAINER_BIN=/usr/local/bin/velda-container \
+    VELDA_CP_SQLITE_PATH=/var/lib/velda-cp/velda-cp.db \
+    GIN_MODE=release
+
+EXPOSE 8080 8443
+
+USER 65532:65532
+
+ENTRYPOINT ["/usr/local/bin/velda-cp"]

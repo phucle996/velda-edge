@@ -1,8 +1,9 @@
+# syntax=docker/dockerfile:1
 # Stage 1: React Console Builder (architecture-independent static bundle)
 FROM --platform=$BUILDPLATFORM node:24-alpine AS ui-builder
 WORKDIR /app/ui
 COPY ui/package*.json ./
-RUN npm ci
+RUN --mount=type=cache,id=velda-npm,target=/root/.npm npm ci
 COPY ui/ ./
 RUN npm run build
 
@@ -30,7 +31,10 @@ COPY .cargo/ ./.cargo/
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
 
-RUN set -eu; \
+RUN --mount=type=cache,id=velda-cargo-reg,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=velda-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=velda-ctr-target-${TARGETARCH}-${TARGET_CPU},target=/app/target \
+    set -eu; \
     case "${TARGETARCH}" in \
       amd64) \
         RUST_TARGET="x86_64-unknown-linux-gnu"; \
@@ -68,10 +72,13 @@ ARG VERSION=dev
 
 WORKDIR /app
 COPY control-plane/go.mod control-plane/go.sum ./control-plane/
-RUN cd control-plane && go mod download
+RUN --mount=type=cache,id=velda-gomod,target=/go/pkg/mod \
+    cd control-plane && go mod download
 COPY control-plane/ ./control-plane/
 COPY --from=ui-builder /app/control-plane/internal/console/dist ./control-plane/internal/console/dist
-RUN cd control-plane && \
+RUN --mount=type=cache,id=velda-gomod,target=/go/pkg/mod \
+    --mount=type=cache,id=velda-gobuild,target=/root/.cache/go-build \
+    cd control-plane && \
     CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -buildvcs=false -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
     -o /app/velda-cp ./cmd && \

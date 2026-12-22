@@ -1,0 +1,23 @@
+# Fast runtime-only distroless image using pre-built release binaries from CI.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS rootfs
+RUN mkdir -p /rootfs/var/lib/velda/staging /rootfs/run/velda
+
+FROM gcr.io/distroless/cc-debian12:debug-nonroot
+
+ARG BIN_DIR=.
+
+WORKDIR /var/lib/velda
+COPY --from=rootfs --chown=65532:65532 /rootfs/ /
+COPY --chmod=0755 ${BIN_DIR}/velda-edge /usr/local/bin/velda-edge
+COPY --chmod=0755 ${BIN_DIR}/velda-sync /usr/local/bin/velda-sync
+COPY --chmod=0755 deploy/docker/edge-entrypoint.sh /usr/local/bin/velda-entrypoint.sh
+
+ENV VELDA_STORAGE_DIR=/var/lib/velda \
+    VELDA_STAGING_DIR=/var/lib/velda/staging \
+    VELDA_SOCKET_PATH=/run/velda/edge.sock
+
+EXPOSE 80 443/tcp 443/udp
+
+USER 65532:65532
+
+ENTRYPOINT ["/usr/local/bin/velda-entrypoint.sh"]

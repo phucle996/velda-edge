@@ -150,8 +150,9 @@ func TestProfileAvatarSessionsAnd2FA(t *testing.T) {
 	}
 	_ = json.Unmarshal(wSetup.Body.Bytes(), &setupResp)
 
+	confirmCode := totpCodeNow(t, setupResp.Secret)
 	wConfirm := doJSON(r, http.MethodPost, "/api/v1/auth/me/2fa/confirm", map[string]any{
-		"code": totpCodeNow(t, setupResp.Secret),
+		"code": confirmCode,
 	}, nil, c1)
 	if wConfirm.Code != http.StatusOK {
 		t.Fatalf("2fa confirm: %d %s", wConfirm.Code, wConfirm.Body.String())
@@ -187,7 +188,7 @@ func TestProfileAvatarSessionsAnd2FA(t *testing.T) {
 
 	if wReplay := doJSON(r, http.MethodPost, "/api/v1/auth/me/2fa/disable", map[string]any{
 		"current_password": "admin-pass-123",
-		"code":             totpCodeNow(t, setupResp.Secret),
+		"code":             confirmCode,
 	}, nil, c1); wReplay.Code != http.StatusUnauthorized {
 		t.Fatalf("expected TOTP replay within same step to be rejected, got %d %s", wReplay.Code, wReplay.Body.String())
 	}

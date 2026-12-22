@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM --platform=$BUILDPLATFORM rust:1.98-slim-bookworm AS builder
 
 ARG BUILDARCH
@@ -21,7 +22,10 @@ COPY .cargo/ ./.cargo/
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
 
-RUN set -eu; \
+RUN --mount=type=cache,id=velda-cargo-reg,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=velda-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=velda-edge-target-${TARGETARCH}-${TARGET_CPU},target=/app/target \
+    set -eu; \
     case "${TARGETARCH}" in \
       amd64) \
         RUST_TARGET="x86_64-unknown-linux-gnu"; \
