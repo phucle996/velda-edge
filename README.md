@@ -103,7 +103,7 @@ cargo build --release --workspace
 VELDA_STORAGE_DIR=./storage cargo run --release -p velda-edge
 ```
 
-Ready-made declarative configs live in [`example/`](example/README.md).
+Ready-made examples live in [`example/`](example/README.md): declarative schemas ([`example/schema/`](example/schema/README.md)), serverless `.wasm` + ETP workers ([`example/container/`](example/container/README.md)), a [Pulse](https://github.com/phucle996/pulse) reverse-proxy gateway ([`example/reverse-proxy/`](example/reverse-proxy/README.md)), and an OpenAI-compatible AI Gateway ([`example/ai-gateway/`](example/ai-gateway/README.md)).
 
 ---
 
@@ -153,7 +153,7 @@ Downstream wire (velda-ingress / velda-sock / velda-xdp / velda-tls)
 | `control-plane/` | Go 1.27, PostgreSQL (`pgx/v5`) / SQLite | Validates, versions, seals (`vseal:v1`), and publishes immutable releases with team RBAC, ChangeOps PRs, and alerts. |
 | `ui/` | React 19.3, TypeScript, Vite, Tailwind v4 | Operator & developer console embedded directly into `velda-cp`. |
 | `deploy/` | Docker Compose, `systemd`, `velda-ctl.sh` | Turnkey 2-container Docker bootstrap (`init.sh`), HA Postgres override, and bare-metal lifecycle CLI. |
-| `docs/` & `example/` | Specs & Declarative Configs | [ARCHITECTURE.md](ARCHITECTURE.md), [HOURGLASS_MODEL.md](docs/HOURGLASS_MODEL.md), [SELF_HOSTING.md](docs/SELF_HOSTING.md), [EDITIONS_AND_RELEASES.md](docs/EDITIONS_AND_RELEASES.md), [AGENTS.md](AGENTS.md). |
+| `docs/` & `example/` | Specs, Schemas & Workers | [ARCHITECTURE.md](ARCHITECTURE.md), [HOURGLASS_MODEL.md](docs/HOURGLASS_MODEL.md), [SELF_HOSTING.md](docs/SELF_HOSTING.md), [EDITIONS_AND_RELEASES.md](docs/EDITIONS_AND_RELEASES.md), [example/](example/README.md), [AGENTS.md](AGENTS.md). |
 
 ---
 

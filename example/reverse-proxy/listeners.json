@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "listeners": [
+    {
+      "id": "pulse-http",
+      "address": "0.0.0.0:8081",
+      "application": {
+        "protocol": "http",
+        "streaming": [
+          "server"
+        ]
+      },
+      "tls": {
+        "enabled": false
+      },
+      "telemetry_sampling": {
+        "rate": 0.1
+      },
+      "http1": {
+        "max_body_size": 1048576,
+        "max_header_size": 65536,
+        "idle_timeout_ms": 60000,
+        "max_keepalive_requests": 10000,
+        "header_read_timeout_ms": 5000
+      }
+    }
+  ]
+}

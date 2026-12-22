@@ -1,0 +1,251 @@
+{
+  "schema_version": 1,
+  "upstreams": [
+    {
+      "id": "social-web",
+      "mode": "endpoints",
+      "protocol": {
+        "transport": "tcp",
+        "application": "http1",
+        "streaming": []
+      },
+      "endpoints": [
+        {
+          "address": "127.0.0.1:9100",
+          "weight": 100
+        }
+      ],
+      "load_balancer": {
+        "algorithm": "round_robin"
+      },
+      "timeouts": {
+        "connect_ms": 500,
+        "request_ms": 5000,
+        "idle_ms": 30000
+      },
+      "pool": {
+        "concurrency_shards": 2,
+        "max_idle_per_key": 32,
+        "idle_timeout_ms": 30000,
+        "max_lifetime_ms": 1800000
+      },
+      "health_check": {
+        "passive": {
+          "enabled": true,
+          "max_consecutive_failures": 3,
+          "cooldown_ms": 10000
+        },
+        "active": {
+          "enabled": true,
+          "interval_ms": 5000,
+          "timeout_ms": 1000,
+          "unhealthy_threshold": 3,
+          "healthy_threshold": 2,
+          "check_type": "http",
+          "path": "/healthz",
+          "expected_statuses": [
+            200
+          ]
+        }
+      }
+    },
+    {
+      "id": "social-auth",
+      "mode": "endpoints",
+      "protocol": {
+        "transport": "tcp",
+        "application": "http1",
+        "streaming": []
+      },
+      "endpoints": [
+        {
+          "address": "127.0.0.1:9101",
+          "weight": 100
+        }
+      ],
+      "load_balancer": {
+        "algorithm": "round_robin"
+      },
+      "timeouts": {
+        "connect_ms": 500,
+        "request_ms": 5000,
+        "idle_ms": 30000
+      },
+      "pool": {
+        "concurrency_shards": 2,
+        "max_idle_per_key": 32,
+        "idle_timeout_ms": 30000,
+        "max_lifetime_ms": 1800000
+      },
+      "health_check": {
+        "passive": {
+          "enabled": true,
+          "max_consecutive_failures": 3,
+          "cooldown_ms": 10000
+        },
+        "active": {
+          "enabled": true,
+          "interval_ms": 5000,
+          "timeout_ms": 1000,
+          "unhealthy_threshold": 3,
+          "healthy_threshold": 2,
+          "check_type": "http",
+          "path": "/healthz",
+          "expected_statuses": [
+            200
+          ]
+        }
+      }
+    },
+    {
+      "id": "social-feed",
+      "mode": "endpoints",
+      "protocol": {
+        "transport": "tcp",
+        "application": "http1",
+        "streaming": []
+      },
+      "endpoints": [
+        {
+          "address": "127.0.0.1:9102",
+          "weight": 100
+        },
+        {
+          "address": "127.0.0.1:9103",
+          "weight": 100
+        }
+      ],
+      "load_balancer": {
+        "algorithm": "weighted_round_robin"
+      },
+      "timeouts": {
+        "connect_ms": 500,
+        "request_ms": 5000,
+        "idle_ms": 30000
+      },
+      "pool": {
+        "concurrency_shards": 4,
+        "max_idle_per_key": 64,
+        "idle_timeout_ms": 30000,
+        "max_lifetime_ms": 1800000
+      },
+      "health_check": {
+        "passive": {
+          "enabled": true,
+          "max_consecutive_failures": 3,
+          "cooldown_ms": 10000
+        },
+        "active": {
+          "enabled": true,
+          "interval_ms": 5000,
+          "timeout_ms": 1000,
+          "unhealthy_threshold": 3,
+          "healthy_threshold": 2,
+          "check_type": "http",
+          "path": "/healthz",
+          "expected_statuses": [
+            200
+          ]
+        }
+      }
+    },
+    {
+      "id": "social-search",
+      "mode": "endpoints",
+      "protocol": {
+        "transport": "tcp",
+        "application": "http1",
+        "streaming": []
+      },
+      "endpoints": [
+        {
+          "address": "127.0.0.1:9104",
+          "weight": 100
+        }
+      ],
+      "load_balancer": {
+        "algorithm": "round_robin"
+      },
+      "timeouts": {
+        "connect_ms": 500,
+        "request_ms": 5000,
+        "idle_ms": 30000
+      },
+      "pool": {
+        "concurrency_shards": 2,
+        "max_idle_per_key": 32,
+        "idle_timeout_ms": 30000,
+        "max_lifetime_ms": 1800000
+      },
+      "health_check": {
+        "passive": {
+          "enabled": true,
+          "max_consecutive_failures": 5,
+          "cooldown_ms": 5000
+        },
+        "active": {
+          "enabled": true,
+          "interval_ms": 5000,
+          "timeout_ms": 1000,
+          "unhealthy_threshold": 3,
+          "healthy_threshold": 2,
+          "check_type": "http",
+          "path": "/healthz",
+          "expected_statuses": [
+            200
+          ]
+        }
+      }
+    },
+    {
+      "id": "social-notify",
+      "mode": "endpoints",
+      "protocol": {
+        "transport": "tcp",
+        "application": "http1",
+        "streaming": [
+          "server"
+        ]
+      },
+      "endpoints": [
+        {
+          "address": "127.0.0.1:9105",
+          "weight": 100
+        }
+      ],
+      "load_balancer": {
+        "algorithm": "least_connections"
+      },
+      "timeouts": {
+        "connect_ms": 500,
+        "request_ms": 900000,
+        "idle_ms": 900000
+      },
+      "pool": {
+        "concurrency_shards": 2,
+        "max_idle_per_key": 64,
+        "idle_timeout_ms": 60000,
+        "max_lifetime_ms": 3600000
+      },
+      "health_check": {
+        "passive": {
+          "enabled": true,
+          "max_consecutive_failures": 3,
+          "cooldown_ms": 10000
+        },
+        "active": {
+          "enabled": true,
+          "interval_ms": 5000,
+          "timeout_ms": 1000,
+          "unhealthy_threshold": 3,
+          "healthy_threshold": 2,
+          "check_type": "http",
+          "path": "/healthz",
+          "expected_statuses": [
+            200
+          ]
+        }
+      }
+    }
+  ]
+}

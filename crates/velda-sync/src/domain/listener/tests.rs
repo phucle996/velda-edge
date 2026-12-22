@@ -210,7 +210,8 @@ fn streaming_and_http_family() {
 
 #[test]
 fn parse_example_listeners() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("example/listeners.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../example/schema/listeners.json");
     let content = std::fs::read(&path).unwrap();
     let mut listeners = parse_listeners(&content).unwrap();
     assert_eq!(listeners.len(), 5);

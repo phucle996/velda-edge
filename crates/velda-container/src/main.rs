@@ -8,8 +8,17 @@ use http::{StatusCode, Version};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use velda_container::{
-    ContainerFailMode, ContainerImage, ContainerLimits, ExecBackend, PHASE_POST_RESPONSE,
-    PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, RequestInput, VeldaMeta,
+    BakedEtpTable, ContainerFailMode, ContainerImage, ContainerLimits, ETP_ERR_INVALID_BINDING,
+    ETP_ERR_MALFORMED_REQUEST, ETP_STATUS_BACKEND_ERROR, ETP_STATUS_INVALID_REQUEST,
+    ETP_STATUS_NOT_FOUND, ETP_STATUS_OK, ETP_STATUS_PERMISSION_DENIED, ETP_STATUS_TIMEOUT,
+    ETP_STATUS_UNAVAILABLE, ETP_VERB_DEL, ETP_VERB_DEL_OBJECT, ETP_VERB_EXEC, ETP_VERB_EXPIRE,
+    ETP_VERB_GET, ETP_VERB_GET_OBJECT, ETP_VERB_HEAD_OBJECT, ETP_VERB_HGET, ETP_VERB_HSET,
+    ETP_VERB_HTTP_DELETE, ETP_VERB_HTTP_GET, ETP_VERB_HTTP_PATCH, ETP_VERB_HTTP_POST,
+    ETP_VERB_HTTP_PUT, ETP_VERB_INCR, ETP_VERB_INVOKE, ETP_VERB_PRODUCE, ETP_VERB_PUBLISH,
+    ETP_VERB_PUT_OBJECT, ETP_VERB_QUERY, ETP_VERB_RAW, ETP_VERB_REQUEST, ETP_VERB_SET,
+    ETP_VERB_TX_BEGIN, ETP_VERB_TX_COMMIT, ETP_VERB_TX_ROLLBACK, ExecBackend, PHASE_POST_RESPONSE,
+    PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, PendingEtpCall, RUNTIME_SLICE_FUEL, RequestInput,
+    SliceStart, SliceStep, VeldaMeta, decode_etp_request, encode_etp_response,
 };
 use velda_core::{Action, Body, HeaderWorkspace, HttpMethod, RequestState};
 
@@ -77,6 +86,37 @@ struct SimResponseInput {
 }
 
 #[derive(Debug, Deserialize)]
+struct SimEtpBinding {
+    id: String,
+    kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SimEtpMock {
+    #[serde(default)]
+    binding: Option<String>,
+    #[serde(default)]
+    verb: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default = "default_etp_status")]
+    status: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    meta: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SimEtpTraceEntry {
+    binding: String,
+    verb: &'static str,
+    target: String,
+    body: String,
+    reply_status: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
 struct SimulateInput {
     #[serde(default)]
     wasm_base64: Option<String>,
@@ -92,6 +132,10 @@ struct SimulateInput {
     fail_mode: ContainerFailMode,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default)]
+    etps: Vec<SimEtpBinding>,
+    #[serde(default)]
+    etp_mocks: Vec<SimEtpMock>,
     #[serde(default = "default_phase")]
     phase: String,
     #[serde(default = "default_bench_iters")]
@@ -153,6 +197,10 @@ struct SimulateOutput {
     host_calls: u32,
     header_reads: u32,
     header_writes: u32,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    etp_calls: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    etp_trace: Vec<SimEtpTraceEntry>,
     dirty_pages: u32,
     memory_bytes: usize,
     rodata_bytes: u32,
@@ -185,6 +233,181 @@ fn default_phase() -> String {
 }
 fn default_bench_iters() -> usize {
     200
+}
+fn default_etp_status() -> String {
+    "ok".into()
+}
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn etp_verb_name(v: u16) -> &'static str {
+    match v {
+        ETP_VERB_GET => "get",
+        ETP_VERB_SET => "set",
+        ETP_VERB_DEL => "del",
+        ETP_VERB_INCR => "incr",
+        ETP_VERB_EXPIRE => "expire",
+        ETP_VERB_HGET => "hget",
+        ETP_VERB_HSET => "hset",
+        ETP_VERB_QUERY => "query",
+        ETP_VERB_EXEC => "exec",
+        ETP_VERB_TX_BEGIN => "tx_begin",
+        ETP_VERB_TX_COMMIT => "tx_commit",
+        ETP_VERB_TX_ROLLBACK => "tx_rollback",
+        ETP_VERB_PUT_OBJECT => "put_object",
+        ETP_VERB_GET_OBJECT => "get_object",
+        ETP_VERB_DEL_OBJECT => "del_object",
+        ETP_VERB_HEAD_OBJECT => "head_object",
+        ETP_VERB_PRODUCE => "produce",
+        ETP_VERB_PUBLISH => "publish",
+        ETP_VERB_REQUEST => "request",
+        ETP_VERB_INVOKE => "invoke",
+        ETP_VERB_HTTP_GET => "http_get",
+        ETP_VERB_HTTP_POST => "http_post",
+        ETP_VERB_HTTP_PUT => "http_put",
+        ETP_VERB_HTTP_DELETE => "http_delete",
+        ETP_VERB_HTTP_PATCH => "http_patch",
+        ETP_VERB_RAW => "raw",
+        _ => "unknown",
+    }
+}
+
+fn etp_status_code(s: &str) -> u16 {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "ok" => ETP_STATUS_OK,
+        "not_found" => ETP_STATUS_NOT_FOUND,
+        "invalid_request" => ETP_STATUS_INVALID_REQUEST,
+        "permission_denied" => ETP_STATUS_PERMISSION_DENIED,
+        "timeout" => ETP_STATUS_TIMEOUT,
+        "backend_error" => ETP_STATUS_BACKEND_ERROR,
+        "unavailable" => ETP_STATUS_UNAVAILABLE,
+        _ => ETP_STATUS_BACKEND_ERROR,
+    }
+}
+
+fn etp_status_name(code: u16) -> &'static str {
+    match code {
+        ETP_STATUS_OK => "ok",
+        ETP_STATUS_NOT_FOUND => "not_found",
+        ETP_STATUS_INVALID_REQUEST => "invalid_request",
+        ETP_STATUS_PERMISSION_DENIED => "permission_denied",
+        ETP_STATUS_TIMEOUT => "timeout",
+        ETP_STATUS_BACKEND_ERROR => "backend_error",
+        ETP_STATUS_UNAVAILABLE => "unavailable",
+        _ => "backend_error",
+    }
+}
+
+fn resolve_mock_etp(
+    bindings: &[SimEtpBinding],
+    mocks: &[SimEtpMock],
+    call: &PendingEtpCall,
+    trace: Option<&mut Vec<SimEtpTraceEntry>>,
+) -> Result<Vec<u8>, i32> {
+    let Some(binding) = bindings.get(call.binding_idx as usize) else {
+        return Err(ETP_ERR_INVALID_BINDING);
+    };
+    let Ok(req) = decode_etp_request(&call.request) else {
+        return Err(ETP_ERR_MALFORMED_REQUEST);
+    };
+    let verb_str = etp_verb_name(req.verb);
+    let target_str = String::from_utf8_lossy(req.target);
+
+    let matched = mocks.iter().find(|m| {
+        m.binding
+            .as_deref()
+            .is_none_or(|b| b.eq_ignore_ascii_case(&binding.id))
+            && m.verb
+                .as_deref()
+                .is_none_or(|v| v.eq_ignore_ascii_case(verb_str))
+            && m.target.as_deref().is_none_or(|t| t == target_str.as_ref())
+    });
+
+    let (status_code, resp_bytes) = if let Some(mock) = matched {
+        let code = etp_status_code(&mock.status);
+        let meta_slices: Vec<(&[u8], &[u8])> = mock
+            .meta
+            .iter()
+            .map(|(k, v)| (k.as_bytes(), v.as_bytes()))
+            .collect();
+        (
+            code,
+            encode_etp_response(code, 0, &meta_slices, mock.body.as_bytes()),
+        )
+    } else {
+        (
+            ETP_STATUS_NOT_FOUND,
+            encode_etp_response(ETP_STATUS_NOT_FOUND, 0, &[], &[]),
+        )
+    };
+
+    if let Some(tr) = trace {
+        tr.push(SimEtpTraceEntry {
+            binding: binding.id.clone(),
+            verb: verb_str,
+            target: target_str.into_owned(),
+            body: String::from_utf8_lossy(req.body).into_owned(),
+            reply_status: etp_status_name(status_code),
+        });
+    }
+    Ok(resp_bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_sim_http(
+    inst: &mut velda_container::ContainerInstance,
+    image: &ContainerImage,
+    input: &RequestInput<'_>,
+    bindings: &[SimEtpBinding],
+    mocks: &[SimEtpMock],
+    mut trace: Option<&mut Vec<SimEtpTraceEntry>>,
+    headers: &mut HeaderWorkspace,
+    body: &mut Body,
+    mut out_status: Option<&mut StatusCode>,
+) -> velda_container::ContainerOutcome {
+    if bindings.is_empty() {
+        return inst.execute_http(image, input, headers, body, out_status);
+    }
+    let (mut run, mut step) = match inst.start_http_slice(
+        image,
+        input,
+        RUNTIME_SLICE_FUEL,
+        headers,
+        body,
+        out_status.as_deref_mut(),
+    ) {
+        SliceStart::Done(out) => return out,
+        SliceStart::Yielded(r) => (r, SliceStep::Yielded { yields: 1 }),
+        SliceStart::PendingEtp(r, call) => (r, SliceStep::PendingEtp(call)),
+    };
+    loop {
+        match step {
+            SliceStep::Done(out) => return out,
+            SliceStep::Yielded { .. } => {
+                step = inst.resume_http_slice(
+                    image,
+                    input,
+                    &mut run,
+                    headers,
+                    body,
+                    out_status.as_deref_mut(),
+                );
+            }
+            SliceStep::PendingEtp(call) => {
+                let reply = resolve_mock_etp(bindings, mocks, &call, trace.as_deref_mut());
+                step = inst.resume_http_slice_etp(
+                    image,
+                    input,
+                    &mut run,
+                    reply.as_deref().map_err(|&c| c),
+                    headers,
+                    body,
+                    out_status.as_deref_mut(),
+                );
+            }
+        }
+    }
 }
 
 fn backend_name(b: ExecBackend) -> &'static str {
@@ -420,6 +643,8 @@ fn sim_error(msg: &str, fuel_limit: u64) -> SimulateOutput {
         host_calls: 0,
         header_reads: 0,
         header_writes: 0,
+        etp_calls: 0,
+        etp_trace: Vec::new(),
         dirty_pages: 0,
         memory_bytes: 0,
         rodata_bytes: 0,
@@ -455,7 +680,16 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
         Ok(t) => t,
         Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
     };
-    let mut inst = match image.instantiate_with_env(baked_env.as_bytes()) {
+    let etp_entries: Vec<(&str, &str)> = input
+        .etps
+        .iter()
+        .map(|e| (e.id.as_str(), e.kind.as_str()))
+        .collect();
+    let baked_etp = match BakedEtpTable::build(&etp_entries) {
+        Ok(t) => t,
+        Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
+    };
+    let mut inst = match image.instantiate_with_env_and_etp(baked_env.as_bytes(), &baked_etp) {
         Ok(i) => i,
         Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
     };
@@ -503,8 +737,18 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
             emit_log_store: false,
             capture_logs: true,
         };
-        let outcome =
-            inst.execute_http(&image, &req_in, &mut headers, &mut body, Some(&mut status));
+        let mut etp_trace = Vec::new();
+        let outcome = execute_sim_http(
+            &mut inst,
+            &image,
+            &req_in,
+            &input.etps,
+            &input.etp_mocks,
+            Some(&mut etp_trace),
+            &mut headers,
+            &mut body,
+            Some(&mut status),
+        );
         let final_headers = headers_to_map(&headers);
         let diff = compute_header_diff(&resp_in.headers, &final_headers);
         let final_body = String::from_utf8_lossy(body.as_slice()).into_owned();
@@ -521,7 +765,17 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
                 let mut h = build_headers(&resp_in.headers);
                 let mut b = Body::from_bytes(resp_in.body.as_bytes().to_vec());
                 let b0 = Instant::now();
-                let _ = inst.execute_http(&image, &bench_in, &mut h, &mut b, Some(&mut st));
+                let _ = execute_sim_http(
+                    &mut inst,
+                    &image,
+                    &bench_in,
+                    &input.etps,
+                    &input.etp_mocks,
+                    None,
+                    &mut h,
+                    &mut b,
+                    Some(&mut st),
+                );
                 let us = b0.elapsed().as_secs_f64() * 1_000_000.0;
                 if i >= 20 {
                     samples.push(us);
@@ -557,6 +811,8 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
             host_calls: outcome.telemetry.host_calls,
             header_reads: outcome.telemetry.header_reads,
             header_writes: outcome.telemetry.header_writes,
+            etp_calls: outcome.telemetry.etp_calls,
+            etp_trace,
             dirty_pages: outcome.telemetry.dirty_pages,
             memory_bytes: outcome.telemetry.linear_memory_bytes,
             rodata_bytes: outcome.telemetry.rodata_bytes,
@@ -590,7 +846,18 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
         capture_logs: true,
     };
 
-    let outcome = inst.execute_http(&image, &req_in, &mut headers, &mut body, None);
+    let mut etp_trace = Vec::new();
+    let outcome = execute_sim_http(
+        &mut inst,
+        &image,
+        &req_in,
+        &input.etps,
+        &input.etp_mocks,
+        Some(&mut etp_trace),
+        &mut headers,
+        &mut body,
+        None,
+    );
     let final_headers = headers_to_map(&headers);
     let diff = compute_header_diff(&before_headers, &final_headers);
     let final_body = String::from_utf8_lossy(body.as_slice()).into_owned();
@@ -634,7 +901,17 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
                 Body::from_bytes(input.request.body.as_bytes().to_vec())
             };
             let b0 = Instant::now();
-            let _ = inst.execute_http(&image, &bench_in, &mut h, &mut b, None);
+            let _ = execute_sim_http(
+                &mut inst,
+                &image,
+                &bench_in,
+                &input.etps,
+                &input.etp_mocks,
+                None,
+                &mut h,
+                &mut b,
+                None,
+            );
             let us = b0.elapsed().as_secs_f64() * 1_000_000.0;
             if i >= 20 {
                 samples.push(us);
@@ -670,6 +947,8 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
         host_calls: outcome.telemetry.host_calls,
         header_reads: outcome.telemetry.header_reads,
         header_writes: outcome.telemetry.header_writes,
+        etp_calls: outcome.telemetry.etp_calls,
+        etp_trace,
         dirty_pages: outcome.telemetry.dirty_pages,
         memory_bytes: outcome.telemetry.linear_memory_bytes,
         rodata_bytes: outcome.telemetry.rodata_bytes,

@@ -1,0 +1,139 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "pulse-resource-limit",
+      "kind": "resource_limit",
+      "config": {
+        "max_uri_length": 4096,
+        "max_headers_count": 64,
+        "max_header_bytes": 16384,
+        "max_single_header_bytes": 4096
+      }
+    },
+    {
+      "id": "pulse-waf",
+      "kind": "waf_lite",
+      "config": {
+        "patterns": [
+          "../",
+          "..\\",
+          "/etc/passwd",
+          "' or '1'='1",
+          "union select",
+          "union%20select",
+          "<script",
+          "${jndi:"
+        ]
+      }
+    },
+    {
+      "id": "pulse-jwt-auth",
+      "kind": "jwt_auth",
+      "config": {
+        "mode": "internal",
+        "algorithm": "HS256",
+        "secret_key": "replace-with-your-pulse-jwt-secret-min-32-bytes",
+        "token_sources": [
+          {
+            "type": "header",
+            "name": "authorization",
+            "prefix": "Bearer "
+          }
+        ],
+        "validate_exp": true,
+        "clock_skew_secs": 30,
+        "claims_to_headers": {
+          "sub": "x-user"
+        },
+        "assert_claims": {},
+        "cache_ttl_secs": 300
+      }
+    },
+    {
+      "id": "pulse-rate-limit",
+      "kind": "rate_limit",
+      "config": {
+        "algorithm": "token_bucket",
+        "rate_per_second": 500,
+        "burst_capacity": 1000,
+        "overdraft_percent": 5,
+        "key_strategy": "hierarchical",
+        "key_headers": [
+          "x-user",
+          "client_ip"
+        ],
+        "fallback_behavior": "memory",
+        "sync_interval_ms": 200
+      }
+    },
+    {
+      "id": "pulse-block-internal",
+      "kind": "request_termination",
+      "config": {
+        "status_code": 403,
+        "body": "{\"error\":\"internal_rpc_forbidden\"}",
+        "content_type": "application/json",
+        "headers": {}
+      }
+    },
+    {
+      "id": "pulse-compress",
+      "kind": "response_compression",
+      "config": {
+        "algorithms": [
+          "zstd",
+          "brotli",
+          "gzip"
+        ],
+        "min_length_bytes": 256,
+        "gzip_level": 1,
+        "brotli_level": 2,
+        "zstd_level": 1,
+        "zstd_dict": null,
+        "content_types": [
+          "application/json",
+          "text/",
+          "application/javascript"
+        ]
+      }
+    },
+    {
+      "id": "pulse-security-headers",
+      "kind": "security_headers",
+      "config": {
+        "hsts": {
+          "enable": false,
+          "max_age_secs": 31536000,
+          "include_subdomains": true,
+          "preload": false
+        },
+        "frame_options": "SAMEORIGIN",
+        "content_type_nosniff": true,
+        "referrer_policy": "strict-origin-when-cross-origin",
+        "content_security_policy": null,
+        "permissions_policy": null,
+        "cross_origin_opener_policy": "same-origin",
+        "cross_origin_embedder_policy": "unsafe-none",
+        "cross_origin_resource_policy": "same-origin",
+        "cross_domain_policies": "none",
+        "xss_protection": "0"
+      }
+    },
+    {
+      "id": "pulse-cors",
+      "kind": "cors",
+      "config": {
+        "allow_origins": [
+          "http://localhost:8081",
+          "http://127.0.0.1:8081"
+        ],
+        "expose_headers": [
+          "x-request-id",
+          "x-social-replica"
+        ],
+        "allow_credentials": true
+      }
+    }
+  ]
+}

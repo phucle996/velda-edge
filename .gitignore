@@ -1,5 +1,7 @@
 # ── Rust ─────────────────────────────────────────────────────────────
 /target/
+/example/container/*/target/
+/example/container/*/Cargo.lock
 **/*.rs.bk
 Cargo.lock.bak
 

@@ -1,0 +1,231 @@
+{
+  "schema_version": 1,
+  "routes": [
+    {
+      "id": "pulse-deny-internal",
+      "kind": "l7",
+      "listener": "pulse-http",
+      "match": {
+        "path_prefix": "/internal"
+      },
+      "timeouts": {
+        "downstream_idle_ms": 5000
+      },
+      "upstream": "social-web",
+      "plugins": {
+        "pre_route": [],
+        "pre_upstream": [
+          "pulse-block-internal"
+        ],
+        "post_response": []
+      }
+    },
+    {
+      "id": "pulse-auth-me",
+      "kind": "l7",
+      "listener": "pulse-http",
+      "match": {
+        "path": "/api/social/auth/me"
+      },
+      "timeouts": {
+        "downstream_idle_ms": 15000
+      },
+      "upstream": "social-auth",
+      "plugins": {
+        "pre_route": [
+          "pulse-resource-limit",
+          "pulse-waf"
+        ],
+        "pre_upstream": [
+          "pulse-jwt-auth",
+          "pulse-rate-limit"
+        ],
+        "post_response": [
+          "pulse-compress",
+          "pulse-security-headers",
+          "pulse-cors"
+        ]
+      }
+    },
+    {
+      "id": "pulse-auth-public",
+      "kind": "l7",
+      "listener": "pulse-http",
+      "match": {
+        "path_prefix": "/api/social/auth"
+      },
+      "timeouts": {
+        "downstream_idle_ms": 15000
+      },
+      "upstream": "social-auth",
+      "plugins": {
+        "pre_route": [
+          "pulse-resource-limit",
+          "pulse-waf"
+        ],
+        "pre_upstream": [
+          "pulse-rate-limit"
+        ],
+        "post_response": [
+          "pulse-compress",
+          "pulse-security-headers",
+          "pulse-cors"
+        ]
+      }
+    },
+    {
+      "id": "pulse-feed",
+      "kind": "l7",
+      "listener": "pulse-http",
+      "match": {
+        "path_prefix": "/api/social/feed"
+      },
+      "timeouts": {
+        "downstream_idle_ms": 30000
+      },
+      "upstream": "social-feed",
+      "plugins": {
+        "pre_route": [
+          "pulse-resource-limit",
+          "pulse-waf"
+        ],
+        "pre_upstream": [
+          "pulse-rate-limit"
+        ],
+        "post_response": [
+          "pulse-compress",
+          "pulse-security-headers",
+          "pulse-cors"
+        ]
+      }
+    },
+    {
+      "id": "pulse-posts",
+      "kind": "l7",
+      "listener": "pulse-http",
+      "match": {
+        "path_prefix": "/api/social/posts"
+      },
+      "timeouts": {
+        "downstream_idle_ms": 30000
+      },
+      "upstream": "social-feed",
+      "plugins": {
+        "pre_route": [
+          "pulse-resource-limit",
+          "pulse-waf"
+        ],
+        "pre_upstream": [
+          "pulse-jwt-auth",
+          "pulse-rate-limit"
+        ],
+        "post_response": [
+          "pulse-compress",
+          "pulse-security-headers",
+          "pulse-cors"
+        ]
+      }
+    },
+    {
+      "id": "pulse-search",
+      "kind": "l7",
+      "listener": "pulse-http",
+      "match": {
+        "path_prefix": "/api/social/search"
+      },
+      "timeouts": {
+        "downstream_idle_ms": 15000
+      },
+      "upstream": "social-search",
+      "plugins": {
+        "pre_route": [
+          "pulse-resource-limit",
+          "pulse-waf"
+        ],
+        "pre_upstream": [
+          "pulse-rate-limit"
+        ],
+        "post_response": [
+          "pulse-compress",
+          "pulse-security-headers",
+          "pulse-cors"
+        ]
+      }
+    },
+    {
+      "id": "pulse-notify-stream",
+      "kind": "l7",
+      "listener": "pulse-http",
+      "match": {
+        "path": "/api/social/notifications/stream"
+      },
+      "timeouts": {
+        "downstream_idle_ms": 900000
+      },
+      "upstream": "social-notify",
+      "plugins": {
+        "pre_route": [
+          "pulse-resource-limit",
+          "pulse-waf"
+        ],
+        "pre_upstream": [
+          "pulse-jwt-auth"
+        ],
+        "post_response": [
+          "pulse-security-headers",
+          "pulse-cors"
+        ]
+      }
+    },
+    {
+      "id": "pulse-notify",
+      "kind": "l7",
+      "listener": "pulse-http",
+      "match": {
+        "path_prefix": "/api/social/notifications"
+      },
+      "timeouts": {
+        "downstream_idle_ms": 30000
+      },
+      "upstream": "social-notify",
+      "plugins": {
+        "pre_route": [
+          "pulse-resource-limit",
+          "pulse-waf"
+        ],
+        "pre_upstream": [
+          "pulse-jwt-auth",
+          "pulse-rate-limit"
+        ],
+        "post_response": [
+          "pulse-compress",
+          "pulse-security-headers",
+          "pulse-cors"
+        ]
+      }
+    },
+    {
+      "id": "pulse-web",
+      "kind": "l7",
+      "listener": "pulse-http",
+      "match": {
+        "path_prefix": "/"
+      },
+      "timeouts": {
+        "downstream_idle_ms": 30000
+      },
+      "upstream": "social-web",
+      "plugins": {
+        "pre_route": [
+          "pulse-resource-limit",
+          "pulse-waf"
+        ],
+        "pre_upstream": [],
+        "post_response": [
+          "pulse-compress",
+          "pulse-security-headers"
+        ]
+      }
+    }
+  ]
+}

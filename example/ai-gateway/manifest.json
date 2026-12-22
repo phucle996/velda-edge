@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "configuration": {
+    "files": [
+      {
+        "name": "listeners",
+        "path": "listeners.json",
+        "required": true
+      },
+      {
+        "name": "etp",
+        "path": "etp.json",
+        "required": true
+      },
+      {
+        "name": "ai",
+        "path": "ai.json",
+        "required": true
+      }
+    ]
+  }
+}

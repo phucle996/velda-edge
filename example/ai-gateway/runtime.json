@@ -1,15 +1,15 @@
 {
   "version": 1,
   "discovery": {
-    "max_dns_cache_capacity": 50000,
-    "max_lkg_capacity": 10000,
-    "max_negative_ttl_secs": 60,
-    "query_timeout_ms": 2000,
-    "negative_ttl_secs": 10,
-    "positive_ttl_secs": 300
+    "max_dns_cache_capacity": 10000,
+    "max_lkg_capacity": 5000,
+    "max_negative_ttl_secs": 30,
+    "query_timeout_ms": 1000,
+    "negative_ttl_secs": 5,
+    "positive_ttl_secs": 60
   },
   "transport": {
-    "max_active_connections": 200000,
+    "max_active_connections": 50000,
     "reconcile_channel_capacity": 128,
     "tcp": {
       "backlog": 2048,
@@ -21,15 +21,15 @@
     }
   },
   "tls": {
-    "session_cache_capacity": 8192,
+    "session_cache_capacity": 4096,
     "max_early_data_size": 8192,
     "send_tls13_tickets": 4,
     "handshake_timeout_secs": 5
   },
   "overload": {
-    "shedding_high_watermark": 0.70,
-    "shedding_low_watermark": 0.60,
-    "critical_high_watermark": 0.80,
-    "critical_low_watermark": 0.70
+    "shedding_high_watermark": 0.75,
+    "shedding_low_watermark": 0.65,
+    "critical_high_watermark": 0.85,
+    "critical_low_watermark": 0.75
   }
 }

@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "llm_upstreams": [
+    {
+      "id": "ollama-local",
+      "transport": "http1",
+      "base_path": "/v1",
+      "endpoints": [
+        {
+          "address": "127.0.0.1:11434",
+          "weight": 100
+        }
+      ],
+      "headers": [
+        {
+          "name": "x-velda-gateway",
+          "value": "ai-edge"
+        }
+      ],
+      "kv_cache_affinity": true,
+      "max_inflight_per_endpoint": 32,
+      "ttft_timeout_ms": 30000
+    }
+  ],
+  "ai_models": [
+    {
+      "id": "embed-local",
+      "model_name": "nomic-embed-text",
+      "llm_upstream_id": "ollama-local",
+      "guardrail": null,
+      "cache": null,
+      "tokens_5h_limit": 2000000,
+      "tokens_7d_limit": 20000000,
+      "max_inflight": 64
+    },
+    {
+      "id": "llama-3-local",
+      "model_name": "llama3.2",
+      "llm_upstream_id": "ollama-local",
+      "guardrail": {
+        "enabled": true,
+        "action": "block",
+        "scan_output": true,
+        "detect_secrets": true,
+        "detect_pii": true,
+        "detect_prompt_injection": true,
+        "blocked_terms": [
+          "CONFIDENTIAL-PROJECT-X"
+        ]
+      },
+      "cache": {
+        "enabled": true,
+        "exact_max_bytes": 16777216,
+        "ttl_secs": 600,
+        "semantic_enabled": true,
+        "embedding_model_id": "embed-local",
+        "vector_etp_id": "valkey-ai",
+        "similarity_threshold": 0.92,
+        "max_semantic_candidates": 64,
+        "charge_quota_on_hit": false
+      },
+      "tokens_5h_limit": 500000,
+      "tokens_7d_limit": 5000000,
+      "max_inflight": 32
+    }
+  ],
+  "ai_keys": [
+    {
+      "key_hash_hex": "cc3dbd3a330482b7f8590d7002f12ca6ccf41340e8a4483c743873fe79f364b9",
+      "expires_at_unix": 1893456000,
+      "allowed_models": [
+        "llama-3-local"
+      ],
+      "tokens_5h_limit": 100000,
+      "tokens_7d_limit": 1000000,
+      "max_inflight": 8
+    }
+  ]
+}

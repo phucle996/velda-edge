@@ -146,7 +146,7 @@ fn resolve_overrides() {
 #[test]
 fn parse_example_json() {
     let example_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../velda-sync/example/runtime.json");
+        .join("../../example/schema/runtime.json");
     let content = fs::read_to_string(&example_path).unwrap();
     assert!(!content.contains("\"hardware\""));
     assert!(!content.contains("\"io_workers\""));

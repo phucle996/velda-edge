@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "listeners": [
+    {
+      "id": "ai-gateway-in",
+      "address": "0.0.0.0:8090",
+      "application": {
+        "protocol": "ai",
+        "streaming": []
+      },
+      "tls": {
+        "enabled": false
+      },
+      "ai": {
+        "quota_etp_id": "valkey-ai",
+        "model_ids": [
+          "llama-3-local",
+          "embed-local"
+        ],
+        "max_body_bytes": 1048576,
+        "idle_timeout_ms": 120000
+      }
+    }
+  ]
+}

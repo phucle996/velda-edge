@@ -7,7 +7,7 @@ use velda_sync::SyncComposition;
 use velda_sync::pre_sync::{LocalFileProvider, Provider};
 
 pub fn example_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("example")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example/schema")
 }
 
 pub fn make_composition(config_dir: &Path) -> (SyncComposition, tempfile::TempDir) {
