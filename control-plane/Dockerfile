@@ -8,7 +8,7 @@ COPY ui/ ./
 RUN npm run build
 
 # Stage 2: Rust velda-container CLI (required by velda-cp for Wasm AOT validation & simulation)
-FROM --platform=$BUILDPLATFORM rust:1.98-slim-bookworm AS container-builder
+FROM --platform=$BUILDPLATFORM rust:1.99-slim-bookworm AS container-builder
 
 ARG BUILDARCH
 ARG TARGETARCH
